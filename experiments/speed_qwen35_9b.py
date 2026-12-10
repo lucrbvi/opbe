@@ -12,6 +12,7 @@ means, and how close the two gradients are.
 """
 
 import importlib.util
+import inspect
 import json
 import time
 from collections.abc import Callable, Generator
@@ -36,12 +37,20 @@ KERNELS = ("torch_chunk_gated_delta_rule", "torch_recurrent_gated_delta_rule", "
            "causal_conv1d_update")  # fmt: skip
 
 
+def torch_only(fn: Callable) -> Callable:
+    """The reference PyTorch function under transformers' dispatch: the kernels package turns each of these functions
+    into a module whose forward calls a wrapper (func) that picks Flash Linear Attention when it can."""
+    forward = getattr(type(fn), "forward", None)
+    free = dict(zip(forward.__code__.co_freevars, forward.__closure__ or (), strict=True)) if forward else {}
+    return inspect.unwrap(free["func"].cell_contents if "func" in free else fn)
+
+
 @contextmanager
 def reference() -> Generator[None]:
     """While open, the Gated DeltaNet layers run transformers' reference PyTorch code, whatever is installed."""
     kept = {name: getattr(qwen, name) for name in KERNELS}
     for name, fn in kept.items():
-        setattr(qwen, name, getattr(fn, "__wrapped__", fn))
+        setattr(qwen, name, torch_only(fn))
     try:
         yield
     finally:
@@ -72,12 +81,20 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     def generate(size: int) -> list[list[int]]:
         return [r for chunk in batched(heads, size) for r in M.reply(model, list(chunk), TOKENS)]
 
-    generate(batch_size)  # compiles the kernels and warms the allocator
+    base = [M.chat(model, prompt, behavior.off) for prompt in prompts]
+    english = [r for chunk in batched(base[:GRAD_PROMPTS], batch_size) for r in M.reply(model, list(chunk), TOKENS)]
+    lined_heads = {"on": heads[:GRAD_PROMPTS], "off": base[:GRAD_PROMPTS]}
+    lined_replies = {"on": generate(batch_size)[:GRAD_PROMPTS], "off": english}
+    rows = range(GRAD_PROMPTS)
+    # The first pass of each kind compiles and tunes the fast kernels (once per container, unless Triton's cache in
+    # the volume already holds them), so it is timed apart.
+    _, speed_warm = timed(lambda: gradient(model, lined_heads, lined_replies, rows))
     with reference():
         generate(batch_size)
+        gradient(model, lined_heads, lined_replies, rows)
     clock.lap("warm")
 
-    speed: dict[str, dict] = {"generate": {}, "forward": {}, "gradient": {}}
+    speed: dict[str, dict] = {"generate": {}, "forward": {}, "gradient": {"first_fast": speed_warm}}
     fast: dict[int, list[list[int]]] = {}
     for size in BATCHES:
         got, seconds = timed(lambda size=size: generate(size))
@@ -97,11 +114,6 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
         read_slow, speed["forward"]["reference"] = timed(lambda: means(model, b))
     clock.lap("forward")
 
-    base = [M.chat(model, prompt, behavior.off) for prompt in prompts]
-    english = [r for chunk in batched(base[:GRAD_PROMPTS], batch_size) for r in M.reply(model, list(chunk), TOKENS)]
-    lined_heads = {"on": heads[:GRAD_PROMPTS], "off": base[:GRAD_PROMPTS]}
-    lined_replies = {"on": replies[:GRAD_PROMPTS], "off": english}
-    rows = range(GRAD_PROMPTS)
     grad_fast, speed["gradient"]["fast"] = timed(lambda: gradient(model, lined_heads, lined_replies, rows))
     with reference():
         grad_slow, speed["gradient"]["reference"] = timed(lambda: gradient(model, lined_heads, lined_replies, rows))

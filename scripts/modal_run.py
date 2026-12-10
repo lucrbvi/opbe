@@ -33,7 +33,9 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git")
     .uv_sync(str(ROOT), extra_options="--no-dev --group gpu")
-    .env({"HF_HOME": "/cache/hf"})
+    # Triton's compiled and tuned kernels (Flash Linear Attention's) are kept in the weights' volume, so only the first
+    # run tunes them.
+    .env({"HF_HOME": "/cache/hf", "TRITON_CACHE_DIR": "/cache/hf/triton", "TRITON_CACHE_AUTOTUNING": "1"})
     .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
 )
 
