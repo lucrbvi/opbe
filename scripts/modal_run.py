@@ -1,8 +1,10 @@
 """Runs an experiment of experiments/ on a Modal GPU and brings its results back to data/circuits.
 
-    uv run modal run scripts/modal_run.py --experiment french_qwen35_9b --gpu L40S
+    uv run modal run scripts/modal_run.py --experiment french_qwen35_9b --gpu L40S --batch-size 32
 
 The GPU is named on every launch: a run costs money, so nothing is spun up by default (AGENTS.md, principle 5).
+The batch size belongs to the launch too, not to the experiment: it is how many prompts the GPU takes at once, which
+changes the speed and the memory and leaves the results alone up to rounding.
 The launcher refuses to start from uncommitted code, so every result names the commit that made it, and appends
 what the run took and an estimate of its cost to gpu.toml. Weights are cached in the volume neural-circuits-hf and
 results kept in neural-circuits-data.
@@ -38,12 +40,15 @@ image = (
 @app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=TIMEOUT)
 class Runner:
     @modal.method()
-    def run(self, experiment: str, commit: str) -> dict:
+    def run(self, experiment: str, commit: str, batch_size: int) -> dict:
+        from dataclasses import replace
+
         from neural_circuits.run import run
 
         os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
         started = time.perf_counter()
-        report = run(importlib.import_module(f"experiments.{experiment}").EXPERIMENT, "cuda", REMOTE)
+        settings = importlib.import_module(f"experiments.{experiment}").EXPERIMENT
+        report = run(replace(settings, batch_size=batch_size), "cuda", REMOTE)
         report["container_seconds"] = round(time.perf_counter() - started, 1)
         weights.commit()
         results.commit()
@@ -65,7 +70,7 @@ def estimate(seconds: float, gpu: str, setup: dict) -> float:
 
 
 @app.local_entrypoint()
-def main(experiment: str, gpu: str):
+def main(experiment: str, gpu: str, batch_size: int):
     setup = tomllib.loads((ROOT / "gpu.toml").read_text())
     if gpu not in setup["prices"]:
         raise SystemExit(f"{gpu} has no price in gpu.toml")
@@ -73,7 +78,7 @@ def main(experiment: str, gpu: str):
     box = setup["container"]
     sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
     runner = sized()
-    report = runner.run.remote(experiment, commit)
+    report = runner.run.remote(experiment, commit, batch_size)
     cost = estimate(report["container_seconds"], gpu, setup)
 
     for entry in results.listdir(f"circuits/{experiment}", recursive=True):
@@ -98,7 +103,7 @@ def main(experiment: str, gpu: str):
         f'gpu = "{gpu}"',
         f'device = "{report["gpu"]}"',
         f"peak_gpu_gb = {report['peak_gpu_gb']}",
-        f"batch_size = {module.EXPERIMENT.batch_size}",
+        f"batch_size = {batch_size}",
         "seconds = { " + ", ".join(f"{name} = {value}" for name, value in report["seconds"].items()) + " }",
         f"container_seconds = {report['container_seconds']}",
         f"estimated_usd = {cost}",
