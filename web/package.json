@@ -15,7 +15,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json"
   },
   "dependencies": {
-    "@stdlogits/ledger": "github:stdlogits/ledger#v0.1.13"
+    "@stdlogits/ledger": "https://codeload.github.com/stdlogits/ledger/tar.gz/b27ddfc4fd4e17de7bc7145639fed99720451191"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "7.3.1",

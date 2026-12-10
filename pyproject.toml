@@ -16,6 +16,10 @@ dependencies = [
 [dependency-groups]
 dev = ["modal", "ruff", "ty"]
 
+# Nothing uploaded to PyPI in the last two days is resolved, so a compromised release has time to be caught and pulled.
+[tool.uv]
+exclude-newer = "48 hours"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
