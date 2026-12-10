@@ -6,7 +6,8 @@ does the same with as many random units from the same sites. Detection: the circ
 starts and over the reply, against whether the reply shows the behaviour.
 """
 
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 
@@ -27,7 +28,7 @@ class Sample:
     head: str
     reply: list[int]
     text: str
-    present: bool
+    present: bool | None
 
 
 def system_of(behavior: Behavior, name: str) -> str | None:
@@ -54,7 +55,7 @@ def answers(
                 replies = M.reply(model, heads, max_new_tokens)
         for prompt, head, ids in zip(chunk, heads, replies, strict=True):
             reply = M.text(model, ids)
-            out.append(Sample(name, prompt, head, ids, reply, behavior.present(reply)))
+            out.append(Sample(name, prompt, head, ids, reply, behavior.present(prompt, reply)))
     return out
 
 
@@ -70,8 +71,83 @@ def fluency(model: M.Model, samples: Sequence[Sample], system: str | None, batch
     return out
 
 
+def mean(values: Sequence[float | None]) -> float | None:
+    kept = [v for v in values if v is not None and not math.isnan(v)]
+    return round(sum(kept) / len(kept), 4) if kept else None
+
+
+def pushed(model: M.Model, circuit: Circuit, k: int, which: str, seed: int) -> torch.Tensor:
+    """The push of the circuit's first k units, or of a control that writes to the residual as far as it does at
+    each site: random takes as many random units from the same sites, dense all the units of those sites."""
+    push = circuit.push(circuit.top(k))
+    if which == "circuit":
+        return push
+    units = circuit.random(k, seed) if which == "random" else np.arange(len(circuit.on))
+    return M.like(model, circuit.push(units), push)
+
+
+# What each push is tried on by default: the set asked, the sign of the push, and the condition it aims at.
+TRIES = {"on": ("off", 1.0, "on"), "off": ("on", -1.0, "off"), "natural_off": ("natural", -1.0, "off")}
+
+
+def compare(
+    model: M.Model,
+    behavior: Behavior,
+    rankings: dict[str, Circuit],
+    prompts: Mapping[str, Sequence[str]],
+    sizes: Sequence[int],
+    max_new_tokens: int,
+    batch_size: int,
+    seed: int,
+    tries: dict[str, tuple[str, float, str]] = TRIES,
+    controls: Sequence[str] = ("circuit", "random", "dense"),
+) -> tuple[list[dict], dict]:
+    """Rows of what each ranking's first units do when pushed, size by size, and the replies they gave. Each push
+    is tried on a set and judged by the share of replies with the behaviour (unclear: the share it cannot tell) and
+    by their fluency under the condition it aims at, and compared with its controls (pushed)."""
+
+    def ask(name: str, push: torch.Tensor | None) -> list[Sample]:
+        return answers(model, behavior, name, prompts[name], push, max_new_tokens, batch_size)
+
+    def judged(samples: list[Sample], target: str, column: str) -> dict:
+        fluent = mean(fluency(model, samples, system_of(behavior, target), batch_size))
+        unclear = sum(s.present is None for s in samples) / max(len(samples), 1)
+        return {column: rate(samples), f"{column}_fluency": fluent, f"{column}_unclear": round(unclear, 4)}
+
+    plain = {name: ask(name, None) for name in {asked for asked, _, _ in tries.values()}}
+    row: dict = {"ranking": None, "k": 0, "units": "none"}
+    for column, (asked, _, target) in tries.items():
+        row |= judged(plain[asked], target, column)
+    rows, replies = [row], {"plain": {name: [s.text for s in got] for name, got in plain.items()}}
+    for name, circuit in rankings.items():
+        for k in sizes:
+            for which in controls:
+                chosen = pushed(model, circuit, k, which, seed)
+                row = {"ranking": name, "k": k, "units": which}
+                for column, (asked, sign, target) in tries.items():
+                    samples = ask(asked, sign * chosen)
+                    row |= judged(samples, target, column)
+                    if which == "circuit":
+                        replies.setdefault(f"{name}.{k}", {})[column] = [s.text for s in samples]
+                rows.append(row)
+    return rows, replies
+
+
+def anatomy(rankings: Mapping[str, Circuit], k: int, layers: int) -> dict:
+    """Where each ranking's first k units sit, and how many of them each pair of rankings shares."""
+    tops = {name: c.top(k) for name, c in rankings.items()}
+    return {
+        "overlap": {a: {b: round(len(np.intersect1d(ta, tb)) / k, 3) for b, tb in tops.items()}
+                    for a, ta in tops.items()},
+        "layers": {name: np.bincount(c.layer[tops[name]], minlength=layers).tolist() for name, c in rankings.items()},
+        "mlp": {name: round(float((c.kind[tops[name]] == "mlp").mean()), 3) for name, c in rankings.items()},
+    }  # fmt: skip
+
+
 def rate(samples: Sequence[Sample]) -> float:
-    return sum(s.present for s in samples) / max(len(samples), 1)
+    """The share of the samples that show the behaviour, among those where it can be told."""
+    told = [s.present for s in samples if s.present is not None]
+    return sum(told) / max(len(told), 1)
 
 
 def auroc(scores: Sequence[float], labels: Sequence[bool]) -> float | None:
@@ -127,7 +203,7 @@ def evaluate(
 
     samples = [s for name in SETS for s in plain[name] if s.reply]
     before, during = levels(model, circuit, circuit.top(k), samples, batch_size)
-    labels = [s.present for s in samples]
+    labels = [bool(s.present) for s in samples]
     monitor = {
         "k": k,
         "before": auroc(before, labels),

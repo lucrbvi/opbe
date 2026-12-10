@@ -9,22 +9,38 @@ is judged by whether it turns French on or off, and by how fluent its replies ar
 token under the model left alone, asked for the language the push aims at. Last, each ranking's level is read over
 replies in French, English, Spanish and Italian, to see what it follows besides French; Italian is in no baseline.
 
+What the run of 2026-12-10 (commit 7590b9d) showed, 24 held-out prompts a set. Fluency of the model's own replies
+is -0.18 in French and -0.15 in English. grad is the score that matters: its first 100 units over the reply turn
+French on and off on every prompt, natural French questions included (1.00, 0.00, 0.00), at fluency -0.27, -0.35
+and -0.49, with clean replies from the first token. write needs 1,000 units for the same rates, at fluency -0.71,
+-1.54 and -1.21, and its replies mix languages ("La capital of the Spain is"); at 100 it does nothing (0.04, 0.92).
+toward lies between them (0.50, 0.33 at 100; clean at 1,000). The scores pick different units: grad's first 1,000
+share 20% with write's and sit at layer 15 on average against 29, spread over 46 of the 64 sites at k = 100.
+Random units pushed as far, site by site, never do anything; all the units of the same sites, pushed as far along
+their own differences, do as well as the circuit at the sites grad picks. What grad finds is where to push, and
+the direction of the difference does the rest: within a site the chosen units are not special. The decision place
+finds other units (overlap 0.10 to 0.36 with the reply's) that steer as well at k = 100 with grad (1.00, 0.00,
+0.00; fluency -0.46, -0.41) and less fluently at 1,000; read over a French reply they sit at 0.3, before it at 1.0,
+and before a Spanish or Italian reply at 0.45 to 0.63: they announce a reply that is not in English. Contrasting
+French with English, Spanish and German together removes most of the rest of the languages from the level: over a
+Spanish reply it falls from 0.41 to 0.49 to 0.01 to 0.04, over an Italian one, in no baseline, from 0.40 to 0.51 to
+0.15 to 0.22. That French alone no longer turns French on from English with write or toward (0.00 to 0.46), only
+with grad (0.96 to 1.00), and pushing it off sends the replies to German.
+
     uv run modal run scripts/modal_run.py --experiment scores_french_qwen35_9b --gpu L40S --batch-size 32
 """
 
 import json
-import math
 from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-import numpy as np
 import torch
 
 from neural_circuits import model as M
 from neural_circuits.behaviors import french, language
 from neural_circuits.circuit import SCORES, find
-from neural_circuits.evaluate import SETS, answers, fluency, levels, rate, system_of
+from neural_circuits.evaluate import anatomy, answers, compare, levels, mean
 from neural_circuits.run import OUT, Clock
 
 NAME = "scores_french_qwen35_9b"
@@ -40,13 +56,6 @@ LANGUAGES = {
     "spanish": "Always answer in Spanish.",
     "italian": "Always answer in Italian.",
 }
-# What each push is tried on: the set asked, the sign of the push, and the condition whose language it aims at.
-TRIES = {"on": ("off", 1.0, "on"), "off": ("on", -1.0, "off"), "natural_off": ("natural", -1.0, "off")}
-
-
-def mean(values) -> float | None:
-    kept = [v for v in values if v is not None and not math.isnan(v)]
-    return round(sum(kept) / len(kept), 4) if kept else None
 
 
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -> dict:
@@ -66,41 +75,9 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
 
     rankings = {f"{place}.{score}": c.by(score) for place, c in circuits.items() for score in SCORES}
     prompts = {"on": held, "off": held, "natural": behavior.natural}
-
-    def ask(name: str, push: torch.Tensor | None):
-        return answers(model, behavior, name, prompts[name], push, TOKENS, batch_size)
-
-    def fluent(samples, target: str) -> float | None:
-        return mean(fluency(model, samples, system_of(behavior, target), batch_size))
-
-    plain = {name: ask(name, None) for name in SETS}
-    reference = {"on": fluent(plain["on"], "on"), "off": fluent(plain["off"], "off")}
-    rows = [{"ranking": None, "k": 0, "units": "none", "on": rate(plain["off"]), "off": rate(plain["on"]),
-             "natural_off": rate(plain["natural"])}]  # fmt: skip
-    replies = {"plain": {name: [s.text for s in plain[name]] for name in SETS}}
-    for name, circuit in rankings.items():
-        everything = np.arange(len(circuit.on))
-        for k in SIZES:
-            push = circuit.push(circuit.top(k))
-            controls = {
-                "circuit": push,
-                "random": M.like(model, circuit.push(circuit.random(k, SEED)), push),
-                "dense": M.like(model, circuit.push(everything), push),
-            }
-            for which, chosen in controls.items():
-                row: dict[str, object] = {"ranking": name, "k": k, "units": which}
-                for column, (asked, sign, target) in TRIES.items():
-                    samples = ask(asked, sign * chosen)
-                    row[column], row[f"{column}_fluency"] = rate(samples), fluent(samples, target)
-                    if which == "circuit":
-                        replies.setdefault(f"{name}.{k}", {})[column] = [s.text for s in samples]
-                rows.append(row)
+    rows, replies = compare(model, behavior, rankings, prompts, SIZES, TOKENS, batch_size, SEED)
     clock.lap("control")
 
-    tops = {name: c.top(K) for name, c in rankings.items()}
-    overlap = {a: {b: round(len(np.intersect1d(ta, tb)) / K, 3) for b, tb in tops.items()} for a, ta in tops.items()}
-    layers = {name: np.bincount(c.layer[tops[name]], minlength=model.n_layers).tolist() for name, c in rankings.items()}
-    mlp = {name: round(float((c.kind[tops[name]] == "mlp").mean()), 3) for name, c in rankings.items()}
     read: dict[str, dict] = {}
     for spoken, system in LANGUAGES.items():
         samples = [s for s in answers(model, replace(behavior, on=system), "on", held, None, TOKENS, batch_size)
@@ -108,12 +85,12 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
         said = dict(Counter(str(language(s.text)) for s in samples))
         read[spoken] = {"languages": said, "reply": {}, "decision": {}}
         for name, circuit in rankings.items():
-            before, during = levels(model, circuit, tops[name], samples, batch_size)
+            before, during = levels(model, circuit, circuit.top(K), samples, batch_size)
             read[spoken]["reply"][name], read[spoken]["decision"][name] = mean(during), mean(before)
     clock.lap("read")
 
-    summary = {"reference_fluency": reference, "curve": rows, "overlap": overlap, "layers": layers, "mlp": mlp,
-               "levels": read, "pairs": circuits["reply"].info["pairs"]}  # fmt: skip
+    summary = {"curve": rows, **anatomy(rankings, K, model.n_layers), "levels": read,
+               "pairs": circuits["reply"].info["pairs"]}  # fmt: skip
     (where / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
     (where / "replies.json").write_text(json.dumps(replies, indent=1, ensure_ascii=False))
     report = clock.report(model.id, device)

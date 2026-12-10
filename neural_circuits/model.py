@@ -205,28 +205,40 @@ def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
     return (picked * keep).sum(1), keep.sum(1).float()
 
 
-def sensitivity(model: Model, b: Batch) -> torch.Tensor:
+def sensitivity(model: Model, b: Batch, unit: int | None = None) -> torch.Tensor:
     """[units]: the gradient of the replies' summed log-probability with respect to a push of every unit at every
     position. A unit's gradient times a push of it is, to first order, how much more likely the push makes the
-    replies."""
+    replies. Given a unit, the gradient is of that unit's activation summed over the replies' positions instead,
+    read before any push of its own: the gradient times a push of an earlier unit is how far the push moves it."""
     pushes = [torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites]
     index = {s.start: p for s, p in zip(model.sites, pushes, strict=True)}
-    with torch.enable_grad(), tap(model.sites, lambda site, x: (x.float() + index[site.start]).to(x.dtype)):
-        total, _ = reply_logprobs(model, b)
-        total.sum().backward()
+    seen: list[torch.Tensor] = []
+
+    def pushed(site: Site, x: torch.Tensor) -> torch.Tensor:
+        if unit is not None and site.start <= unit < site.span.stop:
+            seen.append((x[..., unit - site.start].float() * b.reply).sum())
+        return (x.float() + index[site.start]).to(x.dtype)
+
+    with torch.enable_grad(), tap(model.sites, pushed):
+        if unit is None:
+            total = reply_logprobs(model, b)[0].sum()
+        else:
+            model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=1)
+            total = seen[0]
+        total.backward()
     return torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes]).cpu()
 
 
 @torch.no_grad()
-def reply(model: Model, prompts: Sequence[str], max_new_tokens: int) -> list[list[int]]:
-    """Each prompt's greedy reply, as token ids, without the token that ends it."""
+def reply(model: Model, prompts: Sequence[str], max_new_tokens: int, temperature: float = 0.0) -> list[list[int]]:
+    """Each prompt's reply, as token ids, without the token that ends it: greedy, or sampled at a temperature."""
     b = batch(model, prompts)
     out = model.lm.generate(
         input_ids=b.ids,
         attention_mask=b.mask,
         max_new_tokens=max_new_tokens,
-        do_sample=False,
-        temperature=None,
+        do_sample=temperature > 0,
+        temperature=temperature or None,
         top_p=None,
         top_k=None,
         pad_token_id=model.tok.pad_token_id,

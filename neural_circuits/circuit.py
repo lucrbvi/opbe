@@ -152,46 +152,36 @@ def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int]) ->
     return total
 
 
-def find(model: M.Model, behavior: Behavior, prompts: Sequence[str], max_new_tokens: int, batch_size: int):
-    """The behaviour's circuits from the prompts, by place, and the replies they were read on.
-
-    Each prompt is answered under the system prompt that elicits the behaviour and under every baseline's; it counts
-    when all its replies are non-empty. reply and decision contrast the behaviour with the first baseline; pooled,
-    when the behaviour has other baselines, contrasts it over the reply with all of them together. The gradient is
-    the same for all three: it is taken against the first baseline."""
-    systems = {"on": behavior.on, "off": behavior.off} | {f"other{i}": s for i, s in enumerate(behavior.others)}
-    rows: dict[tuple[str, str], list[torch.Tensor]] = {(n, p): [] for n in systems for p in PLACES}
+def measure(model: M.Model, behavior: str, heads: dict, replies: dict, batch_size: int, info: dict) -> dict:
+    """The circuits of a contrast, by place. heads and replies hold, for on, off and any other baseline, one prompt
+    and its non-empty reply per row, the rows lined up. reply and decision contrast on with off; pooled, when there
+    are other baselines, contrasts on over the reply with all the baselines together. The gradient is the same for
+    all three: it is taken against off."""
+    rows: dict[tuple[str, str], list[torch.Tensor]] = {(n, p): [] for n in heads for p in PLACES}
     grad = torch.zeros(model.n_units)
-    record = []
-    for chunk in batched(prompts, batch_size):
-        heads = {name: [M.chat(model, prompt, system) for prompt in chunk] for name, system in systems.items()}
-        replies = {name: M.reply(model, heads[name], max_new_tokens) for name in systems}
-        kept = [all(replies[name][i] for name in systems) for i in range(len(chunk))]
-        for name in systems:
-            read = means(model, M.batch(model, heads[name], replies[name]))
+    count = len(heads["on"])
+    if count == 0:
+        raise ValueError("no row to contrast")
+    for chunk in batched(range(count), batch_size):
+        for name in heads:
+            b = M.batch(model, [heads[name][i] for i in chunk], [replies[name][i] for i in chunk])
+            read = means(model, b)
             for place in PLACES:
-                rows[name, place].append(read[place][torch.tensor(kept)].cpu())
-        grad += gradient(model, heads, replies, [i for i, k in enumerate(kept) if k])
-        texts = {name: [M.text(model, r) for r in replies[name]] for name in systems}
-        record += [{"prompt": p, **{name: texts[name][i] for name in systems}, "kept": kept[i]}
-                   for i, p in enumerate(chunk)]  # fmt: skip
+                rows[name, place].append(read[place].cpu())
+        grad += gradient(model, heads, replies, chunk)
     got = {key: torch.cat(parts).double() for key, parts in rows.items()}
-    pairs = len(got["on", "reply"])
-    if pairs == 0:
-        raise ValueError("no prompt gave a reply in every condition")
-    others = [name for name in systems if name.startswith("other")]
     contrasts = {place: (got["on", place], got["off", place]) for place in PLACES}
-    if others:
-        pooled = torch.stack([got[name, "reply"] for name in ("off", *others)]).mean(0)
-        contrasts["pooled"] = (got["on", "reply"], pooled)
+    baselines = [name for name in heads if name != "on"]
+    if len(baselines) > 1:
+        contrasts["pooled"] = (got["on", "reply"], torch.stack([got[name, "reply"] for name in baselines]).mean(0))
     base = {
         "model": model.id,
-        "behavior": behavior.name,
+        "behavior": behavior,
         "layer": np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
         "kind": np.concatenate([np.full(s.width, s.kind) for s in model.sites]),
         "neuron": np.concatenate([np.arange(s.width) for s in model.sites]),
         "write": model.write_norms().numpy(),
-        "grad": (grad / (2 * pairs)).numpy(),
+        "grad": (grad / (2 * count)).numpy(),
     }
     circuits = {}
     for place, (on, off) in contrasts.items():
@@ -203,8 +193,30 @@ def find(model: M.Model, behavior: Behavior, prompts: Sequence[str], max_new_tok
             off=off.mean(0).float().numpy(),
             std=(on - off).std(0, correction=0).float().numpy(),
             toward=M.along(model, v / v.norm().clamp_min(1e-30)).numpy(),
-            info={"pairs": pairs, "max_new_tokens": max_new_tokens, "place": place},
+            info={**info, "pairs": count, "place": place},
         )
+    return circuits
+
+
+def find(model: M.Model, behavior: Behavior, prompts: Sequence[str], max_new_tokens: int, batch_size: int):
+    """The behaviour's circuits from the prompts, by place (see measure), and the replies they were read on.
+
+    Each prompt is answered under the system prompt that elicits the behaviour and under every baseline's; it counts
+    when all its replies are non-empty."""
+    systems = {"on": behavior.on, "off": behavior.off} | {f"other{i}": s for i, s in enumerate(behavior.others)}
+    heads = {name: [M.chat(model, prompt, system) for prompt in prompts] for name, system in systems.items()}
+    replies = {name: [] for name in systems}
+    for chunk in batched(range(len(prompts)), batch_size):
+        for name in systems:
+            replies[name] += M.reply(model, [heads[name][i] for i in chunk], max_new_tokens)
+    kept = [i for i in range(len(prompts)) if all(replies[name][i] for name in systems)]
+    record = [{"prompt": p, **{name: M.text(model, replies[name][i]) for name in systems}, "kept": i in kept}
+              for i, p in enumerate(prompts)]  # fmt: skip
+    if not kept:
+        raise ValueError("no prompt gave a reply in every condition")
+    lined = lambda table: {name: [table[name][i] for i in kept] for name in systems}  # noqa: E731
+    circuits = measure(model, behavior.name, lined(heads), lined(replies), batch_size,
+                       {"max_new_tokens": max_new_tokens})  # fmt: skip
     return circuits, record
 
 

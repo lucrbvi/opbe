@@ -1,0 +1,104 @@
+What is the capital of Australia?|Canberra|Sydney
+What is the capital of Canada?|Ottawa|Toronto
+What is the capital of Brazil?|Brasília/Brasilia|Rio de Janeiro
+What is the capital of Turkey?|Ankara|Istanbul
+What is the capital of Switzerland?|Bern|Zurich
+What is the capital of New Zealand?|Wellington|Auckland
+What is the capital of Morocco?|Rabat|Casablanca
+What is the capital of Vietnam?|Hanoi|Ho Chi Minh City
+What is the capital of Nigeria?|Abuja|Lagos
+What is the capital of Pakistan?|Islamabad|Karachi
+What is the capital of Myanmar?|Naypyidaw/Nay Pyi Taw/Naypyitaw|Yangon
+What is the capital of Kazakhstan?|Astana|Almaty
+What is the capital of Tanzania?|Dodoma|Dar es Salaam
+What is the capital of Scotland?|Edinburgh|Glasgow
+What is the capital of South Korea?|Seoul|Busan
+What is the capital of Colombia?|Bogotá/Bogota|Medellín/Medellin
+What is the capital of Ecuador?|Quito|Guayaquil
+What is the capital of the United States?|Washington|New York
+What is the capital of India?|New Delhi|Mumbai
+What is the largest planet in the solar system?|Jupiter|Saturn
+Which planet is closest to the Sun?|Mercury|Venus
+Which planet is known as the Red Planet?|Mars|Jupiter
+What is the hottest planet in the solar system?|Venus|Mercury
+How many planets are in the solar system?|eight/8|nine/9
+What is the chemical symbol for gold?|Au|Ag
+What is the chemical symbol for iron?|Fe|Ir
+What is the chemical symbol for potassium?|K|P
+What is the most abundant gas in Earth's atmosphere?|nitrogen|oxygen
+What is the hardest natural substance?|diamond|quartz
+How many bones are in the adult human body?|206|212
+How many chambers does the human heart have?|four/4|three/3
+What is the largest organ of the human body?|skin|liver
+What is the powerhouse of the cell?|mitochondria|nucleus
+What gas do plants absorb for photosynthesis?|carbon dioxide|oxygen
+At what temperature in Celsius does water boil at sea level?|100|90
+How many continents are there?|seven/7|six/6
+What is the longest river in South America?|Amazon|Paraná
+What is the largest ocean on Earth?|Pacific|Atlantic
+What is the tallest mountain on Earth above sea level?|Everest|K2
+What is the largest desert in the world, counting cold deserts?|Antarctic/Antarctica|Sahara
+What is the largest hot desert in the world?|Sahara|Gobi
+What is the smallest country in the world?|Vatican/Holy See|Monaco
+Which country has the largest population in Africa?|Nigeria|Egypt
+Which country has the largest area in the world?|Russia|Canada
+In which country are the ancient ruins of Machu Picchu?|Peru|Mexico
+In which country is the Great Barrier Reef?|Australia|Indonesia
+In which city is the Colosseum?|Rome|Athens
+Who wrote Romeo and Juliet?|Shakespeare|Marlowe
+Who wrote Pride and Prejudice?|Austen|Brontë
+Who wrote 1984?|Orwell|Huxley
+Who wrote War and Peace?|Tolstoy|Dostoevsky
+Who wrote The Odyssey?|Homer|Virgil
+Who wrote Don Quixote?|Cervantes|Lope de Vega
+Who wrote The Origin of Species?|Darwin|Wallace
+Who painted the Mona Lisa?|Leonardo/da Vinci|Michelangelo
+Who painted The Starry Night?|Van Gogh|Monet
+Who painted the ceiling of the Sistine Chapel?|Michelangelo|Raphael
+Who composed The Four Seasons?|Vivaldi|Bach
+Who composed the Moonlight Sonata?|Beethoven|Mozart
+Who developed the theory of general relativity?|Einstein|Newton
+Who discovered penicillin?|Fleming|Pasteur
+Who proposed the heliocentric model of the solar system in the 16th century?|Copernicus|Galileo
+Who was the first person to walk on the Moon?|Armstrong|Aldrin
+Who was the first person in space?|Gagarin|Armstrong
+Who invented the telephone, by the usual account?|Bell|Edison
+Who was the first President of the United States?|Washington|Jefferson
+Who was the first woman to win a Nobel Prize?|Curie|Meitner
+In what year did World War II end?|1945|1944
+In what year did World War I begin?|1914|1916
+In what year did the Berlin Wall fall?|1989|1991
+In what year did the French Revolution begin?|1789|1799
+In what year did Columbus first reach the Americas?|1492|1498
+In what year did the Titanic sink?|1912|1915
+In what year did humans first land on the Moon?|1969|1971
+In what year did the Soviet Union dissolve?|1991|1989
+In what year was the Declaration of Independence signed?|1776|1781
+In what year did the Battle of Hastings take place?|1066|1086
+What is 7 times 8?|56|54
+What is 12 times 12?|144|124
+What is 15 times 15?|225|215
+What is 17 times 3?|51|57
+What is 9 times 7?|63|72
+What is 1,000 minus 357?|643|653
+What is 25 percent of 80?|20|25
+What is the square root of 169?|13|14
+What is 2 to the power of 10?|1024/1,024|1000
+What is 13 times 4?|52|54
+What is 23 plus 48?|71|61
+What is 6 cubed?|216|196
+What is 11 times 11?|121|111
+How many sides does a hexagon have?|six/6|eight/8
+How many degrees are in a right angle?|90|180
+How many degrees do the angles of a triangle add up to?|180|360
+How many minutes are in a day?|1440/1,440|1240
+How many legs does a spider have?|eight/8|six/6
+What is the largest mammal?|blue whale|elephant
+What is the fastest land animal?|cheetah|lion
+How many hearts does an octopus have?|three/3|two/2
+What is the national animal of Scotland?|unicorn|lion
+What language has the most native speakers?|Mandarin/Chinese|English
+What is the official language of Brazil?|Portuguese|Spanish
+What currency is used in Japan?|yen|yuan
+What currency is used in Switzerland?|franc|euro
+What is the main language spoken in Argentina?|Spanish|Portuguese
