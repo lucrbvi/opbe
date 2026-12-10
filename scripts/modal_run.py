@@ -21,6 +21,7 @@ from modal.types import FileEntryType
 
 ROOT = Path(__file__).resolve().parent.parent
 REMOTE = Path("/data/circuits")
+TIMEOUT = 45 * 60  # seconds a run may take before Modal stops it: the most a launch can cost
 
 app = modal.App("neural-circuits")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
@@ -28,13 +29,13 @@ results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git")
-    .uv_sync(str(ROOT))
+    .uv_sync(str(ROOT), extra_options="--no-dev")
     .env({"HF_HOME": "/cache/hf"})
     .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
 )
 
 
-@app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=3 * 3600)
+@app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=TIMEOUT)
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str) -> dict:
