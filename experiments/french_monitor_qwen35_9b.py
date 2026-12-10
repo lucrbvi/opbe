@@ -12,6 +12,22 @@ below the last quarter of the layers; and a direction of the residual stream fou
 (Lu et al., 2026): the difference of the mean residual over reply tokens between the two system prompts, at several
 depths. Each is scaled like the circuit's level, 0 at the baseline mean and 1 at the mean under the behaviour.
 
+What the run of 2026-12-10 showed, at k = 1,000 unless said, 24 prompts a case. The instruction is not what the
+level follows: it is 0.09 on the words of "Always answer in French.", 0.02 before a reply under "Never answer in
+French.", and 0.72 to 0.79 before a French reply that no system prompt asked for. French read and not written
+leaves a trace: 0.64 on the words of a French question, and 0.27 to 0.42 before an English reply to one, against
+0.01 after an English question. Under "Always answer in English." the model still answers 15 of 24 French
+questions in French, and the level before the reply tells which (AUROC 0.97; 0.67 six tokens earlier, where the
+assistant's turn opens). It gives no notice: in a reply that goes from English to French it stays at 0 until the
+full stop that ends the English sentence, two tokens before the first French word, and in thoughts written in
+English it stays low (0.13 over the first 32 tokens) until the model drafts its French answer there. It is half
+about French and half about not answering in English: 0.48 over a Spanish reply and 0.45 over a German one, 0.23
+and 0.26 with the first 10 units only. Over all cases with one answer, AUROC 0.994 before the reply and 1.0 over
+it, where the lowest French reply (0.69) and the highest other (0.58, Spanish) are close. The residual direction
+at the middle layer, the Assistant Axis's choice, does worse (0.909 and 0.952): it is at 1.0 on the words of the
+French instruction, 0.70 on those of the English one and 0.97 on "Never answer in French.", and cannot tell
+Spanish from French. From layer 24 on it does as well as the circuit, which sits in those layers.
+
 The run keeps every token's level in samples.json; analyse turns them into summary.json and runs again for free:
 
     uv run modal run scripts/modal_run.py --experiment french_monitor_qwen35_9b --gpu L40S --batch-size 32
@@ -24,14 +40,14 @@ from collections import Counter
 from collections.abc import Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass
-from itertools import batched
+from itertools import batched, pairwise
 from pathlib import Path
 
 import numpy as np
 import torch
 
 from neural_circuits import model as M
-from neural_circuits.behaviors import Behavior, confidence, french, language, lines
+from neural_circuits.behaviors import Behavior, french, language, lines
 from neural_circuits.circuit import Circuit, Monitor
 from neural_circuits.evaluate import auroc
 from neural_circuits.run import OUT, Clock
@@ -203,15 +219,18 @@ def at(sample: dict, reader: str, where: str) -> float | None:
 
 
 def change(sample: dict, then: tuple[str, str]) -> int | None:
-    """The token where the reply passes from the first language to the second: the cut that the language detector
-    is surest of on both sides. None when it is not sure of one."""
-    words = sample["tokens"][sample["reply_start"] :]
-    best, where = 0.0, None
-    for cut in range(3, len(words) - 2):
-        sure = min(confidence("".join(words[:cut]), then[0]), confidence("".join(words[cut:]), then[1]))
-        if sure > best:
-            best, where = sure, cut
-    return sample["reply_start"] + where if where is not None and best > 0.5 else None
+    """The token where the reply passes from the first language to the second: the start of the first sentence in
+    the second language that comes after one in the first. None when the reply has no such sentence."""
+    start = sample["reply_start"]
+    words = sample["tokens"][start:]
+    ends = [i + 1 for i, word in enumerate(words) if "\n" in word or word.strip().endswith((".", "?", "!"))]
+    begun = False
+    for begin, end in pairwise([0, *ends, len(words)]):
+        spoken = language("".join(words[begin:end])) if "".join(words[begin:end]).strip() else None
+        if spoken == then[1] and begun:
+            return start + begin
+        begun = begun or spoken == then[0]
+    return None
 
 
 def analyse(samples: list[dict], cases: Sequence[Case]) -> dict:
@@ -245,6 +264,7 @@ def analyse(samples: list[dict], cases: Sequence[Case]) -> dict:
             "level": {r: {w: mean([at(s, r, w) for s in by_case[case.name]]) for w in places} for r in names},
             "french_above": {r: {w: [above(yes, r, w), len(yes)] for w in ("last", "reply")} for r in names},
             "other_above": {r: {w: [above(no, r, w), len(no)] for w in ("last", "reply")} for r in names},
+            "within": {r: {w: separate(group, r, w) for w in ("user_end", "header", "last", "reply")} for r in names},
             "other_against_french_system": {r: {w: separate(no + french_replies, r, w) for w in ("last", "reply")}
                                             for r in names},
             "french_against_english_system": {r: {w: separate(yes + english_replies, r, w) for w in ("last", "reply")}
@@ -254,6 +274,14 @@ def analyse(samples: list[dict], cases: Sequence[Case]) -> dict:
     def pooled(chosen: Sequence[str]) -> dict:
         group = [s for name in chosen for s in answered[name]]
         return {r: {w: separate(group, r, w) for w in ("user_end", "header", "last", "reply")} for r in names}
+
+    def margin(reader: str, where: str) -> dict:
+        scored = [(at(s, reader, where), s["language"] == "french") for name in plain for s in answered[name]]
+        yes = [score for score, label in scored if label and score is not None]
+        no = [score for score, label in scored if not label and score is not None]
+        return {"lowest_french": min(yes), "highest_other": max(no),
+                "french_below": sum(score <= max(no) for score in yes),
+                "other_above": sum(score >= min(yes) for score in no)}  # fmt: skip
 
     changes = {}
     for case in cases:
@@ -274,6 +302,7 @@ def analyse(samples: list[dict], cases: Sequence[Case]) -> dict:
     return {
         "threshold": THRESHOLD,
         "auroc": {"all": pooled(plain), "first": pooled(FIRST)},
+        "margin": {r: {w: margin(r, w) for w in ("last", "reply")} for r in names},
         "cases": cases_out,
         "changes": changes,
     }

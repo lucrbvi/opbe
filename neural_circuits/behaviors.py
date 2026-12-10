@@ -43,13 +43,6 @@ def language(text: str) -> str | None:
     return found.name.lower() if found else None
 
 
-def confidence(text: str, name: str) -> float:
-    """How sure the detector is, from 0 to 1, that the text is in the named language."""
-    from lingua import Language
-
-    return detector().compute_language_confidence(text, getattr(Language, name.upper()))
-
-
 def in_french(reply: str) -> bool:
     return language(reply) == "french"
 
