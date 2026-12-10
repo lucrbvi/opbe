@@ -176,3 +176,16 @@ batch_size = 32
 seconds = { load = 14.5, control = 445.2 }
 container_seconds = 468.0
 estimated_usd = 0.317
+
+[[run]]
+date = "2026-12-10"
+commit = "fb41d05ac88a"
+experiment = "speed_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 21.9
+batch_size = 32
+seconds = { load = 10.0, warm = 68.8, generate = 25.8, forward = 0.7, gradient = 117.1 }
+container_seconds = 235.5
+estimated_usd = 0.159
