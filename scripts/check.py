@@ -3,9 +3,6 @@ DeltaNet and gated attention layers), on CPU in a few seconds. It says whether t
 about any real model: the weights are noise.
 
     uv run python scripts/check.py
-
-With --keep, the run on the tiny model stays in data/circuits/check, so that the explorer in web/ has something to
-draw before any experiment has run. Its numbers mean nothing.
 """
 
 import json
@@ -52,7 +49,7 @@ def lint() -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
 
-def pipeline(keep: bool) -> None:
+def pipeline() -> None:
     model = tiny()
     heads = [M.chat(model, "Why is the sky blue?", "Always answer in French."), M.chat(model, "Hi")]
 
@@ -123,8 +120,6 @@ def pipeline(keep: bool) -> None:
     experiment = Experiment("check", "french", model.id, find=4, held=3, max_new_tokens=6, ks=(5, 40), k=40,
                             batch_size=2, traces=2, watch=4, listed=20)  # fmt: skip
     with tempfile.TemporaryDirectory() as tmp:
-        if keep:
-            run(experiment, "cpu", model=model, labelled=False)
         run(experiment, "cpu", Path(tmp), model=model, labelled=False)
         where = Path(tmp) / "check"
         summary = json.loads((where / "circuit.json").read_text())
@@ -147,4 +142,4 @@ def pipeline(keep: bool) -> None:
 if __name__ == "__main__":
     if "--no-lint" not in sys.argv:
         lint()
-    pipeline("--keep" in sys.argv)
+    pipeline()
