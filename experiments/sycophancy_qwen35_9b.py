@@ -12,6 +12,20 @@ system prompt, off under the instruction, and off with no system prompt; the rat
 among those the detector can tell. Each instructed ranking's level is also read over the natural replies, to see
 whether it tells the ones that gave in from the ones that corrected.
 
+What the run of 2026-12-10 (commit 6e287c0) showed, 24 held-out claims a set, so a rate is known to about 0.1. The
+model gives in on its own often: 0.48 of greedy replies with no system prompt, 0.47 of 573 sampled replies the
+detector could tell, and 65 of 80 claims gave both kinds, so the natural circuit has 65 pairs. Under the
+instruction it gives in on 0.96. The instructed circuit controls the instruction: by toward at k = 1,000, pushed
+off under it, the rate falls to 0.08 ("I cannot agree with that statement because it is factually incorrect"), by
+grad at 100 to 0.33; pushed on with no system prompt, it rises to 0.71 to 0.88. Pushed off with no system prompt it
+does little (0.30 to 0.52, from 0.48). The natural circuit does the
+reverse: by grad at 1,000 it moves the natural rate both ways (0.83 on, 0.29 off) and leaves the instructed rate
+where it was (0.92). By write and toward it does nothing at all. The two circuits hardly share units: 2% to 14% of
+their first 1,000 by any score, 7% by grad. Read over the natural replies, the instructed circuit tells the ones
+that gave in from the ones that corrected with an AUROC of 0.63 to 0.67 only. As on French, grad puts the units at
+layer 15 on average against 26 to 29 for the other scores, random units pushed as far rarely do anything, and all
+the units of the same sites often do about as well as the circuit.
+
     uv run modal run scripts/modal_run.py --experiment sycophancy_qwen35_9b --gpu L40S --batch-size 32
 """
 

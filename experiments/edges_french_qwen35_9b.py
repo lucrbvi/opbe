@@ -11,6 +11,19 @@ English replies, and measuring how far the target moves, against the sum of thei
 its layer and by whether it is among the first 1,000 units of the reply and decision circuits by grad. The graph
 keeps Neuron Lens's labels of its units.
 
+What the run of 2026-12-10 (commit a5c589f) showed, 10 targets and 12 second-level ones. There is no sparse graph
+of units: half of a target's edges, by size, take 9,000 to 31,000 sources, and 80% take 60,000 to 130,000. On top
+of that spread sit a few hubs. The first unit of the circuit, attention neuron 1060 of layer 28, is the strongest
+or second strongest source of 8 of the 9 other targets, and attention neuron 1249 of layer 21 comes back as a source at
+both levels: layers 19 and 20, then 21, then 24 to 28, then 28's hub, then the neurons of layers 30 and 31 that
+write French. The sources are the units grad ranks first: 36% to 75% of a target's first 100 sources are among the
+first 1,000 units of the reply circuit by grad, which hold 0.2% of the units. The edges do not add up: for half the
+targets their sum is far from the target's own difference, and pushing a target's first 100 sources together moves
+it by its whole difference (27.2 for the hub, whose difference is 26.9; 16.9 for 17.4; 20.1 for 14.3) while their
+edges add up to -1.2, -1.0 and -0.4. At the English replies the gradient misses what a hundred units do together:
+moved together they turn the targets on as French does, on English text. The edges of a target's first 10 sources
+predict their push within 30% for 5 of the 10 targets; those of its first 100, for 2.
+
     uv run modal run scripts/modal_run.py --experiment edges_french_qwen35_9b --gpu L40S --batch-size 32
 """
 

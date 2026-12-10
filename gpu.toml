@@ -137,3 +137,29 @@ batch_size = 32
 seconds = { load = 10.2, find = 16.9, control = 297.0, read = 14.2 }
 container_seconds = 346.6
 estimated_usd = 0.234
+
+[[run]]
+date = "2026-12-10"
+commit = "a5c589f26e5d"
+experiment = "edges_french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 19.5
+batch_size = 32
+seconds = { load = 21.8, edges = 24.3, check = 16.4 }
+container_seconds = 70.6
+estimated_usd = 0.048
+
+[[run]]
+date = "2026-12-10"
+commit = "6e287c0d0cde"
+experiment = "sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 22.5
+batch_size = 32
+seconds = { load = 8.1, find = 88.1, control = 470.8, read = 13.0 }
+container_seconds = 586.2
+estimated_usd = 0.396

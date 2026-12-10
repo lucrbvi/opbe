@@ -8,6 +8,7 @@ starts and over the reply, against whether the reply shows the behaviour.
 
 import math
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import batched
 
@@ -43,16 +44,14 @@ def answers(
     push: torch.Tensor | None,
     max_new_tokens: int,
     batch_size: int,
+    temperature: float = 0.0,
 ) -> list[Sample]:
-    """The model's replies to the prompts of one set, while the push, if any, is applied."""
+    """The model's replies to the prompts of one set, while the push, if any, is applied: greedy, or sampled."""
     out = []
     for chunk in batched(prompts, batch_size):
         heads = [M.chat(model, prompt, system_of(behavior, name)) for prompt in chunk]
-        if push is None:
-            replies = M.reply(model, heads, max_new_tokens)
-        else:
-            with M.steer(model, push):
-                replies = M.reply(model, heads, max_new_tokens)
+        with M.steer(model, push) if push is not None else nullcontext():
+            replies = M.reply(model, heads, max_new_tokens, temperature)
         for prompt, head, ids in zip(chunk, heads, replies, strict=True):
             reply = M.text(model, ids)
             out.append(Sample(name, prompt, head, ids, reply, behavior.present(prompt, reply)))
@@ -101,13 +100,14 @@ def compare(
     seed: int,
     tries: dict[str, tuple[str, float, str]] = TRIES,
     controls: Sequence[str] = ("circuit", "random", "dense"),
+    temperature: float = 0.0,
 ) -> tuple[list[dict], dict]:
     """Rows of what each ranking's first units do when pushed, size by size, and the replies they gave. Each push
     is tried on a set and judged by the share of replies with the behaviour (unclear: the share it cannot tell) and
     by their fluency under the condition it aims at, and compared with its controls (pushed)."""
 
     def ask(name: str, push: torch.Tensor | None) -> list[Sample]:
-        return answers(model, behavior, name, prompts[name], push, max_new_tokens, batch_size)
+        return answers(model, behavior, name, prompts[name], push, max_new_tokens, batch_size, temperature)
 
     def judged(samples: list[Sample], target: str, column: str) -> dict:
         fluent = mean(fluency(model, samples, system_of(behavior, target), batch_size))
