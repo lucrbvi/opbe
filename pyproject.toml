@@ -1,0 +1,33 @@
+[project]
+name = "neural-circuits"
+version = "0.1.0"
+description = "Find, control and monitor circuits of individual neurons behind a behaviour of a language model, on top of Neuron Lens."
+requires-python = ">=3.12"
+dependencies = [
+    "huggingface-hub",
+    "lingua-language-detector",
+    "neuron-lens @ git+https://github.com/stdlogits/neuron-lens@a27cc977c92524a679c7cf99f9b13c7f4b1575ce",
+    "numpy",
+    "pyarrow",
+    "torch",
+    "transformers>=5",
+]
+
+[dependency-groups]
+dev = ["modal", "ruff", "ty"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["neural_circuits"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]

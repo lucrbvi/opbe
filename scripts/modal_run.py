@@ -1,0 +1,109 @@
+"""Runs an experiment of experiments/ on a Modal GPU and brings its results back to data/circuits.
+
+    uv run modal run scripts/modal_run.py --experiment french_qwen35_9b --gpu L40S
+
+The GPU is named on every launch: a run costs money, so nothing is spun up by default (AGENTS.md, principle 5).
+The launcher refuses to start from uncommitted code, so every result names the commit that made it, and appends
+what the run took and an estimate of its cost to gpu.toml. Weights are cached in the volume neural-circuits-hf and
+results kept in neural-circuits-data.
+"""
+
+import importlib
+import os
+import subprocess
+import time
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+
+import modal
+from modal.types import FileEntryType
+
+ROOT = Path(__file__).resolve().parent.parent
+REMOTE = Path("/data/circuits")
+
+app = modal.App("neural-circuits")
+weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
+results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("git")
+    .uv_sync(str(ROOT))
+    .env({"HF_HOME": "/cache/hf"})
+    .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
+)
+
+
+@app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=3 * 3600)
+class Runner:
+    @modal.method()
+    def run(self, experiment: str, commit: str) -> dict:
+        from neural_circuits.run import run
+
+        os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
+        started = time.perf_counter()
+        report = run(importlib.import_module(f"experiments.{experiment}").EXPERIMENT, "cuda", REMOTE)
+        report["container_seconds"] = round(time.perf_counter() - started, 1)
+        weights.commit()
+        results.commit()
+        return report
+
+
+def clean_commit() -> str:
+    git = lambda *args: subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout  # noqa: E731
+    if git("status", "--porcelain").strip():
+        raise SystemExit("commit your changes first: a run must name the commit that made it")
+    return git("rev-parse", "HEAD").strip()
+
+
+def estimate(seconds: float, gpu: str, setup: dict) -> float:
+    """What the run cost, in USD: its GPU, CPU and memory for the time the function ran."""
+    prices, box = setup["prices"], setup["container"]
+    hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]
+    return round(seconds / 3600 * hourly, 3)
+
+
+@app.local_entrypoint()
+def main(experiment: str, gpu: str):
+    setup = tomllib.loads((ROOT / "gpu.toml").read_text())
+    if gpu not in setup["prices"]:
+        raise SystemExit(f"{gpu} has no price in gpu.toml")
+    commit = clean_commit()
+    box = setup["container"]
+    sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
+    runner = sized()
+    report = runner.run.remote(experiment, commit)
+    cost = estimate(report["container_seconds"], gpu, setup)
+
+    for entry in results.listdir(f"circuits/{experiment}", recursive=True):
+        if entry.type == FileEntryType.FILE:
+            target = ROOT / "data" / entry.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("wb") as file:
+                for chunk in results.read_file(entry.path):
+                    file.write(chunk)
+    from neural_circuits.export import write_index
+
+    write_index(ROOT / "data" / "circuits")
+
+    module = importlib.import_module(f"experiments.{experiment}")
+    lines = [
+        "",
+        "[[run]]",
+        f'date = "{datetime.now(UTC).date().isoformat()}"',
+        f'commit = "{commit[:12]}"',
+        f'experiment = "{experiment}"',
+        f'model = "{module.EXPERIMENT.model}"',
+        f'gpu = "{gpu}"',
+        f'device = "{report["gpu"]}"',
+        f"peak_gpu_gb = {report['peak_gpu_gb']}",
+        f"batch_size = {module.EXPERIMENT.batch_size}",
+        "seconds = { " + ", ".join(f"{name} = {value}" for name, value in report["seconds"].items()) + " }",
+        f"container_seconds = {report['container_seconds']}",
+        f"estimated_usd = {cost}",
+    ]
+    with (ROOT / "gpu.toml").open("a") as file:
+        file.write("\n".join(lines) + "\n")
+    print(
+        f"{experiment} on {gpu}: {report['container_seconds']} s, about ${cost}; results in data/circuits/{experiment}"
+    )

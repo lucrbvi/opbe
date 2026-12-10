@@ -1,0 +1,29 @@
+# Which GPU setups work for this project on Modal, and what they cost. Principle 5 of AGENTS.md: ask and explain
+# before spinning up a GPU, predict the cost, and write here what was measured.
+#
+# scripts/modal_run.py reads the prices below to estimate a run's cost and appends a [[run]] table after each run.
+# The verdicts under [setup.*] are written by hand from those runs: nothing is claimed here before it was measured.
+
+# USD per hour of GPU, from https://modal.com/pricing on 2026-12-10 (listed per second there). A container also
+# pays for its CPU and memory.
+[prices]
+T4 = 0.54
+L4 = 0.74
+A10 = 0.99
+L40S = 1.99
+A100-40GB = 2.19
+A100-80GB = 2.69
+"RTX-PRO-6000" = 3.39
+H100 = 4.29
+H200 = 4.99
+B200 = 7.49
+cpu_core = 0.0472
+memory_gib = 0.008
+
+# What a run asks for besides its GPU. Qwen3.5-9B is 19.3 GB of weights in bf16, loaded into memory before the GPU.
+[container]
+cpu = 4
+memory_gib = 32
+
+# One table per model and GPU tried: whether it fits, how fast, the verdict. None measured yet.
+[setup]
