@@ -85,13 +85,13 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     english = [r for chunk in batched(base[:GRAD_PROMPTS], batch_size) for r in M.reply(model, list(chunk), TOKENS)]
     lined_heads = {"on": heads[:GRAD_PROMPTS], "off": base[:GRAD_PROMPTS]}
     lined_replies = {"on": generate(batch_size)[:GRAD_PROMPTS], "off": english}
-    rows = range(GRAD_PROMPTS)
+    lined = range(GRAD_PROMPTS)
     # The first pass of each kind compiles and tunes the fast kernels (once per container, unless Triton's cache in
     # the volume already holds them), so it is timed apart.
-    _, speed_warm = timed(lambda: gradient(model, lined_heads, lined_replies, rows))
+    _, speed_warm = timed(lambda: gradient(model, lined_heads, lined_replies, lined))
     with reference():
         generate(batch_size)
-        gradient(model, lined_heads, lined_replies, rows)
+        gradient(model, lined_heads, lined_replies, lined)
     clock.lap("warm")
 
     speed: dict[str, dict] = {"generate": {}, "forward": {}, "gradient": {"first_fast": speed_warm}}
@@ -114,9 +114,9 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
         read_slow, speed["forward"]["reference"] = timed(lambda: means(model, b))
     clock.lap("forward")
 
-    grad_fast, speed["gradient"]["fast"] = timed(lambda: gradient(model, lined_heads, lined_replies, rows))
+    grad_fast, speed["gradient"]["fast"] = timed(lambda: gradient(model, lined_heads, lined_replies, lined))
     with reference():
-        grad_slow, speed["gradient"]["reference"] = timed(lambda: gradient(model, lined_heads, lined_replies, rows))
+        grad_slow, speed["gradient"]["reference"] = timed(lambda: gradient(model, lined_heads, lined_replies, lined))
     clock.lap("gradient")
 
     assert isinstance(read_fast, dict) and isinstance(read_slow, dict)
