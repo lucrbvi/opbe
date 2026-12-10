@@ -15,6 +15,9 @@ dependencies = [
 
 [dependency-groups]
 dev = ["modal", "ruff", "ty"]
+gpu = [
+    "flash-linear-attention>=0.6.1 ; sys_platform == 'linux'",
+]
 
 # Nothing uploaded to PyPI in the last two days is resolved, so a compromised release has time to be caught and pulled.
 [tool.uv]

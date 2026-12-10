@@ -32,7 +32,7 @@ results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git")
-    .uv_sync(str(ROOT), extra_options="--no-dev")
+    .uv_sync(str(ROOT), extra_options="--no-dev --group gpu")
     .env({"HF_HOME": "/cache/hf"})
     .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
 )
