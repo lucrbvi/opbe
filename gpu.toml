@@ -28,3 +28,16 @@ memory_gib = 32
 
 # One table per model and GPU tried: whether it fits, how fast, the verdict. None measured yet.
 [setup]
+
+[[run]]
+date = "2026-12-10"
+commit = "df3537ac86a6"
+experiment = "french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 19.2
+batch_size = 32
+seconds = { load = 75.0, find = 4.9, evaluate = 34.5, export = 17.0 }
+container_seconds = 131.4
+estimated_usd = 0.089
