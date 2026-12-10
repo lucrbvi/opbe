@@ -225,7 +225,8 @@ def sensitivity(model: Model, b: Batch, unit: int | None = None) -> torch.Tensor
         else:
             model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=1)
             total = seen[0]
-        total.backward()
+        if total.requires_grad:  # a unit of the first site has nothing before it
+            total.backward()
     return torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes]).cpu()
 
 
