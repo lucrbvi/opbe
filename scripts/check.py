@@ -20,6 +20,7 @@ from transformers import AutoTokenizer
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.circuit import SCORES, Circuit, Monitor, find, means
 from neural_circuits.run import Experiment, run
@@ -149,7 +150,6 @@ def pipeline() -> None:
         result = json.loads((where / "eval.json").read_text())
         shown = json.loads((where / "traces.json").read_text())
         rank = np.frombuffer((where / "ranks.bin").read_bytes(), dtype="<i4")
-        index = json.loads((Path(tmp) / "index.json").read_text())
 
         from experiments import french_monitor_qwen35_9b as monitoring
 
@@ -175,7 +175,7 @@ def pipeline() -> None:
     assert len(shown["traces"]) == 6 and len(shown["watched"]) == 4
     trace = shown["traces"][0]["variants"][1]
     assert len(trace["tokens"]) == len(trace["level"]) == len(trace["by_layer"]) == len(trace["watched"])
-    assert index[0]["name"] == "check"
+    assert export.sites(circuit) == summary["sites"], "the sites read off a circuit are the model's"
     assert len(kept) == 2 * len(monitoring.CASES) and set(told["cases"]) == {case.name for case in monitoring.CASES}
     names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
     for sample in kept:

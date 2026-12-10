@@ -1,30 +1,33 @@
 <script lang="ts">
-  import { count, loadIndex, percent, type Entry } from "./lib/data";
+  import { loadIndex, type Entry, type Section } from "./lib/data";
   import { href } from "./lib/route.svelte";
 
   let entries = $state<Entry[] | null>(null);
   $effect(() => { loadIndex().then((found) => { entries = found; }, () => { entries = []; }); });
+
+  const KINDS: Record<Section["kind"], string> = {
+    control: "control", rankings: "units", table: "numbers", replies: "replies", graph: "graph", circuit: "circuit",
+  };
 </script>
 
 <section class="home">
-  <h1>Circuits</h1>
+  <h1>Experiments</h1>
   {#if entries === null}
     <p class="meta">Loading</p>
   {:else if entries.length === 0}
-    <p class="empty">No circuit yet. An experiment in experiments/ writes one to data/circuits.</p>
+    <p class="empty">No experiment yet. Run one from experiments/, then scripts/views.py writes what this page shows.</p>
   {:else}
     <ul>
       {#each entries as entry, i (entry.name)}
         <li class="rise" style:--i={i}>
           <a href={href({ name: entry.name, k: null, layer: null })}>
-            <span class="title">{entry.behavior.title}</span>
-            <span class="meta">{entry.model} · first {count(entry.k)} of {count(entry.units)} units</span>
-            {#if entry.at_k}
-              <span class="facts num">
-                <span data-tip="Replies showing the behaviour under the baseline prompt, with the circuit pushed on">on {percent(entry.at_k.on)}</span>
-                <span data-tip="Replies still showing the behaviour under the eliciting prompt, with the circuit pushed off">off {percent(entry.at_k.off)}</span>
-              </span>
-            {/if}
+            <span class="title">{entry.title}</span>
+            <span class="meta">
+              {entry.name}{#if entry.model}{" · "}{entry.model}{/if}{#if entry.run}{" · "}{entry.run.date} · {entry.run.gpu}, ${entry.run.estimated_usd.toFixed(2)}{/if}
+            </span>
+            <span class="kinds">
+              {#each [...new Set(entry.kinds)] as kind (kind)}<span class="pill">{KINDS[kind]}</span>{/each}
+            </span>
           </a>
         </li>
       {/each}
@@ -39,8 +42,10 @@
   a { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s1) var(--s5); align-items: baseline; padding: var(--s4) var(--s5); border-radius: var(--r-row); background: var(--wash); transition: background var(--fast) var(--ease), scale var(--fast) var(--ease); }
   a:active { scale: 0.99; }
   @media (hover: hover) { a:hover { background: var(--wash2); } }
-  .title { font: var(--type-lead); }
+  .title { font: var(--type-label); }
   .meta { grid-column: 1; }
-  .facts { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; gap: var(--s4); color: var(--ink2); font: var(--type-control); }
+  .kinds { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s1); }
+  .pill { padding: 2px var(--s2); border-radius: var(--r-pill); background: var(--wash2); color: var(--ink2); font: var(--type-meta); }
   .empty { color: var(--ink2); }
+  @media (max-width: 640px) { a { grid-template-columns: minmax(0, 1fr); } .kinds { grid-column: 1; grid-row: auto; justify-content: flex-start; } }
 </style>

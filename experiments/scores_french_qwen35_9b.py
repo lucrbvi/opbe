@@ -37,10 +37,11 @@ from pathlib import Path
 
 import torch
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import french, language
-from neural_circuits.circuit import SCORES, find
-from neural_circuits.evaluate import anatomy, answers, compare, levels, mean
+from neural_circuits.circuit import SCORES, Circuit, find
+from neural_circuits.evaluate import TRIES, anatomy, answers, compare, levels, mean
 from neural_circuits.run import OUT, Clock
 
 NAME = "scores_french_qwen35_9b"
@@ -56,6 +57,9 @@ LANGUAGES = {
     "spanish": "Always answer in Spanish.",
     "italian": "Always answer in Italian.",
 }
+PLACES = ("reply", "decision", "pooled")
+TRIED = {"on": "Pushed on, asked for English", "off": "Pushed off, asked for French",
+         "natural_off": "Pushed off, asked in French"}  # fmt: skip
 
 
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -> dict:
@@ -96,6 +100,45 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
     report = clock.report(model.id, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
+
+
+def view(where: Path) -> dict:
+    behavior = replace(french(), others=OTHERS)
+    held = behavior.prompts[FIND : FIND + HELD]
+    rankings = {f"{place}.{score}": Circuit.load(where / f"circuit.{place}.parquet").by(score)
+                for place in PLACES for score in SCORES}  # fmt: skip
+    summary = json.loads((where / "summary.json").read_text())
+    shown = json.loads((where / "replies.json").read_text())
+    read, spoken = summary["levels"], list(LANGUAGES)
+    reference = summary.get("reference_fluency", {})
+    return {
+        "model": MODEL,
+        "sections": [
+            export.control(
+                "What pushing the first units does",
+                summary["curve"],
+                TRIED,
+                {key: reference.get(target) for key, (_, _, target) in TRIES.items()},
+            ),  # fmt: skip
+            export.rankings("Where the first units sit", rankings, K),
+            export.table(
+                "Level over replies in each language",
+                spoken,
+                {name: [read[lang]["reply"][name] for lang in spoken] for name in rankings},
+            ),  # fmt: skip
+            export.table(
+                "Level just before replies in each language",
+                spoken,
+                {name: [read[lang]["decision"][name] for lang in spoken] for name in rankings},
+            ),  # fmt: skip
+            export.replies(
+                "Replies",
+                {"on": held, "off": held, "natural": behavior.natural},
+                shown,
+                {key: (TRIED[key], asked) for key, (asked, _, _) in TRIES.items()},
+            ),  # fmt: skip
+        ],
+    }
 
 
 if __name__ == "__main__":

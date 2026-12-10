@@ -1,15 +1,16 @@
-"""What the explorer in web/ shows of a circuit, written beside the circuit itself.
+"""What the explorer in web/ shows of an experiment, written beside its results.
 
-circuit.json: the experiment, the model's sites and the circuit's first units with Neuron Lens's labels of their two
-poles. ranks.bin: a little-endian int32 per unit in the model's flat order, its rank from 1 with the sign of its
-difference (positive: the behaviour raises the unit). traces.json: a few prompts token by token, with and without
-the circuit pushed. index.json, one level up, lists the circuits found there.
+Every experiment gets a view.json: its sections, each of one kind (rankings, control, table, replies, graph), built
+by the functions below from what the run wrote, without a GPU. index.json, one level up, lists the experiments.
+
+The experiments made by run.py also write a whole circuit page. circuit.json: the experiment, the model's sites and
+the circuit's first units with Neuron Lens's labels of their two poles. ranks.bin: a little-endian int32 per unit in
+the model's flat order, its rank from 1 with the sign of its difference (positive: the behaviour raises the unit).
+traces.json: a few prompts token by token, with and without the circuit pushed.
 """
 
-import json
 from collections.abc import Mapping, Sequence
 from contextlib import nullcontext
-from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -118,23 +119,78 @@ def traces(
     return {"k": k, "watched": [int(u) for u in watched], "traces": out}
 
 
-def write_index(root: Path) -> None:
-    """index.json: one line of facts per circuit found under root."""
-    entries = []
-    for path in sorted(root.glob("*/circuit.json")):
-        circuit = json.loads(path.read_text())
-        curve = json.loads((path.parent / "eval.json").read_text())["curve"]
-        at_k = next((row for row in curve if row["k"] == circuit["k"] and row["units"] == "circuit"), None)
-        entries.append(
-            {
-                "name": path.parent.name,
-                "model": circuit["model"],
-                "slug": circuit["slug"],
-                "behavior": circuit["behavior"],
-                "k": circuit["k"],
-                "units": sum(site["width"] for site in circuit["sites"]),
-                "created": circuit["created"],
-                "at_k": at_k,
-            }
-        )
-    (root / "index.json").write_text(json.dumps(entries, indent=1))
+# The views. An experiment's view.json is what the explorer shows of it: a list of sections, each of one kind, built
+# from the files the run wrote, on any machine and without a GPU (scripts/views.py). The page draws each kind with
+# one component; web/src/lib/data.ts mirrors these shapes.
+
+
+def sites(circuit: Circuit) -> list[dict]:
+    """The model's sites, read off a circuit's rows: each run of rows of one layer and kind."""
+    cut = np.flatnonzero((np.diff(circuit.layer) != 0) | (circuit.kind[1:] != circuit.kind[:-1])) + 1
+    starts, ends = np.concatenate([[0], cut]), np.concatenate([cut, [len(circuit.layer)]])
+    return [{"layer": int(circuit.layer[a]), "kind": str(circuit.kind[a]), "width": int(b - a), "start": int(a)}
+            for a, b in zip(starts, ends, strict=True)]  # fmt: skip
+
+
+def unit(circuit: Circuit, u: int, named: Mapping[int, dict]) -> dict:
+    return {"unit": int(u), "layer": int(circuit.layer[u]), "kind": str(circuit.kind[u]),
+            "neuron": int(circuit.neuron[u]), "on": round(float(circuit.on[u]), 4),
+            "off": round(float(circuit.off[u]), 4), "labels": named.get(int(u))}  # fmt: skip
+
+
+def rankings(title: str, ranked: Mapping[str, Circuit], k: int, listed: int = 40) -> dict:
+    """Where each ranking's first k units sit, its first listed ones with their labels, and how many of its first k
+    each pair of rankings shares."""
+    first = next(iter(ranked.values()))
+    tops = {name: c.top(k) for name, c in ranked.items()}
+    named = labels(first, np.unique(np.concatenate([top[:listed] for top in tops.values()])))
+    return {
+        "kind": "rankings",
+        "title": title,
+        "k": k,
+        "layers": int(first.layer.max()) + 1,
+        "sites": sites(first),
+        "rankings": [
+            {"name": name, "top": tops[name].tolist(), "units": [unit(c, u, named) for u in tops[name][:listed]]}
+            for name, c in ranked.items()
+        ],  # fmt: skip
+        "overlap": {
+            a: {b: round(len(np.intersect1d(ta, tb)) / k, 3) for b, tb in tops.items()} for a, ta in tops.items()
+        },
+    }
+
+
+def control(title: str, rows: Sequence[dict], tries: Mapping[str, str],
+            reference: Mapping[str, float | None] | None = None) -> dict:  # fmt: skip
+    """The rows of evaluate.compare: what each ranking's first units did when pushed, against the controls. tries
+    names each column; reference, if given, is the fluency of the model's own replies in the condition aimed at."""
+    reference = reference or {}
+    tried = [{"key": key, "title": t, "reference": reference.get(key)} for key, t in tries.items()]
+    return {"kind": "control", "title": title, "tries": tried, "rows": list(rows)}
+
+
+def table(title: str, columns: Sequence[str], rows: Mapping[str, Sequence[float | None]], shade: bool = True) -> dict:
+    """Numbers by row and column; shaded, a cell is filled as far as its value goes from 0 to 1."""
+    return {"kind": "table", "title": title, "columns": list(columns), "shade": shade,
+            "rows": [{"name": name, "cells": list(cells)} for name, cells in rows.items()]}  # fmt: skip
+
+
+def replies(title: str, prompts: Mapping[str, Sequence[str]], shown: Mapping[str, dict],
+            tries: Mapping[str, tuple[str, str]]) -> dict:  # fmt: skip
+    """The replies of evaluate.compare beside their prompts. tries gives each column its title and the set it was
+    asked on; shown["plain"] holds the replies of each set with nothing pushed."""
+    return {
+        "kind": "replies",
+        "title": title,
+        "tries": [
+            {"key": key, "title": t, "prompts": list(prompts[asked]), "plain": shown["plain"][asked]}
+            for key, (t, asked) in tries.items()
+        ],  # fmt: skip
+        "pushed": {name: got for name, got in shown.items() if name != "plain"},
+    }
+
+
+def graph(title: str, layers: int, nodes: Sequence[dict], edges: Sequence[dict], targets: Sequence[dict]) -> dict:
+    """Units as nodes and edges between them: each edge moves its target by its value, to first order."""
+    return {"kind": "graph", "title": title, "layers": layers, "nodes": list(nodes), "edges": list(edges),
+            "targets": list(targets)}  # fmt: skip

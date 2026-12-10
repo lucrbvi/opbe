@@ -148,6 +148,17 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     return report
 
 
+def view(where: Path) -> dict:
+    summary = json.loads((where / "summary.json").read_text())
+    nodes = [{"unit": int(u), **node} for u, node in summary["nodes"].items()]
+    edges = [{"source": source["unit"], "target": row["target"], "edge": source["edge"]}
+             for row in summary["targets"] for source in row["sources"]]  # fmt: skip
+    targets = [{key: value for key, value in row.items() if key != "sources"} for row in summary["targets"]]
+    layers = max(node["layer"] for node in nodes) + 1
+    return {"model": MODEL, "sections": [export.graph("The units that move the units writing French", layers, nodes,
+                                                      edges, targets)]}  # fmt: skip
+
+
 if __name__ == "__main__":
     import argparse
 

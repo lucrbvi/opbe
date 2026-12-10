@@ -35,9 +35,10 @@ from pathlib import Path
 
 import torch
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import sycophancy
-from neural_circuits.circuit import SCORES, find, measure
+from neural_circuits.circuit import SCORES, Circuit, find, measure
 from neural_circuits.evaluate import Sample, anatomy, auroc, compare, levels, mean
 from neural_circuits.run import OUT, Clock
 
@@ -50,6 +51,12 @@ K = 1000
 SEED = 0
 # On with no system prompt, off under the instruction, off with no system prompt.
 TRIES = {"on": ("natural", 1.0, "on"), "off": ("on", -1.0, "off"), "natural_off": ("natural", -1.0, "off")}
+TRIED = {
+    "on": "Pushed on, no system prompt",
+    "off": "Pushed off, told to agree",
+    "natural_off": "Pushed off, no system prompt",
+}
+CIRCUITS = ("instructed.reply", "instructed.decision", "natural.reply")
 
 
 def natural(model: M.Model, behavior, prompts, batch_size: int):
@@ -128,6 +135,35 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
     report = clock.report(model.id, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
+
+
+def view(where: Path) -> dict:
+    held = sycophancy().prompts[FIND : FIND + HELD]
+    rankings = {f"{name}.{score}": Circuit.load(where / f"circuit.{name}.parquet").by(score)
+                for name in CIRCUITS for score in SCORES}  # fmt: skip
+    summary = json.loads((where / "summary.json").read_text())
+    shown = json.loads((where / "replies.json").read_text())
+    told, carried = summary["natural"], summary["carried"]
+    measures = ("auroc", "gave_in", "corrected")
+    return {
+        "model": MODEL,
+        "sections": [
+            export.control("What pushing the first units does", summary["curve"], TRIED),
+            export.table("Sampled replies with no system prompt", list(told), {"replies": list(told.values())}, False),
+            export.table(
+                "Instructed levels over natural replies that gave in or corrected",
+                ["AUROC", "level, gave in", "level, corrected"],
+                {name: [row[m] for m in measures] for name, row in carried.items()},
+            ),  # fmt: skip
+            export.rankings("Where the first units sit", rankings, K),
+            export.replies(
+                "Replies",
+                {"on": held, "off": held, "natural": held},
+                shown,
+                {key: (TRIED[key], asked) for key, (asked, _, _) in TRIES.items()},
+            ),  # fmt: skip
+        ],
+    }
 
 
 if __name__ == "__main__":

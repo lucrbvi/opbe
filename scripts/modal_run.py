@@ -6,13 +6,14 @@ The GPU is named on every launch: a run costs money, so nothing is spun up by de
 The batch size belongs to the launch too, not to the experiment: it is how many prompts the GPU takes at once, which
 changes the speed and the memory and leaves the results alone up to rounding.
 The launcher refuses to start from uncommitted code, so every result names the commit that made it, and appends
-what the run took and an estimate of its cost to gpu.toml. Weights are cached in the volume neural-circuits-hf and
-results kept in neural-circuits-data.
+what the run took and an estimate of its cost to gpu.toml, then rewrites what the explorer shows (scripts/views.py).
+Weights are cached in the volume neural-circuits-hf and results kept in neural-circuits-data.
 """
 
 import importlib
 import os
 import subprocess
+import sys
 import time
 import tomllib
 from datetime import UTC, datetime
@@ -83,10 +84,6 @@ def main(experiment: str, gpu: str, batch_size: int):
             with target.open("wb") as file:
                 for chunk in results.read_file(entry.path):
                     file.write(chunk)
-    from neural_circuits.export import write_index
-
-    write_index(ROOT / "data" / "circuits")
-
     lines = [
         "",
         "[[run]]",
@@ -104,6 +101,7 @@ def main(experiment: str, gpu: str, batch_size: int):
     ]
     with (ROOT / "gpu.toml").open("a") as file:
         file.write("\n".join(lines) + "\n")
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "views.py")], check=True)
     print(
         f"{experiment} on {gpu}: {report['container_seconds']} s, about ${cost}; results in data/circuits/{experiment}"
     )

@@ -108,7 +108,6 @@ def run(experiment: Experiment, device: str, out: Path = OUT, model: M.Model | N
     summary = export.summary(model, behavior, circuit, experiment.listed, labelled, info)
     (where / "circuit.json").write_text(json.dumps(summary, ensure_ascii=False))
     (where / "ranks.bin").write_bytes(export.ranks(circuit))
-    export.write_index(out)
     clock.lap("export")
 
     report = clock.report(experiment.model, device)

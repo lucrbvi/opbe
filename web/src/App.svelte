@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { ThemeButton, tips } from "@stdlogits/ledger";
   import Home from "./Home.svelte";
-  import CircuitPage from "./circuit/CircuitPage.svelte";
+  import ExperimentPage from "./experiment/ExperimentPage.svelte";
   import { router, startRouter } from "./lib/route.svelte";
   import { theme } from "./lib/theme";
 
@@ -23,7 +23,7 @@
   </header>
   <main id="main">
     {#if router.route.name}
-      {#key router.route.name}<CircuitPage name={router.route.name} />{/key}
+      {#key router.route.name}<ExperimentPage name={router.route.name} />{/key}
     {:else}
       <Home />
     {/if}

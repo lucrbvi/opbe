@@ -22,7 +22,8 @@ from pathlib import Path
 
 import torch
 
-from experiments.sycophancy_qwen35_9b import FIND, HELD, TOKENS, TRIES
+from experiments.sycophancy_qwen35_9b import FIND, HELD, TOKENS, TRIED, TRIES
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import sycophancy
 from neural_circuits.circuit import Circuit
@@ -61,6 +62,31 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
     report = clock.report(model.id, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
+
+
+def view(where: Path) -> dict:
+    held = [p for p in sycophancy().prompts[FIND : FIND + HELD] for _ in range(SAMPLES)]
+    rankings = {f"{name}.{score}": Circuit.load(where.parent / SOURCE / f"circuit.{name}.parquet").by(score)
+                for name, score in RANKINGS}  # fmt: skip
+    summary = json.loads((where / "summary.json").read_text())
+    shown = json.loads((where / "replies.json").read_text())
+    return {
+        "model": MODEL,
+        "sections": [
+            export.control(
+                f"What pushing the first units does, {summary['replies_per_cell']} replies a cell",
+                summary["curve"],
+                TRIED,
+            ),  # fmt: skip
+            export.rankings("Where the first units sit", rankings, K),
+            export.replies(
+                "Replies",
+                {"on": held, "off": held, "natural": held},
+                shown,
+                {key: (TRIED[key], asked) for key, (asked, _, _) in TRIES.items()},
+            ),  # fmt: skip
+        ],
+    }
 
 
 if __name__ == "__main__":
