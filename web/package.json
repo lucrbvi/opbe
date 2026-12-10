@@ -1,0 +1,28 @@
+{
+  "name": "neural-circuits-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The explorer for the circuits found by neural-circuits, drawn in Ledger, the design language of Neuron Lens.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "@stdlogits/ledger": "github:stdlogits/ledger#v0.1.13"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "@types/node": "24.19.2",
+    "svelte": "5.57.2",
+    "svelte-check": "4.4.6",
+    "typescript": "6.0.3",
+    "vite": "8.3.5"
+  }
+}
