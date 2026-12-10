@@ -26,8 +26,39 @@ memory_gib = 0.008
 cpu = 4
 memory_gib = 32
 
-# One table per model and GPU tried: whether it fits, how fast, the verdict. None measured yet.
+# One table per model and GPU tried: whether it fits, how fast, the verdict.
+#
+# Qwen3.5-9B, measured on 2026-12-10 with french_qwen35_9b at batch size 32 (the [[run]] tables below): one run per
+# GPU, so the timings carry noise nobody measured. work_seconds is find + evaluate + export, and work_usd its cost
+# with the container's CPU and memory; loading the weights comes on top, 9 to 18 s once they are in the volume and
+# 75 s the first time. The run peaks at 19.2 GB of GPU memory on every card, and the four cards give the same
+# control results; their top 1,000 units agree at 98 to 99%, the rest being bf16 rounding.
 [setup]
+default = "L40S"
+
+[setup."Qwen3.5-9B".L40S]
+fits = true
+work_seconds = 56.4
+work_usd = 0.038
+verdict = "The default: the fastest of the four for the price of the cheapest, with 29 GB of memory to spare for larger batches and longer prompts."
+
+[setup."Qwen3.5-9B".A10]
+fits = true
+work_seconds = 85.6
+work_usd = 0.034
+verdict = "The cheapest by a hair and 1.5 times slower. Only 5 GB to spare at batch size 32, so a longer prompt or a larger batch may not fit."
+
+[setup."Qwen3.5-9B".L4]
+fits = true
+work_seconds = 144.7
+work_usd = 0.048
+verdict = "Slower and dearer than the A10 with the same memory: no reason to use it."
+
+[setup."Qwen3.5-9B".B300]
+fits = true
+work_seconds = 66.5
+work_usd = 0.174
+verdict = "Not worth it at this scale: 4.6 times the L40S's cost for the same time. Token by token generation at batch size 32 does not load the card. Its find phase took 22.5 s against 4.9 s on the L40S, cause unknown. Worth trying again only on a workload of large batched forward passes."
 
 [[run]]
 date = "2026-12-10"
@@ -67,3 +98,16 @@ batch_size = 32
 seconds = { load = 9.4, find = 8.3, evaluate = 63.1, export = 14.2 }
 container_seconds = 95.1
 estimated_usd = 0.038
+
+[[run]]
+date = "2026-12-10"
+commit = "f8f14841c796"
+experiment = "french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L4"
+device = "NVIDIA L4"
+peak_gpu_gb = 19.2
+batch_size = 32
+seconds = { load = 13.9, find = 13.8, evaluate = 109.4, export = 21.5 }
+container_seconds = 158.7
+estimated_usd = 0.052
