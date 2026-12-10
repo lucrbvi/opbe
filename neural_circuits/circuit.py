@@ -92,7 +92,7 @@ class Circuit:
     def load(cls, path: Path) -> "Circuit":
         table = pq.read_table(path)
         meta = json.loads(table.schema.metadata[b"circuit"])
-        cols = {name: table.column(name).to_numpy(zero_copy_only=False) for name in table.column_names}
+        cols = {name: np.array(table.column(name).to_numpy(zero_copy_only=False)) for name in table.column_names}
         cols["kind"] = np.asarray(table.column("kind").to_pylist())
         return cls(meta["model"], meta["behavior"], info=meta["info"], **cols)
 

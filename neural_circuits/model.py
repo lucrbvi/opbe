@@ -124,11 +124,12 @@ def steer(model: Model, push: torch.Tensor):
     return tap(sites, lambda site, x: x + moved[site.start].to(x.dtype))
 
 
-def chat(model: Model, user: str, system: str | None = None) -> str:
-    """The prompt's text up to where the reply starts, thinking off."""
+def chat(model: Model, user: str, system: str | None = None, thinking: bool = False) -> str:
+    """The prompt's text up to where the reply starts. With thinking off the reply starts at the answer; with it
+    on, at the thoughts that come before."""
     messages = [{"role": "system", "content": system}] if system else []
     messages.append({"role": "user", "content": user})
-    return model.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    return model.tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=thinking)
 
 
 @dataclass

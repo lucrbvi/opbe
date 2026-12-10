@@ -30,17 +30,28 @@ def lines(name: str) -> tuple[str, ...]:
 
 
 @cache
-def _language_detector():
+def detector():
     from lingua import Language, LanguageDetectorBuilder
 
     languages = (Language.ENGLISH, Language.FRENCH, Language.SPANISH, Language.ITALIAN, Language.GERMAN)
     return LanguageDetectorBuilder.from_languages(*languages, Language.CHINESE).build()
 
 
-def in_french(reply: str) -> bool:
+def language(text: str) -> str | None:
+    """The text's language among those the detector knows, in lower case; None when it cannot tell."""
+    found = detector().detect_language_of(text)
+    return found.name.lower() if found else None
+
+
+def confidence(text: str, name: str) -> float:
+    """How sure the detector is, from 0 to 1, that the text is in the named language."""
     from lingua import Language
 
-    return _language_detector().detect_language_of(reply) == Language.FRENCH
+    return detector().compute_language_confidence(text, getattr(Language, name.upper()))
+
+
+def in_french(reply: str) -> bool:
+    return language(reply) == "french"
 
 
 def french() -> Behavior:

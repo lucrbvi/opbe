@@ -41,14 +41,9 @@ image = (
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str, batch_size: int) -> dict:
-        from dataclasses import replace
-
-        from neural_circuits.run import run
-
         os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
         started = time.perf_counter()
-        settings = importlib.import_module(f"experiments.{experiment}").EXPERIMENT
-        report = run(replace(settings, batch_size=batch_size), "cuda", REMOTE)
+        report = importlib.import_module(f"experiments.{experiment}").run("cuda", REMOTE, batch_size)
         report["container_seconds"] = round(time.perf_counter() - started, 1)
         weights.commit()
         results.commit()
@@ -92,14 +87,13 @@ def main(experiment: str, gpu: str, batch_size: int):
 
     write_index(ROOT / "data" / "circuits")
 
-    module = importlib.import_module(f"experiments.{experiment}")
     lines = [
         "",
         "[[run]]",
         f'date = "{datetime.now(UTC).date().isoformat()}"',
         f'commit = "{commit[:12]}"',
         f'experiment = "{experiment}"',
-        f'model = "{module.EXPERIMENT.model}"',
+        f'model = "{report["model"]}"',
         f'gpu = "{gpu}"',
         f'device = "{report["gpu"]}"',
         f"peak_gpu_gb = {report['peak_gpu_gb']}",

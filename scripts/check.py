@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from neural_circuits.circuit import Circuit, Monitor, find, reply_means
 from neural_circuits.run import Experiment, run
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 TOKENIZER = "Qwen/Qwen3.5-9B"
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 
@@ -127,6 +129,23 @@ def pipeline() -> None:
         shown = json.loads((where / "traces.json").read_text())
         rank = np.frombuffer((where / "ranks.bin").read_bytes(), dtype="<i4")
         index = json.loads((Path(tmp) / "index.json").read_text())
+
+        from experiments import french_monitor_qwen35_9b as monitoring
+
+        cases = [replace(case, n=2, tokens=min(case.tokens, 8)) for case in monitoring.CASES]
+        monitoring.run("cpu", Path(tmp), 2, model=model, source="check", cases=cases, depths=(2, 4))
+        kept = json.loads((Path(tmp) / monitoring.NAME / "samples.json").read_text())
+        told = json.loads((Path(tmp) / monitoring.NAME / "summary.json").read_text())
+
+        behavior, found = french(), french().prompts[:4]
+        axis = monitoring.direction(model, behavior, found, (2, 4), 6, 2)
+        for system, level in ((behavior.on, 1.0), (behavior.off, 0.0)):
+            heads = [M.chat(model, prompt, system) for prompt in found]
+            b = M.batch(model, heads, M.reply(model, heads, 6))
+            assert bool(b.reply.any(1).all()), "an empty reply, so the next check does not hold"
+            for got in monitoring.read(model, circuit, {}, (2, 4), axis, b).values():
+                over_replies = (got * b.reply).sum(1) / b.reply.sum(1)
+                assert abs(float(over_replies.mean()) - level) < 1e-3, "the residual direction is off its own means"
     assert sorted(np.abs(rank).tolist()) == list(range(1, model.n_units + 1))
     first = summary["units"][0]
     home = next(s for s in summary["sites"] if s["layer"] == first["layer"] and s["kind"] == first["kind"])
@@ -136,6 +155,12 @@ def pipeline() -> None:
     trace = shown["traces"][0]["variants"][1]
     assert len(trace["tokens"]) == len(trace["level"]) == len(trace["by_layer"]) == len(trace["watched"])
     assert index[0]["name"] == "check"
+    assert len(kept) == 2 * len(monitoring.CASES) and set(told["cases"]) == {case.name for case in monitoring.CASES}
+    names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
+    for sample in kept:
+        assert set(sample["levels"]) == names
+        assert all(len(level) == len(sample["tokens"]) for level in sample["levels"].values())
+        assert monitoring.spans(sample)["last"] in ([], [(sample["answer_start"] or 0) - 1])
     print("pipeline: ok")
 
 

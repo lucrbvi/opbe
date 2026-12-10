@@ -1,6 +1,6 @@
 """One experiment from end to end: find a behaviour's circuit, test it on held-out prompts, write what the explorer
-shows. An experiment is a script in experiments/ that fixes every setting and calls main, so that what was run is in
-the repository; the directory it writes takes its name.
+shows. An experiment is a script in experiments/ that fixes every setting, so that what was run is in the repository;
+the directory it writes takes its name. The launcher calls its run(device, out, batch_size), which returns a report.
 
     python experiments/french_qwen35_9b.py --device cuda
 """
@@ -54,8 +54,26 @@ def commit() -> str | None:
     return got.stdout.strip() or None
 
 
+class Clock:
+    """Times the phases of a run and makes its report: where the time went, on what hardware."""
+
+    def __init__(self, name: str):
+        self.name, self.seconds, self.mark = name, {}, time.perf_counter()
+
+    def lap(self, phase: str) -> None:
+        now = time.perf_counter()
+        self.seconds[phase], self.mark = round(now - self.mark, 1), now
+        print(f"{self.name}: {phase} took {self.seconds[phase]} s", flush=True)
+
+    def report(self, model: str, device: str) -> dict:
+        gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
+        peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None
+        return {"experiment": self.name, "model": model, "device": device, "gpu": gpu, "peak_gpu_gb": peak,
+                "seconds": self.seconds}  # fmt: skip
+
+
 def run(experiment: Experiment, device: str, out: Path = OUT, model: M.Model | None = None, labelled: bool = True):
-    """Runs the experiment and returns its report: where the time went, on what hardware."""
+    """Runs the experiment and returns its report."""
     behavior = BEHAVIORS[experiment.behavior]()
     if len(behavior.prompts) < experiment.find + experiment.held:
         raise ValueError(f"{behavior.name} has {len(behavior.prompts)} prompts, fewer than find + held")
@@ -63,26 +81,21 @@ def run(experiment: Experiment, device: str, out: Path = OUT, model: M.Model | N
     held = behavior.prompts[experiment.find : experiment.find + experiment.held]
     where = out / experiment.name
     where.mkdir(parents=True, exist_ok=True)
-    seconds, mark = {}, time.perf_counter()
-
-    def lap(name: str) -> None:
-        nonlocal mark
-        seconds[name], mark = round(time.perf_counter() - mark, 1), time.perf_counter()
-        print(f"{experiment.name}: {name} took {seconds[name]} s", flush=True)
+    clock = Clock(experiment.name)
 
     model = model or M.load(experiment.model, device)
-    lap("load")
+    clock.lap("load")
 
     circuit, record = find(model, behavior, found, experiment.max_new_tokens, experiment.batch_size)
     circuit.info |= {"experiment": asdict(experiment), "commit": commit()}
     circuit.save(where / "circuit.parquet")
     (where / "find.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
-    lap("find")
+    clock.lap("find")
 
     result = evaluate(model, behavior, circuit, held, experiment.ks, experiment.k,
                       experiment.max_new_tokens, experiment.batch_size, experiment.seed)  # fmt: skip
     (where / "eval.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))
-    lap("evaluate")
+    clock.lap("evaluate")
 
     traced = {"on": held[: experiment.traces], "off": held[: experiment.traces],
               "natural": behavior.natural[: experiment.traces]}  # fmt: skip
@@ -95,11 +108,9 @@ def run(experiment: Experiment, device: str, out: Path = OUT, model: M.Model | N
     (where / "circuit.json").write_text(json.dumps(summary, ensure_ascii=False))
     (where / "ranks.bin").write_bytes(export.ranks(circuit))
     export.write_index(out)
-    lap("export")
+    clock.lap("export")
 
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    peak = round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None
-    report = {"experiment": experiment.name, "device": device, "gpu": gpu, "peak_gpu_gb": peak, "seconds": seconds}
+    report = clock.report(experiment.model, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
 
