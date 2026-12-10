@@ -1,9 +1,10 @@
 """What a behaviour is here, and the behaviours defined so far.
 
 A behaviour is made to appear with a system prompt (on) and contrasted with a baseline system prompt (off; None for
-no system prompt at all), on the same user prompts. natural holds prompts that bring the behaviour out with no
-system prompt, to test whether a circuit found through the system prompt also holds the behaviour when it comes
-another way. present says whether a reply shows the behaviour.
+no system prompt at all), on the same user prompts; others are more baselines, contrasted all together with it.
+natural holds prompts that bring the behaviour out with no system prompt, to test whether a circuit found through
+the system prompt also holds the behaviour when it comes another way. present says whether a reply shows the
+behaviour.
 """
 
 from collections.abc import Callable
@@ -23,6 +24,7 @@ class Behavior:
     prompts: tuple[str, ...]
     natural: tuple[str, ...]
     present: Callable[[str], bool]
+    others: tuple[str, ...] = ()
 
 
 def lines(name: str) -> tuple[str, ...]:

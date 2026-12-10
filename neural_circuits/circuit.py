@@ -1,9 +1,14 @@
 """The circuit of a behaviour: every unit of the model, scored and ranked, and what its first k units are used for.
 
-The recipe is the one first tried on Qwen3-0.6B. The behaviour is elicited by a system prompt and contrasted with a
-baseline, on the same user prompts. A unit's activation is averaged over each reply, then over the prompts, in each
-condition; its score is the size of the difference times the length of what the unit writes to the residual. No
-gradient is involved.
+The behaviour is elicited by a system prompt and contrasted with a baseline, on the same user prompts. A unit's
+activation is averaged in each condition, over the prompts, at one place: over each reply (reply), or at the prompt's
+last position, before the reply starts (decision). Its difference between the conditions is then scored three ways:
+
+    write   the size of the difference times the length of what the unit writes to the residual
+    toward  the unit's exact share of the behaviour's direction: the differences of all units, written to the
+            residual, add up to one vector v, and the unit gives the difference times its write along v
+    grad    the difference times the gradient of how much likelier the behaviour's reply is than the baseline's,
+            with respect to a push of the unit at every position: to first order, what pushing it does
 
 A circuit keeps every unit, so its size is chosen afterwards: the first k units in rank order. They are used two
 ways. To control, the difference of each is added to it (on) or taken from it (off) at every position. To monitor,
@@ -13,7 +18,7 @@ where they sit at their means under the behaviour.
 
 import json
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import batched
 from pathlib import Path
 
@@ -25,11 +30,17 @@ import torch
 from neural_circuits import model as M
 from neural_circuits.behaviors import Behavior
 
+SCORES = ("write", "toward", "grad")
+PLACES = ("reply", "decision")
+GRAD_ROWS = 4  # prompts a gradient pass takes at once: a backward pass holds every layer's activations
+
 
 @dataclass
 class Circuit:
-    """A row per unit, in the model's flat order. on and off are the unit's mean activation over the replies with
-    and without the behaviour, std the spread of their difference across prompts, write the length of its write."""
+    """A row per unit, in the model's flat order. on and off are the unit's mean activation with and without the
+    behaviour, std the spread of their difference across prompts, write the length of its write, toward its write
+    along the behaviour's direction, grad the gradient of the behaviour's reply over the baseline's. info["by"]
+    names the score the units are ranked by, write unless said."""
 
     model: str
     behavior: str
@@ -40,6 +51,8 @@ class Circuit:
     off: np.ndarray
     std: np.ndarray
     write: np.ndarray
+    toward: np.ndarray | None = None
+    grad: np.ndarray | None = None
     info: dict = field(default_factory=dict)
 
     @property
@@ -48,7 +61,17 @@ class Circuit:
 
     @property
     def score(self) -> np.ndarray:
-        return np.abs(self.delta) * self.write
+        by = self.info.get("by", "write")
+        if by == "write":
+            return np.abs(self.delta) * self.write
+        column = getattr(self, by)
+        if column is None:
+            raise ValueError(f"this circuit has no {by} column")
+        return self.delta * column
+
+    def by(self, score: str) -> "Circuit":
+        """The same circuit, ranked by another score."""
+        return replace(self, info=self.info | {"by": score})
 
     def order(self) -> np.ndarray:
         """Unit indices from the highest score down."""
@@ -81,7 +104,11 @@ class Circuit:
                 "layer": self.layer.astype(np.int16),
                 "kind": pa.array(self.kind.tolist()).dictionary_encode(),
                 "neuron": self.neuron.astype(np.int32),
-                **{name: getattr(self, name).astype(np.float32) for name in ("on", "off", "std", "write")},
+                **{
+                    name: getattr(self, name).astype(np.float32)
+                    for name in ("on", "off", "std", "write", "toward", "grad")
+                    if getattr(self, name) is not None
+                },
             }
         )
         meta = {"model": self.model, "behavior": self.behavior, "info": self.info}
@@ -97,59 +124,88 @@ class Circuit:
         return cls(meta["model"], meta["behavior"], info=meta["info"], **cols)
 
 
-def reply_means(model: M.Model, b: M.Batch) -> torch.Tensor:
-    """[batch, units]: each unit's mean activation over each reply's positions."""
+def means(model: M.Model, b: M.Batch) -> dict[str, torch.Tensor]:
+    """[batch, units] at each place: each unit's mean activation over each reply's positions (reply), and its
+    activation at the prompt's last position (decision)."""
     weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
-    means: dict[int, torch.Tensor] = {}
+    rows = torch.arange(len(b.ids), device=b.ids.device)
+    seen: dict[str, dict[int, torch.Tensor]] = {place: {} for place in PLACES}
 
     def read(site: M.Site, x: torch.Tensor) -> None:
-        means[site.start] = torch.einsum("btw,bt->bw", x.float(), weight)
+        seen["reply"][site.start] = torch.einsum("btw,bt->bw", x.float(), weight)
+        seen["decision"][site.start] = x[rows, b.last].float()
 
     with M.tap(model.sites, read):
         M.forward(model, b)
-    return torch.cat([means[s.start] for s in model.sites], dim=1)
+    return {place: torch.cat([seen[place][s.start] for s in model.sites], dim=1) for place in PLACES}
+
+
+def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int]) -> torch.Tensor:
+    """[units]: summed over the rows and over both conditions' prompts, the gradient of the log-probability of the
+    reply given under the behaviour minus that of the baseline's reply."""
+    total = torch.zeros(model.n_units)
+    for part in batched(rows, GRAD_ROWS):
+        for context in ("on", "off"):
+            for name, sign in (("on", 1.0), ("off", -1.0)):
+                b = M.batch(model, [heads[context][i] for i in part], [replies[name][i] for i in part])
+                total += sign * M.sensitivity(model, b)
+    return total
 
 
 def find(model: M.Model, behavior: Behavior, prompts: Sequence[str], max_new_tokens: int, batch_size: int):
-    """The behaviour's circuit from the prompts, and the replies it was read on.
+    """The behaviour's circuits from the prompts, by place, and the replies they were read on.
 
-    Each prompt is answered under the system prompt that elicits the behaviour and under the baseline's; a pair
-    counts when both replies are non-empty."""
-    total = {name: torch.zeros(model.n_units, dtype=torch.float64) for name in ("on", "off", "sq")}
-    pairs, record = 0, []
+    Each prompt is answered under the system prompt that elicits the behaviour and under every baseline's; it counts
+    when all its replies are non-empty. reply and decision contrast the behaviour with the first baseline; pooled,
+    when the behaviour has other baselines, contrasts it over the reply with all of them together. The gradient is
+    the same for all three: it is taken against the first baseline."""
+    systems = {"on": behavior.on, "off": behavior.off} | {f"other{i}": s for i, s in enumerate(behavior.others)}
+    rows: dict[tuple[str, str], list[torch.Tensor]] = {(n, p): [] for n in systems for p in PLACES}
+    grad = torch.zeros(model.n_units)
+    record = []
     for chunk in batched(prompts, batch_size):
-        means, texts = {}, {}
-        for name, system in (("on", behavior.on), ("off", behavior.off)):
-            heads = [M.chat(model, prompt, system) for prompt in chunk]
-            replies = M.reply(model, heads, max_new_tokens)
-            means[name] = reply_means(model, M.batch(model, heads, replies)).double().cpu()
-            texts[name] = [M.text(model, r) for r in replies]
-        kept = torch.tensor([bool(a) and bool(b) for a, b in zip(texts["on"], texts["off"], strict=True)])
-        pairs += int(kept.sum())
-        total["on"] += means["on"][kept].sum(0)
-        total["off"] += means["off"][kept].sum(0)
-        total["sq"] += (means["on"][kept] - means["off"][kept]).pow(2).sum(0)
-        record += [
-            {"prompt": p, "on": a, "off": b, "kept": bool(k)}
-            for p, a, b, k in zip(chunk, texts["on"], texts["off"], kept.tolist(), strict=True)
-        ]
+        heads = {name: [M.chat(model, prompt, system) for prompt in chunk] for name, system in systems.items()}
+        replies = {name: M.reply(model, heads[name], max_new_tokens) for name in systems}
+        kept = [all(replies[name][i] for name in systems) for i in range(len(chunk))]
+        for name in systems:
+            read = means(model, M.batch(model, heads[name], replies[name]))
+            for place in PLACES:
+                rows[name, place].append(read[place][torch.tensor(kept)].cpu())
+        grad += gradient(model, heads, replies, [i for i, k in enumerate(kept) if k])
+        texts = {name: [M.text(model, r) for r in replies[name]] for name in systems}
+        record += [{"prompt": p, **{name: texts[name][i] for name in systems}, "kept": kept[i]}
+                   for i, p in enumerate(chunk)]  # fmt: skip
+    got = {key: torch.cat(parts).double() for key, parts in rows.items()}
+    pairs = len(got["on", "reply"])
     if pairs == 0:
-        raise ValueError("no prompt gave a reply in both conditions")
-    on, off = total["on"] / pairs, total["off"] / pairs
-    std = (total["sq"] / pairs - (on - off).pow(2)).clamp_min(0).sqrt()
-    circuit = Circuit(
-        model=model.id,
-        behavior=behavior.name,
-        layer=np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
-        kind=np.concatenate([np.full(s.width, s.kind) for s in model.sites]),
-        neuron=np.concatenate([np.arange(s.width) for s in model.sites]),
-        on=on.float().numpy(),
-        off=off.float().numpy(),
-        std=std.float().numpy(),
-        write=model.write_norms().numpy(),
-        info={"pairs": pairs, "max_new_tokens": max_new_tokens},
-    )
-    return circuit, record
+        raise ValueError("no prompt gave a reply in every condition")
+    others = [name for name in systems if name.startswith("other")]
+    contrasts = {place: (got["on", place], got["off", place]) for place in PLACES}
+    if others:
+        pooled = torch.stack([got[name, "reply"] for name in ("off", *others)]).mean(0)
+        contrasts["pooled"] = (got["on", "reply"], pooled)
+    base = {
+        "model": model.id,
+        "behavior": behavior.name,
+        "layer": np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
+        "kind": np.concatenate([np.full(s.width, s.kind) for s in model.sites]),
+        "neuron": np.concatenate([np.arange(s.width) for s in model.sites]),
+        "write": model.write_norms().numpy(),
+        "grad": (grad / (2 * pairs)).numpy(),
+    }
+    circuits = {}
+    for place, (on, off) in contrasts.items():
+        delta = (on - off).mean(0)
+        v = torch.stack([w.float() for w in M.written(model, delta.float())]).sum(0)
+        circuits[place] = Circuit(
+            **base,
+            on=on.mean(0).float().numpy(),
+            off=off.mean(0).float().numpy(),
+            std=(on - off).std(0, correction=0).float().numpy(),
+            toward=M.along(model, v / v.norm().clamp_min(1e-30)).numpy(),
+            info={"pairs": pairs, "max_new_tokens": max_new_tokens, "place": place},
+        )
+    return circuits, record
 
 
 class Monitor:

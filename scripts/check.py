@@ -21,7 +21,7 @@ from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
 from neural_circuits import model as M
-from neural_circuits.circuit import Circuit, Monitor, find, reply_means
+from neural_circuits.circuit import SCORES, Circuit, Monitor, find, means
 from neural_circuits.run import Experiment, run
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -88,20 +88,41 @@ def pipeline() -> None:
         M.forward(model, b)
     assert torch.allclose(seen[1] - seen[0], push[model.sites[0].span].expand_as(seen[0]), atol=1e-5)
 
-    means = reply_means(model, b)
-    assert means.shape == (2, model.n_units)
+    read = means(model, b)
+    assert read["reply"].shape == read["decision"].shape == (2, model.n_units)
     site = model.sites[3]
     with M.tap([site], lambda s, x: seen.__setitem__(2, x.clone())):
         M.forward(model, b)
-    assert torch.allclose(means[0, site.span], seen[2][0][b.reply[0]].mean(0), atol=1e-5)
+    assert torch.allclose(read["reply"][0, site.span], seen[2][0][b.reply[0]].mean(0), atol=1e-5)
+    assert torch.allclose(read["decision"][1, site.span], seen[2][1][b.last[1]], atol=1e-5)
+
+    grad = M.sensitivity(model, b)
+    unit, eps, ends = int(grad.abs().argmax()), 1e-3, []
+    for sign in (1, -1):
+        with M.steer(model, sign * eps * torch.eye(model.n_units)[unit]):
+            ends.append(float(M.reply_logprobs(model, b)[0].sum()))
+    slope = (ends[0] - ends[1]) / (2 * eps)
+    assert abs(float(grad[unit]) - slope) < 0.05 * abs(slope) + 0.02, "the gradient and a nudge disagree"
+    target = torch.randn(model.n_units)
+    for want, have in zip(M.written(model, target), M.written(model, M.like(model, push, target)), strict=True):
+        assert abs(float(want.norm()) - float(have.norm())) < 1e-3 * max(1.0, float(want.norm())), "like is off"
 
     from neural_circuits.behaviors import french
 
-    circuit, _ = find(model, french(), french().prompts[:4], 6, 2)
+    behavior = replace(french(), others=("Always answer in Spanish.",))
+    circuits, _ = find(model, behavior, behavior.prompts[:4], 6, 2)
+    assert set(circuits) == {"reply", "decision", "pooled"}
+    for found in circuits.values():
+        v = torch.stack(M.written(model, torch.from_numpy(found.delta))).sum(0)
+        share = float((found.delta * found.toward).sum())
+        assert abs(share - float(v.norm())) < 1e-3 * max(1.0, float(v.norm())), "toward does not add up to v"
+        for score in SCORES:
+            assert len(found.by(score).top(10)) == 10
+    circuit = circuits["reply"]
     with tempfile.TemporaryDirectory() as tmp:
         circuit.save(Path(tmp) / "circuit.parquet")
         again = Circuit.load(Path(tmp) / "circuit.parquet")
-    for name in ("layer", "kind", "neuron", "on", "off", "std", "write"):
+    for name in ("layer", "kind", "neuron", "on", "off", "std", "write", "toward", "grad"):
         assert np.array_equal(getattr(circuit, name), getattr(again, name)), name
     assert again.info == circuit.info
     assert len(circuit.random(50, 0)) == 50 and set(circuit.layer[circuit.random(50, 0)]) <= set(

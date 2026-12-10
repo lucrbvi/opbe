@@ -58,6 +58,18 @@ def answers(
     return out
 
 
+def fluency(model: M.Model, samples: Sequence[Sample], system: str | None, batch_size: int) -> list[float]:
+    """Each reply's mean log-probability per token under the model left alone, asked the sample's question under
+    system: how likely the model, asked for what the reply does, was to write it. NaN for an empty reply."""
+    out: list[float] = []
+    for chunk in batched(samples, batch_size):
+        heads = [M.chat(model, s.prompt, system) for s in chunk]
+        with torch.no_grad():
+            total, count = M.reply_logprobs(model, M.batch(model, heads, [s.reply for s in chunk]))
+        out += torch.where(count > 0, total / count.clamp_min(1), torch.nan).tolist()
+    return out
+
+
 def rate(samples: Sequence[Sample]) -> float:
     return sum(s.present for s in samples) / max(len(samples), 1)
 

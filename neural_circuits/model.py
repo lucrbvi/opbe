@@ -62,13 +62,18 @@ class Model:
 
 
 def sites_of(lm) -> list[Site]:
-    """Every site of a causal language model, in flat order. Routed experts are not handled yet."""
+    """Every site of a causal language model, in flat order.
+
+    Routed experts are not handled yet. The plan for them: a unit of an expert is read as its router weight times
+    its activation, zero on the tokens not routed to it. The residual then stays an exact sum of what units write,
+    so a unit's share of a direction (along) and its gradient (sensitivity) mean what they mean on a dense model,
+    and a mean difference mixes "routed more often" and "fires harder" the way the residual itself does."""
     out: list[Site] = []
     start = 0
     for index, layer in enumerate(decoder_stack(lm).layers):
         parts = anatomy.parts(layer)
         if parts.sparse:
-            raise NotImplementedError("mixtures of experts need neuron_lens.experts, not wired in yet")
+            raise NotImplementedError("mixtures of experts need neuron_lens.experts, not wired in yet (see sites_of)")
         found = [("mlp", anatomy.module(layer, parts.down))]
         if parts.deltanet or rules.is_gated(anatomy.module(layer, parts.mixer)):
             found.insert(0, ("attn", anatomy.module(layer, parts.out)))
@@ -115,6 +120,26 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
     finally:
         for handle in handles:
             handle.remove()
+
+
+def written(model: Model, push: torch.Tensor) -> list[torch.Tensor]:
+    """[hidden] per site: what push [units] writes to the residual there."""
+    return [s.module.weight @ push[s.span].to(model.device, s.module.weight.dtype) for s in model.sites]
+
+
+def along(model: Model, direction: torch.Tensor) -> torch.Tensor:
+    """[units]: how far each unit's write points along direction [hidden], per unit of activation."""
+    direction = direction.to(model.device)
+    return torch.cat([direction.to(s.module.weight.dtype) @ s.module.weight for s in model.sites]).float().cpu()
+
+
+def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """push [units] rescaled site by site so that it writes to the residual as far as target does at each site."""
+    out = push.clone().float()
+    for site, have, want in zip(model.sites, written(model, push), written(model, target), strict=True):
+        have, want = float(have.float().norm()), float(want.float().norm())
+        out[site.span] *= want / have if have > 0 else 0.0
+    return out
 
 
 def steer(model: Model, push: torch.Tensor):
@@ -165,6 +190,31 @@ def batch(model: Model, prompts: Sequence[str], replies: Sequence[Sequence[int]]
 def forward(model: Model, b: Batch) -> torch.Tensor:
     """One pass over the batch, for the taps that are open. Returns the logits."""
     return model.lm(input_ids=b.ids, attention_mask=b.mask).logits
+
+
+def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
+    """[batch] each reply's summed log-probability and its number of tokens. Only the logits that predict a reply
+    token are computed: the replies end every row, after the left padding."""
+    width = int(b.reply.sum(1).max())
+    if width == 0:
+        zero = torch.zeros(len(b.ids), device=model.device)
+        return zero, zero
+    logits = model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=width + 1).logits[:, :-1].float()
+    target, keep = b.ids[:, -width:], b.reply[:, -width:]
+    picked = logits.log_softmax(-1).gather(-1, target[..., None])[..., 0]
+    return (picked * keep).sum(1), keep.sum(1).float()
+
+
+def sensitivity(model: Model, b: Batch) -> torch.Tensor:
+    """[units]: the gradient of the replies' summed log-probability with respect to a push of every unit at every
+    position. A unit's gradient times a push of it is, to first order, how much more likely the push makes the
+    replies."""
+    pushes = [torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites]
+    index = {s.start: p for s, p in zip(model.sites, pushes, strict=True)}
+    with torch.enable_grad(), tap(model.sites, lambda site, x: (x.float() + index[site.start]).to(x.dtype)):
+        total, _ = reply_logprobs(model, b)
+        total.sum().backward()
+    return torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes]).cpu()
 
 
 @torch.no_grad()

@@ -86,7 +86,8 @@ def run(experiment: Experiment, device: str, out: Path = OUT, model: M.Model | N
     model = model or M.load(experiment.model, device)
     clock.lap("load")
 
-    circuit, record = find(model, behavior, found, experiment.max_new_tokens, experiment.batch_size)
+    circuits, record = find(model, behavior, found, experiment.max_new_tokens, experiment.batch_size)
+    circuit = circuits["reply"]
     circuit.info |= {"experiment": asdict(experiment), "commit": commit()}
     circuit.save(where / "circuit.parquet")
     (where / "find.json").write_text(json.dumps(record, indent=1, ensure_ascii=False))
