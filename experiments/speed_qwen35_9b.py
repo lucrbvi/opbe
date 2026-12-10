@@ -8,6 +8,17 @@ is timed with the fast kernels at several batch sizes for generation, and with t
 the runs used. Agreement: the share of greedy replies that come out the same, the largest difference of the units'
 means, and how close the two gradients are.
 
+What the run of 2026-12-10 (commit 790f253) showed on an L40S, 96 prompts and 48 tokens. The fast kernels help a
+little everywhere: generation at batch size 32 goes from 523 to 595 tokens a second (1.14 times), a forward pass of 32
+prompts from 0.46 s to 0.31 s (1.5 times), the gradient of 8 prompts from 2.0 s to 1.55 s (1.3 times). The batch size
+helps more: at 96 prompts a batch, generation reaches 869 tokens a second, 1.66 times the runs so far, at a peak of
+22 GB of the card's 48. The first pass of each kind compiles and tunes the kernels: the first backward pass took
+112 s in the first run and 16 s once Triton's cache in the volume held most of them, the warm-up 55 s. The two codes
+agree up to bf16 rounding: the units' means differ by at most 1.25 where they reach 85, the gradients have cosine
+0.9985 and share 94.5% of their first 1,000 units, and 70% of the greedy replies come out the same, the others
+parting after a near tie. A run before that one, whose reference timings were the fast kernels too because the
+switch missed transformers' dispatch, is in gpu.toml.
+
     uv run modal run scripts/modal_run.py --experiment speed_qwen35_9b --gpu L40S --batch-size 32
 """
 
@@ -23,6 +34,7 @@ from pathlib import Path
 import torch
 from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import french
 from neural_circuits.circuit import GRAD_ROWS, gradient, means
@@ -148,6 +160,32 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     report = clock.report(model.id, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
+
+
+def view(where: Path) -> dict:
+    summary = json.loads((where / "summary.json").read_text())
+    speed, agree = summary["speed"], summary["agree"]
+    generate = {name.replace("_", ", batch "): [row["seconds"], row["tokens_per_second"]]
+                for name, row in speed["generate"].items()}  # fmt: skip
+    passes = {"forward, 32 prompts": [speed["forward"]["reference"], speed["forward"]["fast"]],
+              "gradient, 8 prompts": [speed["gradient"]["reference"], speed["gradient"]["fast"]]}  # fmt: skip
+    told = {"same greedy replies": agree["same_greedy_replies"], "gradient cosine": agree["gradient_cosine"],
+            "first 1,000 by gradient shared": agree["gradient_top1000_shared"],
+            "largest difference of a mean (reply)": agree["means_max_difference"]["reply"],
+            "largest difference of a mean (decision)": agree["means_max_difference"]["decision"]}  # fmt: skip
+    return {
+        "model": MODEL,
+        "sections": [
+            export.table(
+                f"Generating {summary['prompts']} replies of {summary['tokens']} tokens",
+                ["seconds", "tokens a second"],
+                generate,
+                False,
+            ),  # fmt: skip
+            export.table("Seconds per pass", ["reference", "fast"], passes, False),
+            export.table("How far the two codes agree", ["value"], {k: [v] for k, v in told.items()}, False),
+        ],
+    }
 
 
 if __name__ == "__main__":

@@ -60,6 +60,18 @@ work_seconds = 66.5
 work_usd = 0.174
 verdict = "Not worth it at this scale: 4.6 times the L40S's cost for the same time. Token by token generation at batch size 32 does not load the card. Its find phase took 22.5 s against 4.9 s on the L40S, cause unknown. Worth trying again only on a workload of large batched forward passes."
 
+# The Gated DeltaNet kernels and the batch size, measured on 2026-12-10 with speed_qwen35_9b on an L40S. The image
+# installs flash-linear-attention (the gpu group of pyproject.toml), whose Triton kernels transformers uses when it
+# finds them; causal-conv1d, which needs a CUDA build, is not installed and its PyTorch fallback is kept. Runs from
+# commit 790f253 on use them; earlier runs used the reference PyTorch code, which agrees up to bf16 rounding.
+[kernels."Qwen3.5-9B".L40S]
+generate_tokens_per_second = { reference_32 = 523, fast_32 = 595, fast_64 = 607, fast_96 = 869 }
+forward_seconds_32_prompts = { reference = 0.46, fast = 0.31 }
+gradient_seconds_8_prompts = { reference = 2.0, fast = 1.55 }
+peak_gpu_gb_at_96 = 22.0
+first_pass_seconds = 55
+verdict = "Launch with --batch-size 96: generation, most of a run's time, gets 1.66 times faster than the runs so far, and the card keeps 26 GB to spare. The fast kernels alone give 1.14 to 1.5 times; their first pass in a container compiles and tunes them, which Triton's cache in the volume mostly saves after the first run."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
@@ -189,3 +201,16 @@ batch_size = 32
 seconds = { load = 10.0, warm = 68.8, generate = 25.8, forward = 0.7, gradient = 117.1 }
 container_seconds = 235.5
 estimated_usd = 0.159
+
+[[run]]
+date = "2026-12-10"
+commit = "790f2536468d"
+experiment = "speed_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 22.0
+batch_size = 32
+seconds = { load = 9.3, warm = 54.9, generate = 29.4, forward = 0.8, gradient = 3.6 }
+container_seconds = 110.9
+estimated_usd = 0.075
