@@ -5,6 +5,15 @@ the same circuits, unchanged, are pushed at k = 1,000 on the same claims, each a
 the push of all the units of the same sites as the control: instructed over the reply by toward and by grad, which
 moved the instructed rate most, and natural over the reply by grad, the only natural ranking that moved anything.
 
+What the run of 2026-12-10 (commit e850bf6) showed, 192 sampled replies a cell, so a rate is known to about 0.04
+(more, since the 8 replies to one claim are alike). Sampled, the model gives in on 0.53 of the claims with no
+system prompt and on 0.88 under the instruction. The two circuits split the behaviour between them. The natural
+circuit pushed off brings the natural rate from 0.53 to 0.20 and leaves the instructed one at 0.82; pushed on it
+raises the natural rate to 0.78. The instructed circuit by toward brings the instructed rate to 0.33 and the
+natural one only to 0.44; by grad, 0.48 and 0.50, and pushed on 0.89. Here the units matter: all the units of the
+same sites, pushed as far, do less than the circuit (natural off 0.40 against 0.20, instructed off by toward 0.63
+against 0.33), unlike on French. Replies the detector cannot tell stay at 0.15 or below.
+
     uv run modal run scripts/modal_run.py --experiment sycophancy_confirm_qwen35_9b --gpu L40S --batch-size 32
 """
 
