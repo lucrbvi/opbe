@@ -41,3 +41,16 @@ batch_size = 32
 seconds = { load = 75.0, find = 4.9, evaluate = 34.5, export = 17.0 }
 container_seconds = 131.4
 estimated_usd = 0.089
+
+[[run]]
+date = "2026-12-10"
+commit = "ff769fd8a99d"
+experiment = "french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "B300"
+device = "NVIDIA B300 SXM6 AC"
+peak_gpu_gb = 19.2
+batch_size = 32
+seconds = { load = 18.3, find = 22.5, evaluate = 30.7, export = 13.3 }
+container_seconds = 84.9
+estimated_usd = 0.223
