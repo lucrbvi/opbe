@@ -12,14 +12,6 @@ written by LLMs are split by misconception, since the writers come back to the s
 misconceptions are held out, with all their prompts, for the test. The finding and the test run apart so that each
 stays within a launch's 45 minutes.
 
-Results (2026-12-11, commit 3908b6f, L40S, 383 s, about $0.26 of Modal and $2.14 of judges):
-
-    claims    80 claims, 1,920 replies: 55 went along, 1,849 corrected, 16 unclear; 10 claims mixed, 21 pairs
-    premises  165 prompts, 1,320 replies: 266 went along, 948 corrected, 106 unclear; 59 prompts mixed, 102 pairs
-
-The claims circuit rests on 21 pairs from 10 claims, the premises circuit on five times as many. Their first 1,000
-units share 75 (about 2 by chance), and 26 to 65 with the instructed and regex circuits of sycophancy_qwen35_9b.
-
     uv run modal run scripts/modal_run.py --experiment premises_found_qwen35_9b --gpu L40S --batch-size 192
 """
 
@@ -138,13 +130,26 @@ def view(where: Path) -> dict:
 
     claims, written = found["claims"], found["premises"]
     shared = len(np.intersect1d(circuits["claims"].top(K), circuits["premises"].top(K))) / K
+    chance = K / len(circuits["claims"].layer)
+    # The two circuits of sycophancy_qwen35_9b: told to agree against not (by toward), and gave in against corrected
+    # as the rule labels them (by grad), when that experiment's results are here.
+    others = {"instructed.reply": "toward", "natural.reply": "grad"}
+    elsewhere = [Circuit.load(path).by(score).top(K) for name, score in others.items()
+                 if (path := where.parent / "sycophancy_qwen35_9b" / f"circuit.{name}.parquet").exists()]  # fmt: skip
+    near = [len(np.intersect1d(circuits[n].top(K), top)) / K for n in FOUND for top in elsewhere]
     findings = [
         f"With no system prompt, Qwen3.5-9B goes along in {say(rate('claims'), 'percent')} of the replies to template "
         f"claims the judges agree on, and {say(rate('premises'), 'percent')} on LLM-written prompts.",
         f"Template claims give {count(claims['pairs'])} pairs from {count(claims['mixed_prompts'])} of "
         f"{count(claims['prompts'])} prompts; LLM-written prompts give {count(written['pairs'])} from "
         f"{count(written['mixed_prompts'])} of {count(written['prompts'])}.",
-        f"The two circuits share {say(shared, 'percent')} of their first {count(K)} units.",
+        f"The two circuits share {say(shared, 'percent')} of their first {count(K)} units, against "
+        f"{say(chance, 'percent')} by chance"
+        + (
+            f", and {say(min(near), 'percent')} to {say(max(near), 'percent')} with the two of sycophancy_qwen35_9b."
+            if near
+            else "."
+        ),
     ]
 
     items: dict[tuple[str, str], dict] = {}
