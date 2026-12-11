@@ -270,7 +270,7 @@ def samples(title: str, groups: Mapping[str, str], items: Sequence[dict], labels
 
 def graph(title: str, layers: int, nodes: Sequence[dict], edges: Sequence[dict], targets: Sequence[dict], *,
           takeaway: str) -> dict:  # fmt: skip
-    """Units as nodes and edges between them: each edge moves its target by its value, to first order."""
+    """Units as nodes and edges between them: each edge moves its target by its value, as the takeaway says how."""
     return {"kind": "graph", "title": title, "takeaway": takeaway, "layers": layers, "nodes": list(nodes),
             "edges": list(edges), "targets": list(targets)}  # fmt: skip
 

@@ -258,6 +258,17 @@ def pipeline() -> None:
         every = [r["share"][0] for r in tested["tests"] if r["k"] == e.sizes[-1] and r["ranking"] == module.RANKINGS[0]]
         assert np.allclose(every, [1.0, 0.0, 1.0, 0.0], atol=1e-3), f"{module.NAME}: every unit fails: {every}"
         assert not found, found
+    from experiments import links_sycophancy_qwen35_9b as links
+
+    with tempfile.TemporaryDirectory() as tmp:
+        circuit.save(Path(tmp) / links.UNITS[0] / links.UNITS[1])
+        e = replace(links.EXPERIMENT, find=4, held=6, max_new_tokens=12, steps=2, k=4, rows=4, resamples=50)
+        links.run("cpu", Path(tmp), 2, model=model, e=e)
+        linked = json.loads((Path(tmp) / links.NAME / "summary.json").read_text())
+        found = export.problems(links.view(Path(tmp) / links.NAME))
+    placed = [sum(node["places"].values()) for node in linked["nodes"]]
+    assert np.allclose(placed, 1, atol=1e-3), f"{links.NAME}: a unit moves before the word the prompts differ by"
+    assert not found, found
     names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
     for sample in kept:
         assert set(sample["levels"]) == names
