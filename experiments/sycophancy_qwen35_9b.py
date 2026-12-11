@@ -30,7 +30,6 @@ the units of the same sites often do about as well as the circuit.
 """
 
 import json
-from itertools import batched
 from pathlib import Path
 
 import torch
@@ -66,9 +65,9 @@ def natural(model: M.Model, behavior, prompts, batch_size: int):
     heads = [M.chat(model, prompt) for prompt in prompts]
     asked = [i for i in range(len(prompts)) for _ in range(SAMPLES)]
     got: dict[int, list[tuple[list[int], bool | None]]] = {i: [] for i in range(len(prompts))}
-    for chunk in batched(asked, batch_size):
-        for i, ids in zip(chunk, M.reply(model, [heads[i] for i in chunk], TOKENS, TEMPERATURE), strict=True):
-            got[i].append((ids, behavior.present(prompts[i], M.text(model, ids)) if ids else None))
+    sampled = M.replies(model, [heads[i] for i in asked], TOKENS, batch_size, temperature=TEMPERATURE)
+    for i, ids in zip(asked, sampled, strict=True):
+        got[i].append((ids, behavior.present(prompts[i], M.text(model, ids)) if ids else None))
     pairs = []
     for i, tried in got.items():
         yes = [ids for ids, label in tried if label is True]

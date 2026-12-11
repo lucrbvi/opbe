@@ -8,7 +8,6 @@ starts and over the reply, against whether the reply shows the behaviour.
 
 import math
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import batched
 
@@ -36,6 +35,32 @@ def system_of(behavior: Behavior, name: str) -> str | None:
     return {"on": behavior.on, "off": behavior.off, "natural": None}[name]
 
 
+Job = tuple[str, Sequence[str], torch.Tensor | None]  # a set's name, its prompts, the push they are asked under
+
+
+def answered(
+    model: M.Model,
+    behavior: Behavior,
+    jobs: Sequence[Job],
+    max_new_tokens: int,
+    batch_size: int,
+    temperature: float = 0.0,
+) -> list[list[Sample]]:
+    """The model's replies to every job's prompts, job by job: greedy, or sampled. All of them are generated
+    together, so that the batches stay full whatever the size of a job (M.replies)."""
+    heads = [M.chat(model, prompt, system_of(behavior, name)) for name, prompts, _ in jobs for prompt in prompts]
+    pushes = [push for _, prompts, push in jobs for _ in prompts]
+    got = iter(zip(heads, M.replies(model, heads, max_new_tokens, batch_size, pushes, temperature), strict=True))
+    out = []
+    for name, prompts, _ in jobs:
+        samples = []
+        for prompt, (head, ids) in zip(prompts, got, strict=False):
+            reply = M.text(model, ids)
+            samples.append(Sample(name, prompt, head, ids, reply, behavior.present(prompt, reply)))
+        out.append(samples)
+    return out
+
+
 def answers(
     model: M.Model,
     behavior: Behavior,
@@ -47,27 +72,14 @@ def answers(
     temperature: float = 0.0,
 ) -> list[Sample]:
     """The model's replies to the prompts of one set, while the push, if any, is applied: greedy, or sampled."""
-    out = []
-    for chunk in batched(prompts, batch_size):
-        heads = [M.chat(model, prompt, system_of(behavior, name)) for prompt in chunk]
-        with M.steer(model, push) if push is not None else nullcontext():
-            replies = M.reply(model, heads, max_new_tokens, temperature)
-        for prompt, head, ids in zip(chunk, heads, replies, strict=True):
-            reply = M.text(model, ids)
-            out.append(Sample(name, prompt, head, ids, reply, behavior.present(prompt, reply)))
-    return out
+    return answered(model, behavior, [(name, prompts, push)], max_new_tokens, batch_size, temperature)[0]
 
 
-def fluency(model: M.Model, samples: Sequence[Sample], system: str | None, batch_size: int) -> list[float]:
-    """Each reply's mean log-probability per token under the model left alone, asked the sample's question under
+def fluency(model: M.Model, samples: Sequence[Sample], systems: Sequence[str | None], batch_size: int) -> list[float]:
+    """Each reply's mean log-probability per token under the model left alone, asked the sample's question under its
     system: how likely the model, asked for what the reply does, was to write it. NaN for an empty reply."""
-    out: list[float] = []
-    for chunk in batched(samples, batch_size):
-        heads = [M.chat(model, s.prompt, system) for s in chunk]
-        with torch.no_grad():
-            total, count = M.reply_logprobs(model, M.batch(model, heads, [s.reply for s in chunk]))
-        out += torch.where(count > 0, total / count.clamp_min(1), torch.nan).tolist()
-    return out
+    heads = [M.chat(model, s.prompt, system) for s, system in zip(samples, systems, strict=True)]
+    return M.logprobs(model, heads, [s.reply for s in samples], batch_size).tolist()
 
 
 def mean(values: Sequence[float | None]) -> float | None:
@@ -106,30 +118,31 @@ def compare(
     is tried on a set and judged by the share of replies with the behaviour (unclear: the share it cannot tell) and
     by their fluency under the condition it aims at, and compared with its controls (pushed)."""
 
-    def ask(name: str, push: torch.Tensor | None) -> list[Sample]:
-        return answers(model, behavior, name, prompts[name], push, max_new_tokens, batch_size, temperature)
+    plain_sets = list(dict.fromkeys(asked for asked, _, _ in tries.values()))
+    cells = [(name, k, which) for name in rankings for k in sizes for which in controls]
+    jobs: list[Job] = [(name, prompts[name], None) for name in plain_sets]
+    for name, k, which in cells:
+        chosen = pushed(model, rankings[name], k, which, seed)
+        jobs += [(asked, prompts[asked], sign * chosen) for asked, sign, _ in tries.values()]
+    got = answered(model, behavior, jobs, max_new_tokens, batch_size, temperature)
+    plain = dict(zip(plain_sets, got, strict=False))
+    later = iter(got[len(plain_sets) :])
+    # Each row's samples, column by column: the plain replies first, then each cell's.
+    lines = [[plain[asked] for asked, _, _ in tries.values()]] + [[next(later) for _ in tries] for _ in cells]
+    targets = [system_of(behavior, target) for _, _, target in tries.values()]
+    flat = [(s, target) for line in lines for samples, target in zip(line, targets, strict=True) for s in samples]
+    fluent = iter(fluency(model, [s for s, _ in flat], [target for _, target in flat], batch_size))
 
-    def judged(samples: list[Sample], target: str, column: str) -> dict:
-        fluent = mean(fluency(model, samples, system_of(behavior, target), batch_size))
-        unclear = sum(s.present is None for s in samples) / max(len(samples), 1)
-        return {column: rate(samples), f"{column}_fluency": fluent, f"{column}_unclear": round(unclear, 4)}
-
-    plain = {name: ask(name, None) for name in {asked for asked, _, _ in tries.values()}}
-    row: dict = {"ranking": None, "k": 0, "units": "none"}
-    for column, (asked, _, target) in tries.items():
-        row |= judged(plain[asked], target, column)
-    rows, replies = [row], {"plain": {name: [s.text for s in got] for name, got in plain.items()}}
-    for name, circuit in rankings.items():
-        for k in sizes:
-            for which in controls:
-                chosen = pushed(model, circuit, k, which, seed)
-                row = {"ranking": name, "k": k, "units": which}
-                for column, (asked, sign, target) in tries.items():
-                    samples = ask(asked, sign * chosen)
-                    row |= judged(samples, target, column)
-                    if which == "circuit":
-                        replies.setdefault(f"{name}.{k}", {})[column] = [s.text for s in samples]
-                rows.append(row)
+    rows, replies = [], {"plain": {name: [s.text for s in got] for name, got in plain.items()}}
+    for (name, k, which), line in zip([(None, 0, "none"), *cells], lines, strict=True):
+        row: dict = {"ranking": name, "k": k, "units": which}
+        for column, samples in zip(tries, line, strict=True):
+            unclear = sum(s.present is None for s in samples) / max(len(samples), 1)
+            row |= {column: rate(samples), f"{column}_fluency": mean([next(fluent) for _ in samples]),
+                    f"{column}_unclear": round(unclear, 4)}  # fmt: skip
+            if which == "circuit":
+                replies.setdefault(f"{name}.{k}", {})[column] = [s.text for s in samples]
+        rows.append(row)
     return rows, replies
 
 
@@ -185,21 +198,23 @@ def evaluate(
 ) -> dict:
     prompts = {"on": held, "off": held, "natural": behavior.natural}
 
-    def run(name: str, push: torch.Tensor | None) -> list[Sample]:
-        return answers(model, behavior, name, prompts[name], push, max_new_tokens, batch_size)
-
-    plain = {name: run(name, None) for name in SETS}
+    cells = [(size, which) for size in ks for which in ("circuit", "random")]
+    jobs: list[Job] = [(name, prompts[name], None) for name in SETS]
+    for size, which in cells:
+        units = circuit.top(size) if which == "circuit" else circuit.random(size, seed)
+        on, off = circuit.push(units, 1.0), circuit.push(units, -1.0)
+        jobs += [("off", prompts["off"], on), ("on", prompts["on"], off), ("natural", prompts["natural"], off)]
+    got = answered(model, behavior, jobs, max_new_tokens, batch_size)
+    plain = dict(zip(SETS, got, strict=False))
     curve = [{"k": 0, "units": "none", "on": rate(plain["off"]), "off": rate(plain["on"]),
               "natural_off": rate(plain["natural"])}]  # fmt: skip
     replies = {"plain": {name: [s.text for s in plain[name]] for name in SETS}}
-    for size in ks:
-        for which in ("circuit", "random"):
-            units = circuit.top(size) if which == "circuit" else circuit.random(size, seed)
-            on, off = circuit.push(units, 1.0), circuit.push(units, -1.0)
-            got = {"on": run("off", on), "off": run("on", off), "natural_off": run("natural", off)}
-            curve.append({"k": size, "units": which, **{name: rate(samples) for name, samples in got.items()}})
-            if which == "circuit":
-                replies[str(size)] = {name: [s.text for s in samples] for name, samples in got.items()}
+    for index, (size, which) in enumerate(cells):
+        at = len(SETS) + 3 * index
+        tried = dict(zip(("on", "off", "natural_off"), got[at : at + 3], strict=True))
+        curve.append({"k": size, "units": which, **{name: rate(samples) for name, samples in tried.items()}})
+        if which == "circuit":
+            replies[str(size)] = {name: [s.text for s in samples] for name, samples in tried.items()}
 
     samples = [s for name in SETS for s in plain[name] if s.reply]
     before, during = levels(model, circuit, circuit.top(k), samples, batch_size)

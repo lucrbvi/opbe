@@ -32,7 +32,7 @@ from neural_circuits.behaviors import Behavior
 
 SCORES = ("write", "toward", "grad")
 PLACES = ("reply", "decision")
-GRAD_ROWS = 4  # prompts a gradient pass takes at once: a backward pass holds every layer's activations
+GRAD_ROWS = 16  # rows a gradient pass takes at once: a backward pass holds every layer's activations
 
 
 @dataclass
@@ -140,15 +140,18 @@ def means(model: M.Model, b: M.Batch) -> dict[str, torch.Tensor]:
     return {place: torch.cat([seen[place][s.start] for s in model.sites], dim=1) for place in PLACES}
 
 
-def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int]) -> torch.Tensor:
+def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at_once: int = GRAD_ROWS) -> torch.Tensor:
     """[units]: summed over the rows and over both conditions' prompts, the gradient of the log-probability of the
-    reply given under the behaviour minus that of the baseline's reply."""
+    reply given under the behaviour minus that of the baseline's reply. Each of the four pairs of a prompt and a reply
+    is one row of a batch, weighted by its sign, at_once rows a pass, longest first."""
+    pairs = [(context, name, sign, i) for i in rows for context in ("on", "off")
+             for name, sign in (("on", 1.0), ("off", -1.0))]  # fmt: skip
+    prompts = [heads[context][i] for context, _, _, i in pairs]
+    answers = [replies[name][i] for _, name, _, i in pairs]
     total = torch.zeros(model.n_units)
-    for part in batched(rows, GRAD_ROWS):
-        for context in ("on", "off"):
-            for name, sign in (("on", 1.0), ("off", -1.0)):
-                b = M.batch(model, [heads[context][i] for i in part], [replies[name][i] for i in part])
-                total += sign * M.sensitivity(model, b)
+    for part in batched(M.longest_first(prompts, answers), at_once):
+        b = M.batch(model, [prompts[j] for j in part], [answers[j] for j in part])
+        total += M.sensitivity(model, b, weights=torch.tensor([pairs[j][2] for j in part]))
     return total
 
 
@@ -205,10 +208,8 @@ def find(model: M.Model, behavior: Behavior, prompts: Sequence[str], max_new_tok
     when all its replies are non-empty."""
     systems = {"on": behavior.on, "off": behavior.off} | {f"other{i}": s for i, s in enumerate(behavior.others)}
     heads = {name: [M.chat(model, prompt, system) for prompt in prompts] for name, system in systems.items()}
-    replies = {name: [] for name in systems}
-    for chunk in batched(range(len(prompts)), batch_size):
-        for name in systems:
-            replies[name] += M.reply(model, [heads[name][i] for i in chunk], max_new_tokens)
+    got = iter(M.replies(model, [h for name in systems for h in heads[name]], max_new_tokens, batch_size))
+    replies = {name: [next(got) for _ in prompts] for name in systems}
     kept = [i for i in range(len(prompts)) if all(replies[name][i] for name in systems)]
     record = [{"prompt": p, **{name: M.text(model, replies[name][i]) for name in systems}, "kept": i in kept}
               for i, p in enumerate(prompts)]  # fmt: skip

@@ -8,8 +8,9 @@ neurons and then the MLP neurons, in the order the layer computes them.
 """
 
 from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+from itertools import batched
 from typing import Any
 
 import torch
@@ -142,9 +143,17 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
     return out
 
 
-def steer(model: Model, push: torch.Tensor):
-    """While open, adds push [units] to every unit at every position. A push of zero leaves a unit alone."""
-    moved = {s.start: push[s.span].to(model.device) for s in model.sites if bool(push[s.span].any())}
+def steer(model: Model, push: torch.Tensor, rows: Sequence[int] | None = None):
+    """While open, adds a push to every unit at every position. push is [units], the same for every row of a batch,
+    or [n, units] with rows naming the push each row of the batch takes, so that one batch can carry many pushes.
+    A push of zero leaves a unit alone."""
+    pick = None if rows is None else torch.as_tensor(list(rows), device=model.device)
+    moved = {}
+    for s in model.sites:
+        part = push[..., s.span]
+        if bool(part.any()):
+            part = part.to(model.device, s.module.weight.dtype)
+            moved[s.start] = part if pick is None else part[pick][:, None]
     sites = [s for s in model.sites if s.start in moved]
     return tap(sites, lambda site, x: x + moved[site.start].to(x.dtype))
 
@@ -205,11 +214,12 @@ def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
     return (picked * keep).sum(1), keep.sum(1).float()
 
 
-def sensitivity(model: Model, b: Batch, unit: int | None = None) -> torch.Tensor:
-    """[units]: the gradient of the replies' summed log-probability with respect to a push of every unit at every
-    position. A unit's gradient times a push of it is, to first order, how much more likely the push makes the
-    replies. Given a unit, the gradient is of that unit's activation summed over the replies' positions instead,
-    read before any push of its own: the gradient times a push of an earlier unit is how far the push moves it."""
+def sensitivity(model: Model, b: Batch, unit: int | None = None, weights: torch.Tensor | None = None) -> torch.Tensor:
+    """[units]: the gradient of the replies' summed log-probability, each row's weighted by weights if given, with
+    respect to a push of every unit at every position. A unit's gradient times a push of it is, to first order, how
+    much more likely the push makes the replies. Given a unit, the gradient is of that unit's activation summed over
+    the replies' positions instead, read before any push of its own: the gradient times a push of an earlier unit is
+    how far the push moves it."""
     pushes = [torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites]
     index = {s.start: p for s, p in zip(model.sites, pushes, strict=True)}
     seen: list[torch.Tensor] = []
@@ -221,7 +231,8 @@ def sensitivity(model: Model, b: Batch, unit: int | None = None) -> torch.Tensor
 
     with torch.enable_grad(), tap(model.sites, pushed):
         if unit is None:
-            total = reply_logprobs(model, b)[0].sum()
+            each = reply_logprobs(model, b)[0]
+            total = (each if weights is None else each * weights.to(each.device)).sum()
         else:
             model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=1)
             total = seen[0]
@@ -231,9 +242,13 @@ def sensitivity(model: Model, b: Batch, unit: int | None = None) -> torch.Tensor
 
 
 @torch.no_grad()
-def reply(model: Model, prompts: Sequence[str], max_new_tokens: int, temperature: float = 0.0) -> list[list[int]]:
-    """Each prompt's reply, as token ids, without the token that ends it: greedy, or sampled at a temperature."""
+def reply(
+    model: Model, prompts: Sequence[str], max_new_tokens: int, temperature: float = 0.0, cache: str | None = None
+) -> list[list[int]]:
+    """Each prompt's reply, as token ids, without the token that ends it: greedy, or sampled at a temperature. cache
+    names transformers' cache_implementation, none for its default."""
     b = batch(model, prompts)
+    options = {"cache_implementation": cache} if cache else {}
     out = model.lm.generate(
         input_ids=b.ids,
         attention_mask=b.mask,
@@ -243,6 +258,7 @@ def reply(model: Model, prompts: Sequence[str], max_new_tokens: int, temperature
         top_p=None,
         top_k=None,
         pad_token_id=model.tok.pad_token_id,
+        **options,
     )
     stop = model.lm.generation_config.eos_token_id
     ends = set(stop if isinstance(stop, list) else [stop]) | {model.tok.pad_token_id}
@@ -251,6 +267,50 @@ def reply(model: Model, prompts: Sequence[str], max_new_tokens: int, temperature
         cut = next((i for i, token in enumerate(row) if token in ends), len(row))
         replies.append(row[:cut])
     return replies
+
+
+def longest_first(prompts: Sequence[str], replies: Sequence[Sequence[int]] | None = None) -> list[int]:
+    """Prompt indices from the longest prompt and reply down: batches cut from this order hold little padding."""
+    size = lambda i: len(prompts[i]) + (4 * len(replies[i]) if replies is not None else 0)  # noqa: E731
+    return sorted(range(len(prompts)), key=lambda i: -size(i))
+
+
+def replies(
+    model: Model,
+    prompts: Sequence[str],
+    max_new_tokens: int,
+    batch_size: int,
+    pushes: Sequence[torch.Tensor | None] | None = None,
+    temperature: float = 0.0,
+) -> list[list[int]]:
+    """Each prompt's reply as reply gives it, prompt i pushed by pushes[i] when there is one. However many prompts
+    and pushes there are, they run batch_size at a time, longest first, each row of a batch with its own push:
+    prompts that share a push should share the tensor, which is then stacked once per batch."""
+    out: list[list[int]] = [[] for _ in prompts]
+    for chunk in batched(longest_first(prompts), batch_size):
+        taken = [pushes[i] if pushes is not None else None for i in chunk]
+        distinct = list({id(p): p for p in taken if p is not None}.values())
+        index = {id(p): n for n, p in enumerate(distinct)}
+        pushed = nullcontext()
+        if distinct:
+            table = torch.stack([*distinct, torch.zeros_like(distinct[0])])
+            pushed = steer(model, table, [len(distinct) if p is None else index[id(p)] for p in taken])
+        with pushed:
+            got = reply(model, [prompts[i] for i in chunk], max_new_tokens, temperature)
+        for i, ids in zip(chunk, got, strict=True):
+            out[i] = ids
+    return out
+
+
+def logprobs(model: Model, prompts: Sequence[str], answers: Sequence[Sequence[int]], batch_size: int) -> torch.Tensor:
+    """[prompts]: each reply's mean log-probability per token after its prompt, NaN for an empty reply; batch_size
+    at a time, longest first."""
+    out = torch.full((len(prompts),), torch.nan)
+    for chunk in batched(longest_first(prompts, answers), batch_size):
+        with torch.no_grad():
+            total, count = reply_logprobs(model, batch(model, [prompts[i] for i in chunk], [answers[i] for i in chunk]))
+        out[list(chunk)] = torch.where(count > 0, total / count.clamp_min(1), torch.nan).cpu()
+    return out
 
 
 def text(model: Model, ids: Sequence[int]) -> str:

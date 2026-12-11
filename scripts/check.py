@@ -78,6 +78,15 @@ def pipeline() -> None:
     push[::7] = 0.5
     replayed(push)
 
+    other = torch.zeros(model.n_units)
+    other[3::11] = -0.8
+    asked, pushes = heads * 2, [push, None, other, push]
+    alone = []
+    for head, given in zip(asked, pushes, strict=True):
+        with nullcontext() if given is None else M.steer(model, given):
+            alone.append(M.reply(model, [head], 6)[0])
+    assert M.replies(model, asked, 6, 3, pushes) == alone, "a push per row differs from one push at a time"
+
     b = M.batch(model, heads, together)
     plain = M.forward(model, b)
     with M.steer(model, torch.zeros(model.n_units)):
@@ -98,6 +107,9 @@ def pipeline() -> None:
     assert torch.allclose(read["decision"][1, site.span], seen[2][1][b.last[1]], atol=1e-5)
 
     grad = M.sensitivity(model, b)
+    rows = [M.sensitivity(model, M.batch(model, heads[i : i + 1], together[i : i + 1])) for i in range(2)]
+    weighted = M.sensitivity(model, b, weights=torch.tensor([1.0, -1.0]))
+    assert torch.allclose(weighted, rows[0] - rows[1], atol=2e-3), "weighted rows do not add up"
     unit, eps, ends = int(grad.abs().argmax()), 1e-3, []
     for sign in (1, -1):
         with M.steer(model, sign * eps * torch.eye(model.n_units)[unit]):
