@@ -13,6 +13,7 @@ We took inspiration from the Assistant Axis and their "delta" of token activatio
 5. We use Modal for GPUs, ask and __explain__ before spinning up GPUs, try to predict costs. And, really important, write in the repo which GPU setups works bests relatively to the performance and cost.
 6. Never let any agents (including you) to write markdown in files on in comments.
 7. Use linters and other determenistic checks to know if the code is healthy and works fine. We do not want an endless list of tests. It is not reliable to let agents write such things due to cheating risks.
+8. When you create a git worktree (do not abuse of this feature please), please merge it into main when you're done but check and coordinate with the other agents that might be working on main to be sure to not break things.
 
 # Explorer
 
