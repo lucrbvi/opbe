@@ -373,3 +373,29 @@ batch_size = 32
 seconds = { load = 13.9, replies = 9.4, scores = 44.6, tests = 263.8 }
 container_seconds = 342.5
 estimated_usd = 0.232
+
+[[run]]
+date = "2026-12-11"
+commit = "99afbd2fb70a"
+experiment = "places_french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 24.3
+batch_size = 32
+seconds = { load = 12.4, replies = 10.1, scores = 22.3, tests = 297.4 }
+container_seconds = 355.3
+estimated_usd = 0.24
+
+[[run]]
+date = "2026-12-11"
+commit = "99afbd2fb70a"
+experiment = "patching_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 28.4
+batch_size = 32
+seconds = { load = 11.5, replies = 13.9, scores = 58.4, tests = 222.5 }
+container_seconds = 319.2
+estimated_usd = 0.216
