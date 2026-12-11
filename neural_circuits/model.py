@@ -91,23 +91,38 @@ def wrap(model_id: str, lm, tok) -> Model:
     return Model(model_id, lm, tok, sites_of(lm))
 
 
-def states_in_place() -> Callable | None:
-    """Makes transformers' Gated DeltaNet layers update their recurrent state in place while decoding, and returns
-    transformers' function it replaced (kept as .replaced), or None when Flash Linear Attention is not installed.
+def decoding_states(half: bool = True) -> None:
+    """How transformers' Gated DeltaNet layers keep their recurrent states between tokens while decoding: in the
+    model's own dtype (bf16 for Qwen3.5-9B) when half, in float32 otherwise, and updated in place when Flash Linear
+    Attention is installed. Called again, it switches.
 
-    The state is 48 MB a sequence on Qwen3.5-9B, in float32, and decoding is bound by moving it: each token, the
-    kernel reads it and writes a new one, which transformers then copies into its cache, a second pass over it
-    (a sixth of a decoding step in inference_qwen35_9b). Flash Linear Attention's kernel can write over the state it
-    reads instead, so the copy is a copy onto itself, which torch skips. Only the decoding path passes the cache's
-    own state, so prefill and the gradient are left as they are; transformers' rollback of states for assisted
-    decoding would break, and this project does not use it."""
+    Decoding is bound by moving these states (inference_qwen35_9b), 48 MB a sequence in float32, read and written
+    at every token. By default the kernel writes a new state, which transformers then copies into its cache, a
+    second pass over it: Flash Linear Attention's kernel can write over the state it reads instead, so the copy is
+    a copy onto itself, which torch skips (16% less per decoding batch, the same replies to the token). In bf16 the
+    state is half as large: generation 1.3 to 1.5 times faster, at a drift of the next-token distributions no larger
+    than the kernels' own rounding already gives (state_precision_qwen35_9b). The decoding kernel still computes in
+    float32 and rounds the state it writes back. Only decoding keeps states: the forward passes of the means, the
+    levels, the fluency and the gradient are left alone. transformers' rollback of states for assisted decoding would
+    break under in-place updates, and this project does not use it."""
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+
+    chunked = qwen.torch_chunk_gated_delta_rule
+    chunked = getattr(chunked, "replaced", chunked)
+
+    def rounded(*args, **kwargs):
+        out, state = chunked(*args, **kwargs)
+        return out, None if state is None else state.to(out.dtype)
+
+    rounded.replaced = chunked  # ty: ignore[missing-attribute]
+    qwen.torch_chunk_gated_delta_rule = rounded if half else chunked
+
     try:  # installed on Linux only (the gpu group of pyproject.toml)
         from fla.ops.gated_delta_rule.fused_recurrent import (  # ty: ignore[import-not-found]
             fused_recurrent_gated_delta_rule_fwd,
         )
     except ImportError:
-        return None
-    from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+        return
 
     def recurrent(query, key, value, g, beta, initial_state=None, output_final_state=False,
                   use_qk_l2norm_in_kernel=False, cu_seqlens=None, **_):  # fmt: skip
@@ -120,18 +135,16 @@ def states_in_place() -> Callable | None:
         )  # fmt: skip
 
     current = qwen.torch_recurrent_gated_delta_rule
-    replaced = getattr(current, "replaced", current)  # called twice, it still returns transformers' own
-    recurrent.replaced = replaced  # ty: ignore[missing-attribute]
+    recurrent.replaced = getattr(current, "replaced", current)  # ty: ignore[missing-attribute]
     qwen.torch_recurrent_gated_delta_rule = recurrent
-    return replaced
 
 
 def load(model_id: str, device: str) -> Model:
-    """The model in its half dtype (neuron_lens.arch.load_model) with its tokenizer, its recurrent states updated
-    in place while decoding (states_in_place)."""
+    """The model in its half dtype (neuron_lens.arch.load_model) with its tokenizer, its recurrent states kept in
+    that dtype and updated in place while decoding (decoding_states)."""
     from transformers import AutoTokenizer
 
-    states_in_place()
+    decoding_states()
     lm, _ = arch.load_model(model_id, device, eager=False)
     return wrap(model_id, lm, AutoTokenizer.from_pretrained(arch.chat_model(model_id)))
 

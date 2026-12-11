@@ -14,18 +14,26 @@ distributions, step by step, and how often their first choice agrees. The float3
 the floor, what the kernels' own rounding already gives. Consequences: the share of greedy replies that come out
 the same, and the rate of French replies per job, with either state.
 
+What the run of 2026-12-11 (commit dfe0881) showed on an L40S, 288 replies (the 216 pushed ones and 72 unpushed)
+of 24 tokens. bf16 states make generation 1.33 times faster in batches of 216 (4.78 s to 3.59 s, 1,437 to 1,913
+tokens a second) and 1.53 times in batches of 432 (8.32 s to 5.45 s, 1,651 to 2,521), at 23.6 and 30.6 GB against
+28.7 and 40.6. The drift they add is lost in the kernels' own: along 96 replies forced for 20 tokens, the mean KL
+to the full pass is 3.75e-4 with bf16 states and 3.68e-4 with float32 ones, bf16 against float32 3.23e-4, the
+first choice agrees 99.48% and 99.64% of the time, and the KL does not grow along the reply. 89% of the greedy
+replies come out the same (switching to Flash Linear Attention's kernels gave 70%), and the rate of French replies
+is the same in all 12 jobs. So M.decoding_states keeps the states in bf16 from commit after dfe0881 on.
+
     uv run modal run scripts/modal_run.py --experiment state_precision_qwen35_9b --gpu L40S --batch-size 216
 """
 
 import json
 import time
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 
 import torch
 from transformers import LogitsProcessor
-from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 
 from neural_circuits import export
 from neural_circuits import model as M
@@ -43,20 +51,13 @@ FORCED_ROWS, FORCED_TOKENS = 96, 20
 
 
 @contextmanager
-def bf16_states() -> Generator[None]:
-    """While open, the recurrent states a prefill leaves in the cache are bf16, so the cache keeps them in bf16 and
-    the decoding kernel, which computes in float32, rounds the state it writes back at every token."""
-    chunked = qwen.torch_chunk_gated_delta_rule
-
-    def rounded(*args, **kwargs):
-        out, state = chunked(*args, **kwargs)
-        return out, None if state is None else state.to(torch.bfloat16)
-
-    qwen.torch_chunk_gated_delta_rule = rounded
+def kept(half: bool) -> Generator[None]:
+    """While open, the recurrent states are kept in bf16 between tokens when half, in float32 otherwise."""
+    M.decoding_states(half)
     try:
         yield
     finally:
-        qwen.torch_chunk_gated_delta_rule = chunked
+        M.decoding_states()
 
 
 def timed(fn: Callable[[], object]) -> tuple[object, float, float]:
@@ -131,17 +132,17 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
         pushes += [push] * len(prompts[asked])
         owner += [index] * len(prompts[asked])
         users += list(prompts[asked])
-    M.replies(model, heads[:batch_size], TOKENS, batch_size, pushes[:batch_size])
-    with bf16_states():
-        M.replies(model, heads[:batch_size], TOKENS, batch_size, pushes[:batch_size])
+    for half in (False, True):
+        with kept(half):
+            M.replies(model, heads[:batch_size], TOKENS, batch_size, pushes[:batch_size])
     clock.lap("warm")
 
     summary: dict = {"rows": len(heads), "tokens": TOKENS, "speed": {}}
     got = {}
-    for name, rounding in (("float32", nullcontext), ("bf16", bf16_states)):
+    for name, half in (("float32", False), ("bf16", True)):
         for size in (batch_size, 2 * batch_size):
             try:
-                with rounding():
+                with kept(half):
                     replies, seconds, peak = timed(
                         lambda size=size: M.replies(
                             model, heads * (size // batch_size), TOKENS, size, pushes * (size // batch_size)
@@ -178,8 +179,9 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     tokens = torch.tensor([got["float32"][i][:FORCED_TOKENS] for i in long])
     summary["forced_rows"] = len(long)
     exact = whole(model, rows_heads, tokens)
-    full = forced(model, rows_heads, tokens)
-    with bf16_states():
+    with kept(False):
+        full = forced(model, rows_heads, tokens)
+    with kept(True):
         rounded = forced(model, rows_heads, tokens)
     summary["drift"] = {
         "float32_state_vs_full_pass": drift(exact, full),

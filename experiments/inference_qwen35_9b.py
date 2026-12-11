@@ -20,9 +20,10 @@ written (9% of pushed replies the same as without compiling, 17% the same as wit
 gradient took 1.95, 0.76, 1.27 and 1.49 s for 4, 8, 16 and 32 rows a pass (one timing each, the first maybe still
 warming), at 23 to 34 GB. A run before, with a batch of 504 rows, ran out of memory on the recurrent states.
 
-The run of 2026-12-11 (commit c525ea0) measured M.states_in_place, which has the state kernel write over the
-state it reads so that the copy goes: 216 pushed replies took 4.00 s against 4.77 s with the copy, 16% less, with
-the same replies to the token, and the copy left the profile (copies 0.14 s against 0.84 s). The packed table took
+The run of 2026-12-11 (commit c525ea0) measured the in-place update of M.decoding_states, which has the state
+kernel write over the state it reads so that the copy goes: 216 pushed replies took 4.00 s against 4.77 s with the
+copy, 16% less, with the same replies to the token, and the copy left the profile (copies 0.14 s against 0.84 s).
+The packed table took
 14.9, 12.6 and 15.0 s at 96, 192 and 256 rows, and cell by cell 28.9 s this time against 23.4 s in the run before:
 timings move by 15 to 20% from one container to the next, so packing gives 1.5 to 2.3 times, and the batch sizes
 from 96 to 256 cannot be told apart. The gradient's second timings, once each shape had been seen, were 1.81, 0.97,

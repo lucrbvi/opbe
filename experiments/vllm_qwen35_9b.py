@@ -14,6 +14,16 @@ apart. Three setups, each in a process of its own: CUDA graphs with the recurren
 project's code keeps), CUDA graphs with them in bf16, and eager with float32 (what a hooking plugin would run). No
 prefix caching: a push changes the states of the prompt too, so cached prefixes would be wrong under pushes.
 
+What the run of 2026-12-11 (commit dfe0881) showed on an L40S. vLLM generates 2,394 tokens a second with float32
+states and 3,073 with bf16 ones (864 replies), against 1,651 and 2,521 for this project's code in its largest
+batches (state_precision_qwen35_9b): 1.45 and 1.22 times, before any push. CUDA graphs give nothing here (eager:
+2,380), as with transformers' static cache. Starting the engine took 153 s the first time (compiling, with cold
+caches), 58 s once compiled, 31 s eager, against 10 s to load the model in transformers. The peak memory was not
+read: the engine runs in a process of its own. Verdict: not worth it now. Generation is 1 to 5 minutes of a run,
+so the startup eats most of the gain, the pushes would need hooks of our own on every projection, one push per
+request, and the means, the levels, the fluency and the gradient would still need transformers, a second copy of
+the weights on the card or a swap. It would pay for long generations (thousands of tokens) or a long-lived server.
+
     uv run modal run scripts/modal_run.py --experiment vllm_qwen35_9b --gpu L40S --batch-size 256 --engine vllm
 """
 

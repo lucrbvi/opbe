@@ -62,6 +62,8 @@ def pipeline() -> None:
     together = M.reply(model, heads, 6)
     alone = [M.reply(model, [head], 6)[0] for head in heads]
     assert together == alone, "padding changes the replies"
+    M.decoding_states()  # the model is float32 here: the states stay float32, and the replies the same
+    assert M.reply(model, heads, 6) == together, "keeping the states in the model's dtype changes a float32 model"
 
     def replayed(push: torch.Tensor | None) -> None:
         """A forward pass over a prompt and its reply predicts that same reply, pushed or not."""

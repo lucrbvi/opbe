@@ -82,6 +82,20 @@ gradient_seconds_8_prompts = { rows_4 = 1.81, rows_8 = 0.97, rows_16 = 0.63, row
 static_cache_cuda_graphs = { dynamic_seconds = 1.90, static_seconds = 1.83, compile_seconds = 42, pushes_apply = false }
 verdict = "Launch with --batch-size 192 now that every cell of a table shares the batches; 96 to 256 are within the noise between containers (15 to 20%). Decoding is bound by moving the Gated DeltaNet states (48 MB a sequence in float32), not by Python, which is why CUDA graphs gave 4% and why larger batches stop helping."
 
+# The recurrent states kept in bf16 instead of float32 between tokens, measured on 2026-12-11 with
+# state_precision_qwen35_9b on an L40S (288 replies of 24 tokens). Runs from the commit after dfe0881 on use bf16.
+[states."Qwen3.5-9B".L40S]
+tokens_per_second = { float32_216 = 1437, bf16_216 = 1913, float32_432 = 1651, bf16_432 = 2521 }
+peak_gpu_gb = { float32_216 = 28.7, bf16_216 = 23.6, float32_432 = 40.6, bf16_432 = 30.6 }
+mean_kl_to_full_pass = { float32 = 3.68e-4, bf16 = 3.75e-4 }
+verdict = "Keep the states in bf16 and launch with --batch-size 432 for generation-heavy runs: 1.5 times faster at 31 GB, with a drift no larger than the kernels' own rounding."
+
+# vLLM 0.35.0, measured on 2026-12-11 with vllm_qwen35_9b on an L40S (864 replies of 24 tokens, no push).
+[vllm."Qwen3.5-9B".L40S]
+tokens_per_second = { graphs_float32 = 2394, graphs_bf16 = 3073, eager_float32 = 2380 }
+startup_seconds = { graphs_cold = 153, graphs_compiled = 58, eager = 31 }
+verdict = "Not worth it now: 1.2 to 1.45 times this project's generation before any push, for 30 to 150 s of startup, hooks of our own for the pushes, and transformers still needed beside it for the means and the gradient."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
@@ -250,3 +264,30 @@ batch_size = 192
 seconds = { load = 11.1, warm = 5.2, cell_by_cell = 28.9, packed = 42.4, profile = 27.0, in_place = 8.8, gradient = 13.3 }
 container_seconds = 148.1
 estimated_usd = 0.1
+
+[[run]]
+date = "2026-12-11"
+commit = "dfe08819bb56"
+experiment = "state_precision_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 30.6
+batch_size = 216
+seconds = { load = 10.2, warm = 8.2, speed = 22.1, consequences = 0.2, drift = 3.7 }
+container_seconds = 61.3
+estimated_usd = 0.041
+
+[[run]]
+date = "2026-12-11"
+commit = "dfe08819bb56"
+experiment = "vllm_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 0.0
+batch_size = 256
+engine = "vllm"
+seconds = { graphs_float32_states = 186.6, graphs_bf16_states = 88.8, eager_float32_states = 59.8 }
+container_seconds = 338.4
+estimated_usd = 0.229
