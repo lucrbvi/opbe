@@ -123,12 +123,12 @@ def message(title: str, rubric: str, case: Case) -> str:
 
 
 async def ask(client: httpx.AsyncClient, gate: asyncio.Semaphore, judge: str, text: str, system: str = SYSTEM,
-              temperature: float = 0.0) -> Verdict:  # fmt: skip
+              temperature: float = 0.0, max_tokens: int = MAX_TOKENS) -> Verdict:  # fmt: skip
     body = {
         "model": MODELS[judge],
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
         "temperature": temperature,
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": max_tokens,
         "reasoning_effort": EFFORT,
     }
     for attempt in range(ATTEMPTS):
@@ -151,13 +151,14 @@ async def ask(client: httpx.AsyncClient, gate: asyncio.Semaphore, judge: str, te
     raise RuntimeError(f"{judge}: still failing after {ATTEMPTS} attempts: {failure}")
 
 
-async def ask_all(jobs: Sequence[tuple[str, str]], system: str = SYSTEM, temperature: float = 0.0) -> list[Verdict]:
+async def ask_all(jobs: Sequence[tuple[str, str]], system: str = SYSTEM, temperature: float = 0.0,
+                  max_tokens: int = MAX_TOKENS) -> list[Verdict]:  # fmt: skip
     """Each (model, text) asked once, under the same system message: a judge's verdicts, or a writer's texts."""
     gate = asyncio.Semaphore(CONCURRENCY)
     headers = {"Authorization": f"Bearer {key()}"}
     limits = httpx.Limits(max_connections=CONCURRENCY)
     async with httpx.AsyncClient(base_url=BASE, headers=headers, timeout=TIMEOUT, limits=limits) as client:
-        asked = (ask(client, gate, name, text, system, temperature) for name, text in jobs)
+        asked = (ask(client, gate, name, text, system, temperature, max_tokens) for name, text in jobs)
         return list(await asyncio.gather(*asked))
 
 

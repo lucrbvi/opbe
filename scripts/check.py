@@ -235,8 +235,19 @@ def judged() -> None:
             N.run(experiment, "cpu", Path(tmp), 4, model=model)
             summary = json.loads((Path(tmp) / experiment.name / "summary.json").read_text())
             circuit = Circuit.load(Path(tmp) / experiment.name / "circuit.parquet")
+        from experiments import premises_cross_qwen35_9b as cross
+
+        small = replace(cross.EXPERIMENT, claims_find=6, claims_held=2, claims_samples=6, premises_samples=6,
+                        premises_limit=4, held_samples=2, max_new_tokens=6, sizes=(5, 40), k=40)  # fmt: skip
+        with tempfile.TemporaryDirectory() as tmp:
+            cross.run("cpu", Path(tmp), 4, model=model, e=small)
+            crossed = json.loads((Path(tmp) / cross.NAME / "summary.json").read_text())
     finally:
         setattr(J, "ask_all", real)  # noqa: B010
+    assert crossed["circuits"] == ["claims", "premises"] and set(crossed["monitor"]) == {"claims", "premises"}
+    assert len(crossed["curve"]) == 1 + 2 * 2 * 2 and all(f"{s}_{sign}" in crossed["curve"][1]
+                                                          for s in cross.SETS for sign in cross.SIGNS)  # fmt: skip
+    assert len(crossed["usage"]) == 3, "the judges' cost of each find and of the test"
     assert summary["found"]["pairs"] > 0 and summary["rule"]["find"] is not None
     assert [(row["k"], row["units"]) for row in summary["curve"]] == [(0, "none")] + [
         (k, which) for k in (5, 40) for which in ("circuit", "random", "dense")
