@@ -16,9 +16,12 @@ and -0.49, with clean replies from the first token. write needs 1,000 units for 
 -1.54 and -1.21, and its replies mix languages ("La capital of the Spain is"); at 100 it does nothing (0.04, 0.92).
 toward lies between them (0.50, 0.33 at 100; clean at 1,000). The scores pick different units: grad's first 1,000
 share 20% with write's and sit at layer 15 on average against 29, spread over 46 of the 64 sites at k = 100.
-Random units pushed as far, site by site, never do anything; all the units of the same sites, pushed as far along
-their own differences, do as well as the circuit at the sites grad picks. What grad finds is where to push, and
-the direction of the difference does the rest: within a site the chosen units are not special. The decision place
+As many random units from the same sites, pushed along their own differences as far, site by site, never do
+anything; all the units of those sites, pushed as far, do as well as the circuit at the sites grad picks, and only
+part of it at the sites write picks at k = 100 (0.42, 0.79). Both choices count: grad picks the sites to push at,
+and within them the units it picks carry what all the units of their sites do together, which as many units picked
+at random do not. The circuit is a sparse stand-in for pushing whole sites along their differences: at k = 100, 100
+units do what the 335,872 units of their 46 sites do. The decision place
 finds other units (overlap 0.10 to 0.36 with the reply's) that steer as well at k = 100 with grad (1.00, 0.00,
 0.00; fluency -0.46, -0.41) and less fluently at 1,000; read over a French reply they sit at 0.3, before it at 1.0,
 and before a Spanish or Italian reply at 0.45 to 0.63: they announce a reply that is not in English. Contrasting
