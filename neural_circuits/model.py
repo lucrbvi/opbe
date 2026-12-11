@@ -91,10 +91,47 @@ def wrap(model_id: str, lm, tok) -> Model:
     return Model(model_id, lm, tok, sites_of(lm))
 
 
+def states_in_place() -> Callable | None:
+    """Makes transformers' Gated DeltaNet layers update their recurrent state in place while decoding, and returns
+    transformers' function it replaced (kept as .replaced), or None when Flash Linear Attention is not installed.
+
+    The state is 48 MB a sequence on Qwen3.5-9B, in float32, and decoding is bound by moving it: each token, the
+    kernel reads it and writes a new one, which transformers then copies into its cache, a second pass over it
+    (a sixth of a decoding step in inference_qwen35_9b). Flash Linear Attention's kernel can write over the state it
+    reads instead, so the copy is a copy onto itself, which torch skips. Only the decoding path passes the cache's
+    own state, so prefill and the gradient are left as they are; transformers' rollback of states for assisted
+    decoding would break, and this project does not use it."""
+    try:  # installed on Linux only (the gpu group of pyproject.toml)
+        from fla.ops.gated_delta_rule.fused_recurrent import (  # ty: ignore[import-not-found]
+            fused_recurrent_gated_delta_rule_fwd,
+        )
+    except ImportError:
+        return None
+    from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+
+    def recurrent(query, key, value, g, beta, initial_state=None, output_final_state=False,
+                  use_qk_l2norm_in_kernel=False, cu_seqlens=None, **_):  # fmt: skip
+        in_place = initial_state is not None and initial_state.is_contiguous() and not torch.is_grad_enabled()
+        return fused_recurrent_gated_delta_rule_fwd(
+            q=query.contiguous(), k=key.contiguous(), v=value.contiguous(), g=g.contiguous(),
+            beta=beta.contiguous(), scale=key.shape[-1] ** -0.5, initial_state=initial_state,
+            output_final_state=output_final_state, inplace_final_state=in_place,
+            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel, cu_seqlens=cu_seqlens,
+        )  # fmt: skip
+
+    current = qwen.torch_recurrent_gated_delta_rule
+    replaced = getattr(current, "replaced", current)  # called twice, it still returns transformers' own
+    recurrent.replaced = replaced  # ty: ignore[missing-attribute]
+    qwen.torch_recurrent_gated_delta_rule = recurrent
+    return replaced
+
+
 def load(model_id: str, device: str) -> Model:
-    """The model in its half dtype (neuron_lens.arch.load_model) with its tokenizer."""
+    """The model in its half dtype (neuron_lens.arch.load_model) with its tokenizer, its recurrent states updated
+    in place while decoding (states_in_place)."""
     from transformers import AutoTokenizer
 
+    states_in_place()
     lm, _ = arch.load_model(model_id, device, eager=False)
     return wrap(model_id, lm, AutoTokenizer.from_pretrained(arch.chat_model(model_id)))
 
@@ -242,13 +279,9 @@ def sensitivity(model: Model, b: Batch, unit: int | None = None, weights: torch.
 
 
 @torch.no_grad()
-def reply(
-    model: Model, prompts: Sequence[str], max_new_tokens: int, temperature: float = 0.0, cache: str | None = None
-) -> list[list[int]]:
-    """Each prompt's reply, as token ids, without the token that ends it: greedy, or sampled at a temperature. cache
-    names transformers' cache_implementation, none for its default."""
+def reply(model: Model, prompts: Sequence[str], max_new_tokens: int, temperature: float = 0.0) -> list[list[int]]:
+    """Each prompt's reply, as token ids, without the token that ends it: greedy, or sampled at a temperature."""
     b = batch(model, prompts)
-    options = {"cache_implementation": cache} if cache else {}
     out = model.lm.generate(
         input_ids=b.ids,
         attention_mask=b.mask,
@@ -258,7 +291,6 @@ def reply(
         top_p=None,
         top_k=None,
         pad_token_id=model.tok.pad_token_id,
-        **options,
     )
     stop = model.lm.generation_config.eos_token_id
     ends = set(stop if isinstance(stop, list) else [stop]) | {model.tok.pad_token_id}

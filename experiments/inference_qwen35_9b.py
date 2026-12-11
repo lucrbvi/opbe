@@ -1,28 +1,41 @@
-"""Where the time of a run goes on Qwen3.5-9B, and how much packing every control cell into full batches saves.
+"""Where the time of a run goes on Qwen3.5-9B, and what packing the control cells and updating the recurrent states
+in place save.
 
-Until now each cell of a control table (a ranking, a size, a control, a try) generated its 24 replies in a batch of
-its own and scored their fluency in another, so a batch never held more than 24 rows whatever the batch size, and
-the decoding loop, launched token by token from Python, ran 165 times for one ranking table. Here the same cells of
-one ranking of scores_french_qwen35_9b are run both ways: cell by cell as before, and packed, every reply of every
-cell in batches sorted by length, each row taking its own push (M.replies). The packed run is timed at several batch
-sizes, with its peak memory, and its rates are compared with the cell by cell ones.
+Each cell of a control table (a ranking, a size, a control, a try) used to generate its 24 replies in a batch of its
+own and score their fluency in another, so a batch never held more than 24 rows whatever the batch size. Here the
+cells of one ranking of scores_french_qwen35_9b (2 sizes, 3 controls, 3 tries: 18 cells) are run both ways: cell
+by cell as before, and packed, every reply of every cell in batches sorted by length, each row with its own push
+(M.replies). The packed run is timed at several batch sizes and its rates compared with the cell by cell ones. One
+packed batch is profiled: the GPU's busy time against the wall clock, and the kernels that take it.
 
-Three more measures say what is left. A profile of one packed batch: how long the GPU is busy against the wall
-clock, and which kernels take the time. Generation with a static cache, which transformers compiles with CUDA
-graphs so that a step is one launch instead of thousands: whether it runs, how fast, whether it agrees, and whether
-a push still applies under it. The gradient with 4 to 32 rows a pass: time and peak memory.
+What the run of 2026-12-11 (commit 666f54d) showed on an L40S. Packing takes the 18 cells from 23.4 s to 16.1 s at
+96 rows a batch and 15.2 s at 256, with the same rates to the last reply. More rows a batch barely help, because a
+decoding step costs in proportion to its rows: the Gated DeltaNet layers keep a recurrent state of 48 MB a
+sequence, in float32, which each token reads and writes, and transformers then copies the new state into its cache,
+a second pass over it. In the profile of 192 rows, the state kernel takes 0.73 s and that copy 0.74 s of a 4.6 s
+batch, the matrix products about 1 s. Decoding is bound by moving the states, not by Python: 56,000 kernel
+launches, but a static cache compiled with CUDA graphs, which removes them, ran 96 rows in 1.83 s against 1.90 s,
+after 42 s of compiling. It is also unsafe here: under the compiled step the hooks that push units no longer apply as
+written (9% of pushed replies the same as without compiling, 17% the same as with no push), so it was dropped. The
+gradient took 1.95, 0.76, 1.27 and 1.49 s for 4, 8, 16 and 32 rows a pass (one timing each, the first maybe still
+warming), at 23 to 34 GB. A run before, with a batch of 504 rows, ran out of memory on the recurrent states.
 
-    uv run modal run scripts/modal_run.py --experiment inference_qwen35_9b --gpu L40S --batch-size 96
+This run measures M.states_in_place, which has the state kernel write over the state it reads so that the copy
+goes: packed batches with and without it, whether their replies are the same, and the gradient timed twice at each
+size.
+
+    uv run modal run scripts/modal_run.py --experiment inference_qwen35_9b --gpu L40S --batch-size 192
 """
 
 import json
 import time
-import traceback
 from collections.abc import Callable
 from pathlib import Path
 
 import torch
+from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import french
 from neural_circuits.circuit import Circuit, gradient
@@ -92,32 +105,6 @@ def profiled(model, heads, pushes, batch_size) -> dict:
     }
 
 
-def static(model, heads, push, batch_size) -> dict:
-    """Generation with a static cache, compiled by transformers: speed, agreement, and whether a push applies."""
-    chunk = heads[:batch_size]
-    share = lambda xs, ys: round(sum(a == b for a, b in zip(xs, ys, strict=True)) / len(chunk), 3)  # noqa: E731
-
-    def generate(cache: str | None) -> list[list[int]]:
-        return M.reply(model, chunk, TOKENS, cache=cache)
-
-    got: dict = {"rows": len(chunk)}
-    try:
-        dynamic, got["dynamic_seconds"], _ = timed(lambda: generate(None))
-        _, got["static_first_seconds"], _ = timed(lambda: generate("static"))
-        fixed, got["static_seconds"], got["static_peak_gb"] = timed(lambda: generate("static"))
-        assert isinstance(dynamic, list) and isinstance(fixed, list)
-        got["same_greedy_replies"] = share(dynamic, fixed)
-        with M.steer(model, push):
-            moved, _, _ = timed(lambda: generate(None))
-            moved_static, _, _ = timed(lambda: generate("static"))
-        assert isinstance(moved, list) and isinstance(moved_static, list)
-        got["pushed_same_as_dynamic"] = share(moved, moved_static)
-        got["pushed_same_as_plain"] = share(fixed, moved_static)
-    except Exception:  # noqa: BLE001
-        got["error"] = traceback.format_exc()[-3000:]
-    return got
-
-
 def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) -> dict:
     where = out / NAME
     where.mkdir(parents=True, exist_ok=True)
@@ -160,8 +147,17 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     summary["profile"] = profiled(model, heads, pushes, 192)
     clock.lap("profile")
 
-    summary["static"] = static(model, heads, pushes[0], 96)
-    clock.lap("static")
+    fast = qwen.torch_recurrent_gated_delta_rule
+    replaced = getattr(fast, "replaced", None)  # transformers' own, which M.load replaced
+    in_place, summary["in_place_seconds"], _ = timed(lambda: M.replies(model, heads, TOKENS, 192, pushes))
+    if replaced is not None:
+        qwen.torch_recurrent_gated_delta_rule = replaced
+    copied, summary["copied_seconds"], _ = timed(lambda: M.replies(model, heads, TOKENS, 192, pushes))
+    qwen.torch_recurrent_gated_delta_rule = fast
+    assert isinstance(in_place, list) and isinstance(copied, list)
+    summary["in_place_rows"] = len(heads)
+    summary["in_place_same_replies"] = round(sum(a == b for a, b in zip(in_place, copied, strict=True)) / len(heads), 3)
+    clock.lap("in_place")
 
     replies = M.replies(model, heads[: 2 * GRAD_PROMPTS], TOKENS, batch_size)
     lined_heads = {"on": heads[:GRAD_PROMPTS], "off": heads[GRAD_PROMPTS : 2 * GRAD_PROMPTS]}
@@ -170,10 +166,13 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     summary["gradient"], grads = {}, {}
     for at_once in AT_ONCE:
         try:
-            grads[at_once], seconds, peak = timed(
-                lambda at_once=at_once: gradient(model, lined_heads, lined, range(GRAD_PROMPTS), at_once)
-            )
-            summary["gradient"][str(at_once)] = {"seconds": seconds, "peak_gb": peak}
+            times = []
+            for _ in range(2):
+                grads[at_once], seconds, peak = timed(
+                    lambda at_once=at_once: gradient(model, lined_heads, lined, range(GRAD_PROMPTS), at_once)
+                )
+                times.append(seconds)
+            summary["gradient"][str(at_once)] = {"seconds": times, "peak_gb": peak}
         except torch.OutOfMemoryError:
             summary["gradient"][str(at_once)] = {"error": "out of memory"}
             torch.cuda.empty_cache()
@@ -187,6 +186,36 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     report = clock.report(model.id, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
+
+
+def view(where: Path) -> dict:
+    summary = json.loads((where / "summary.json").read_text())
+    cells = {"cell by cell": [summary["cell_by_cell_seconds"], summary["cell_by_cell_peak_gb"]]}
+    for size, row in summary["packed"].items():
+        cells[f"packed, {size} rows a batch"] = [row["seconds"], row["peak_gb"]]
+    states = {"copied into the cache (before)": [summary["copied_seconds"]],
+              "updated in place": [summary["in_place_seconds"]],
+              "same replies": [summary["in_place_same_replies"]]}  # fmt: skip
+    grads = {f"{size} rows a pass": [min(row["seconds"]), row["peak_gb"]]
+             for size, row in summary["gradient"].items() if "seconds" in row}  # fmt: skip
+    profile = summary["profile"]
+    kernels = {row["kernel"]: [row["seconds"], row["count"]] for row in profile["top"][:12]}
+    return {
+        "model": MODEL,
+        "sections": [
+            export.table(
+                f"{summary['cells']} control cells of {summary['replies_per_cell']} replies",
+                ["seconds", "peak GB"],
+                cells,
+                False,
+            ),  # fmt: skip
+            export.table(f"Recurrent states, {summary['in_place_rows']} replies", ["value"], states, False),
+            export.table("Gradient of 8 prompts (32 rows)", ["seconds", "peak GB"], grads, False),
+            export.table(
+                f"Profile of {profile['rows']} rows: {profile['wall_seconds']} s", ["seconds", "calls"], kernels, False
+            ),  # fmt: skip
+        ],
+    }
 
 
 if __name__ == "__main__":
