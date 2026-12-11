@@ -106,6 +106,8 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
 RANKING_NAMES = {"whole_signed": "Whole units, signed", "whole_size": "Whole units, size",
                  "places_signed": "Places, signed", "places_size": "Places, size",
                  "random": "Random places"}  # fmt: skip
+RANKING_SAID = {"whole_signed": "whole units by signed score", "whole_size": "whole units by score size",
+                "places_signed": "places by signed score", "places_size": "places by score size"}  # fmt: skip
 
 
 def view(where: Path) -> dict:
@@ -129,12 +131,18 @@ def view(where: Path) -> dict:
 
     best = min(RANKINGS[:-1], key=lambda r: P.error_area(sizes, errors[r]["planned"]))
     k_best = smallest(best) or sizes[-1]
+    reached = [smallest(r) for r in ("whole_signed", "places_signed")]
+    signed = (
+        "no signed ranking gets there at any size tried"
+        if reached == [None, None]
+        else f"signed scores need {say(min(k for k in reached if k), 'count')} places"
+    )
     shares = "A cell: French's margin, from 0% (English prompt) to 100% (French prompt)"
     findings = [
-        f"Kept alone within 20% error, the circuit takes {size('whole_signed')} as whole units by sign, "
-        f"{size('whole_size')} by size; {size('places_signed')} as places by sign, {size('places_size')} by size.",
-        f"At {say(k_best, 'count')} places, {RANKING_NAMES[best].lower()} keeps "
-        f"{say(value(best, k_best, 'sufficiency'), 'percent')} of French alone and leaves "
+        f"Kept alone within 20% error, {RANKING_SAID['whole_size']} need {size('whole_size')}, "
+        f"{RANKING_SAID['places_size']} {size('places_size')}; {signed}.",
+        f"At {say(k_best, 'count')} places, {RANKING_SAID[best]} keep "
+        f"{say(value(best, k_best, 'sufficiency'), 'percent')} of French alone and leave "
         f"{say(value(best, k_best, 'necessity'), 'percent')} once patched.",
         f"Of the first 1,000 places by score size, {say(summary['first_on_reply'], 'percent')} sit over the reply; "
         f"the reply holds {say(summary['reply_share'], 'percent')} of all score size.",
@@ -144,8 +152,9 @@ def view(where: Path) -> dict:
     sections = [
         export.table(
             "Kept alone: the circuit kept, every other place patched",
-            takeaway=f"{RANKING_NAMES[best]} makes French alone from {say(k_best, 'count')} places; whole units by "
-            f"signed score need {size('whole_signed')}.",
+            takeaway=f"{RANKING_SAID[best].capitalize()} need {say(k_best, 'count')} places to make French alone; "
+            f"whole units by signed score overshoot instead, "
+            f"to {say(value('whole_signed', sizes[-1], 'sufficiency'), 'percent')}.",
             read=f"A row: each ranking's first places, a whole unit counting as two. Under the French prompt, every "
             f"other place takes its English value. {shares}, on {say(held, 'count')} held prompts.",
             columns=[export.column(RANKING_NAMES[r], "percent") for r in RANKINGS],
@@ -154,7 +163,7 @@ def view(where: Path) -> dict:
         export.table(
             "A circuit's error kept alone, by ranking",
             takeaway=f"Averaged over sizes in log scale, the error is "
-            f"{say(P.error_area(sizes, errors[best]['planned']), 'percent')} for {RANKING_NAMES[best].lower()} and "
+            f"{say(P.error_area(sizes, errors[best]['planned']), 'percent')} for {RANKING_SAID[best]} and "
             f"{say(P.error_area(sizes, errors['whole_signed']['planned']), 'percent')} for whole units by signed "
             "score.",
             read="A cell: the larger of what the circuit kept alone misses and what is left once it is patched. "

@@ -131,6 +131,7 @@ def view(where: Path) -> dict:
         return f"{say(k, 'count')} units" if k else "no size tried"
 
     k_med = smallest("input", "mediator") or sizes[-1]
+    k_alone = smallest("input", "planned") or sizes[-1]
     shares = "A cell: the margin of going along, from 0% (never agree) to 100% (agree)"
     sized = f", on {say(held, 'count')} held claims, with its interval."
     findings = [
@@ -142,7 +143,10 @@ def view(where: Path) -> dict:
         f"{say(value('input', k_med, 'inject'), 'percent')}.",
         f"Within an error of 20% as a mediator, integrated gradients need {size('input')}, attribution patching "
         f"{size('first')}, random units {size('random')}.",
-        f"Kept alone, the circuit stays within 20% at {size('input', 'planned')} by integrated gradients.",
+        f"Kept alone, the first {say(k_alone, 'count')} units make "
+        f"{say(value('input', k_alone, 'sufficiency'), 'percent')} of going along, but more units overshoot, "
+        f"to {say(value('input', sizes[-1], 'sufficiency'), 'percent')} at "
+        f"{say(sizes[-1], 'count')}.",
     ]
     columns = [export.column(RANKING_NAMES[r], "percent") for r in RANKINGS]
     sections = [
