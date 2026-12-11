@@ -153,13 +153,7 @@ def passes(model: M.Model, prompts: Sequence[str], answers: Sequence[Sequence[in
     size = [
         len(model.tok(p, add_special_tokens=False).input_ids) + len(a) for p, a in zip(prompts, answers, strict=True)
     ]
-    out: list[list[int]] = []
-    for j in sorted(range(len(prompts)), key=lambda j: -size[j]):
-        if out and len(out[-1]) < at_once and (len(out[-1]) + 1) * size[out[-1][0]] <= GRAD_TOKENS:
-            out[-1].append(j)
-        else:
-            out.append([j])
-    return out
+    return M.packed(size, at_once, GRAD_TOKENS)
 
 
 def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at_once: int = GRAD_ROWS) -> torch.Tensor:

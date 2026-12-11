@@ -129,7 +129,7 @@ def traces(
 QUESTION_WORDS, FINDINGS, FINDING_WORDS, METHOD_WORDS = 16, 4, 32, 250
 TITLE_WORDS, TAKEAWAY_WORDS, READ_WORDS, SECTIONS, COLUMNS, ROWS = 12, 32, 45, 8, 8, 24
 FORMATS = ("percent", "count", "number", "flag")
-READ = ("table", "bars")
+READ = ("table", "bars", "rollouts")
 MARKDOWN = re.compile(r"\*\*|`|\]\(|^#|^\s*[-*] ", re.MULTILINE)
 
 Cell = float | int | bool | None | tuple[float, float, float]
@@ -275,6 +275,12 @@ def graph(title: str, layers: int, nodes: Sequence[dict], edges: Sequence[dict],
             "edges": list(edges), "targets": list(targets)}  # fmt: skip
 
 
+def rollouts(title: str, circuits: Mapping[str, str], *, takeaway: str, read: str) -> dict:
+    """Every rollout of a run, token by token, as neural_circuits.record wrote it to the rollouts directory: circuits
+    names each circuit it read, as the page calls it."""
+    return {"kind": "rollouts", "title": title, "takeaway": takeaway, "read": read, "circuits": dict(circuits)}
+
+
 def circuit(*, takeaway: str) -> dict:
     """The whole circuit page of an experiment made by run.py, from its circuit.json, eval.json and traces.json."""
     return {"kind": "circuit", "title": "Circuit", "takeaway": takeaway}
@@ -351,6 +357,9 @@ def checked(shown: dict) -> list[str]:
         if section.get("kind") == "control":
             for name in {row["ranking"] for row in section["rows"] if row["ranking"]}:
                 out += [f for part in name.split(".") for f in label(f"{where} ranking", part)]
+        if section.get("kind") == "rollouts":
+            for name in section["circuits"].values():
+                out += label(f"{where} circuit", name)
         if section.get("kind") == "bars":
             if section["format"] not in FORMATS[:3] or not 1 <= len(section["rows"]) <= ROWS:
                 out.append(f"{where}: format {section['format']!r}, {len(section['rows'])} rows")

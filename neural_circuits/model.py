@@ -354,20 +354,23 @@ def replies(
     return out
 
 
+def packed(sizes: Sequence[int], rows: int, tokens: int) -> list[list[int]]:
+    """Indices cut into passes, the largest size first: at most rows a pass, and at most tokens once every row of a
+    pass is padded to its first, unless a single row holds more."""
+    out: list[list[int]] = []
+    for i in sorted(range(len(sizes)), key=lambda i: -sizes[i]):
+        if out and len(out[-1]) < rows and (len(out[-1]) + 1) * sizes[out[-1][0]] <= tokens:
+            out[-1].append(i)
+        else:
+            out.append([i])
+    return out
+
+
 def logprobs(model: Model, prompts: Sequence[str], answers: Sequence[Sequence[int]], batch_size: int) -> torch.Tensor:
     """[prompts]: each reply's mean log-probability per token after its prompt, NaN for an empty reply; longest reply
     first, at most batch_size rows a pass and at most LOGIT_TOKENS reply positions unless a single reply holds more."""
     out = torch.full((len(prompts),), torch.nan)
-    chunks: list[list[int]] = []
-    for i in sorted(range(len(prompts)), key=lambda i: -len(answers[i])):
-        if (
-            chunks
-            and len(chunks[-1]) < batch_size
-            and (len(chunks[-1]) + 1) * len(answers[chunks[-1][0]]) <= LOGIT_TOKENS
-        ):
-            chunks[-1].append(i)
-        else:
-            chunks.append([i])
+    chunks = packed([len(a) for a in answers], batch_size, LOGIT_TOKENS)
     for chunk in chunks:
         with torch.no_grad():
             total, count = reply_logprobs(model, batch(model, [prompts[i] for i in chunk], [answers[i] for i in chunk]))

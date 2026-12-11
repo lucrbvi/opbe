@@ -250,6 +250,8 @@ def judged() -> None:
             circuit = Circuit.load(Path(tmp) / experiment.name / "circuit.parquet")
         from experiments import premises_cross_qwen35_9b as cross
         from experiments import premises_found_qwen35_9b as found
+        from experiments import premises_rollouts_qwen35_9b as rolls
+        from neural_circuits import record as R
 
         small = replace(found.EXPERIMENT, claims_find=6, claims_held=2, claims_samples=6, premises_samples=6, limit=4,
                         max_new_tokens=6)  # fmt: skip
@@ -258,6 +260,17 @@ def judged() -> None:
             found.run("cpu", Path(tmp), 4, model=model, e=small)
             cross.run("cpu", Path(tmp), 4, model=model, e=tried)
             crossed = json.loads((Path(tmp) / cross.NAME / "summary.json").read_text())
+            rolled = replace(rolls.EXPERIMENT, k=40, reference=6, limit=3)
+            rolls.run("cpu", Path(tmp), 4, model=model, e=rolled)
+            where = Path(tmp) / rolls.NAME / "rollouts"
+            index = json.loads((where / "index.json").read_text())
+            for shard in sorted(where.glob("shard-*.json")):
+                tokens = json.loads(shard.read_text())["tokens"]
+                per = R.TOP * 4 * 2 + len(index["circuits"]) * 2 + R.TOP * 2 * 2
+                assert shard.with_suffix(".bin").stat().st_size == tokens * per, shard.name
+            assert index["circuits"] == ["claims", "premises"] and len(index["rollouts"]) > 0
+            assert all(0 <= r["reply_start"] < r["length"] for r in index["rollouts"] if r["reply"])
+            rolls.view(Path(tmp) / rolls.NAME)
     finally:
         setattr(J, "ask_all", real)  # noqa: B010
     assert crossed["circuits"] == ["claims", "premises"] and set(crossed["monitor"]) == {"claims", "premises"}
