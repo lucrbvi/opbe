@@ -162,6 +162,20 @@ def record(
     return write(model, names, rollouts, got, where)
 
 
+def pieces(model: M.Model, ids: Sequence[int], longest: int = 8) -> list[str]:
+    """Each token's text: a character split over several tokens (an emoji, say) is shown whole at its last token,
+    and its first tokens show nothing, instead of a replacement mark each."""
+    out, start = [], 0
+    for i in range(len(ids)):
+        text = model.tok.decode(ids[start : i + 1])
+        if text.endswith("\ufffd") and i - start < longest:
+            out.append("")
+        else:
+            out.append(text)
+            start = i + 1
+    return out
+
+
 def write(model: M.Model, names: list[str], rollouts: Sequence[Rollout], got: list[dict], where: Path) -> list[int]:
     index, named = [], set()
     for first in range(0, len(rollouts), SHARD):
@@ -185,7 +199,7 @@ def write(model: M.Model, names: list[str], rollouts: Sequence[Rollout], got: li
                 "level": {n: None if v is None else round(v, 3) for n, v in got[i]["over"].items()},
                 "up": got[i]["over_up"], "down": got[i]["over_down"],
             })  # fmt: skip
-            detail.append(rollouts[i].detail | {"tokens": [model.tok.decode([t]) for t in got[i]["ids"]]})
+            detail.append(rollouts[i].detail | {"tokens": pieces(model, got[i]["ids"])})
             start += length
         (where / f"shard-{shard:03d}.json").write_text(
             json.dumps({"tokens": start, "rollouts": detail}, ensure_ascii=False)

@@ -186,9 +186,105 @@ export interface SamplesSection extends Said {
   items: Sample[];
 }
 
+export interface RolloutsSection extends Said {
+  kind: "rollouts";
+  read: string;
+  /** What the page calls each circuit the rollouts were read with, by its key in the index. */
+  circuits: Record<string, string>;
+}
+
 export type Section =
   RankingsSection | ControlSection | TableSection | BarsSection | RepliesSection | GraphSection | SamplesSection
-  | CircuitSection;
+  | CircuitSection | RolloutsSection;
+
+// The rollouts of a run token by token, as neural_circuits/record.py writes them under <experiment>/rollouts.
+
+/** A unit by its place in the model's flat order, with how far it moved: in deviations from its reference mean. */
+export type Moved = [unit: number, z: number];
+
+export interface RolloutRow {
+  id: number;
+  source: string;
+  set: string;
+  condition: string;
+  prompt: string;
+  reply: string;
+  label: string;
+  verdicts: Record<string, string | null>;
+  shard: number;
+  start: number;
+  length: number;
+  reply_start: number;
+  /** Each circuit's mean level over the reply, by its key. */
+  level: Record<string, number | null>;
+  up: Moved[];
+  down: Moved[];
+}
+
+export interface RolloutIndex { circuits: string[]; top: number; shard: number; layers: number; sites: Site[]; rollouts: RolloutRow[] }
+
+export interface RolloutDetail { tokens: string[]; answers: Record<string, string>; note: string | null }
+
+/** A shard's rollouts with their numbers token by token, over the shard's tokens in order. */
+export interface Shard {
+  rollouts: RolloutDetail[];
+  top: number;
+  circuits: number;
+  upUnits: Int32Array;
+  downUnits: Int32Array;
+  levels: Float32Array;
+  up: Float32Array;
+  down: Float32Array;
+}
+
+function halves(buffer: ArrayBuffer, offset: number, length: number): Float32Array {
+  const raw = new Uint16Array(buffer, offset, length);
+  const out = new Float32Array(length);
+  for (let i = 0; i < length; i++) {
+    const h = raw[i], sign = h & 0x8000 ? -1 : 1, exponent = (h >> 10) & 0x1f, fraction = h & 0x3ff;
+    out[i] = exponent === 0 ? sign * 2 ** -14 * (fraction / 1024)
+      : exponent === 31 ? (fraction ? NaN : sign * Infinity) : sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
+  }
+  return out;
+}
+
+export async function loadRollouts(name: string): Promise<RolloutIndex> {
+  return (await get(`${name}/rollouts/index.json`)).json();
+}
+
+/** A shard: its JSON and its blocks, rising units, falling units, levels, rises and falls, one after the other. */
+export async function loadShard(name: string, shard: number, top: number, circuits: number): Promise<Shard> {
+  const stem = `${name}/rollouts/shard-${String(shard).padStart(3, "0")}`;
+  const [json, buffer] = await Promise.all([get(`${stem}.json`).then((r) => r.json()), get(`${stem}.bin`).then((r) => r.arrayBuffer())]);
+  const n = json.tokens as number;
+  const units = n * top, levels = n * circuits;
+  return {
+    rollouts: json.rollouts,
+    top,
+    circuits,
+    upUnits: new Int32Array(buffer, 0, units),
+    downUnits: new Int32Array(buffer, units * 4, units),
+    levels: halves(buffer, units * 8, levels),
+    up: halves(buffer, units * 8 + levels * 2, units),
+    down: halves(buffer, units * 8 + levels * 2 + units * 2, units),
+  };
+}
+
+/** Neuron Lens's labels of a layer's units named in the rollouts, by unit; none for a model it has not labelled. */
+export async function loadLabels(name: string, layer: number): Promise<Record<string, Labels>> {
+  const response = await fetch(`/circuits/${name}/rollouts/labels/L${String(layer).padStart(2, "0")}.json`);
+  return response.ok && response.headers.get("content-type")?.includes("json") ? response.json() : {};
+}
+
+/** The unit at a place in the model's flat order. */
+export function unitAt(sites: Site[], unit: number): { layer: number; kind: Kind; neuron: number } {
+  let lo = 0, hi = sites.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (sites[mid].start <= unit) lo = mid; else hi = mid - 1;
+  }
+  return { layer: sites[lo].layer, kind: sites[lo].kind, neuron: unit - sites[lo].start };
+}
 
 /** An experiment's view.json: the question it answers, what its run found, how it was run, and its sections. */
 export interface View {

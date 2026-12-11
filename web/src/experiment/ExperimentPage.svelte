@@ -10,6 +10,7 @@
   import GraphView from "./GraphView.svelte";
   import RankingsView from "./RankingsView.svelte";
   import RepliesView from "./RepliesView.svelte";
+  import RolloutsView from "./RolloutsView.svelte";
   import SamplesView from "./SamplesView.svelte";
   import TableView from "./TableView.svelte";
 
@@ -72,6 +73,8 @@
           <RepliesView {section} />
         {:else if section.kind === "samples"}
           <SamplesView {section} />
+        {:else if section.kind === "rollouts"}
+          <RolloutsView {section} {name} slug={view.slug ?? ""} />
         {:else if section.kind === "graph"}
           <GraphView {section} slug={view.slug ?? ""} />
         {/if}

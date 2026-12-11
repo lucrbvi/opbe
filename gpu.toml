@@ -319,3 +319,17 @@ seconds = { load = 10.1, generate = 506.7, fluency = 337.0, judge = 835.6, read 
 container_seconds = 1731.4
 estimated_usd = 1.171
 judge_usd = 9.3341
+
+[[run]]
+date = "2026-12-11"
+commit = "bca710ab301f"
+experiment = "premises_rollouts_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 20.2
+batch_size = 192
+seconds = { load = 9.5, judge = 151.8, reference = 42.1, record = 227.0, labels = 25.5 }
+container_seconds = 466.6
+estimated_usd = 0.316
+judge_usd = 1.5256

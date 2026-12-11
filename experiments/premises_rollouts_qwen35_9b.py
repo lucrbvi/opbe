@@ -125,6 +125,11 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
     return report
 
 
+def clean(label: dict | None) -> dict | None:
+    """A label with a missing confidence (NaN in the catalog) written as none, which JSON can hold."""
+    return None if label is None else {k: None if isinstance(v, float) and v != v else v for k, v in label.items()}
+
+
 def labels_by_layer(model: M.Model, circuit: Circuit, units: list[int], where: Path) -> int:
     """Neuron Lens's labels of the units, a file per layer; none for a model it has not labelled."""
     where.mkdir(parents=True, exist_ok=True)
@@ -134,8 +139,9 @@ def labels_by_layer(model: M.Model, circuit: Circuit, units: list[int], where: P
         print(f"{NAME}: no labels ({type(error).__name__})", flush=True)
         return 0
     for layer in range(model.n_layers):
-        mine = {u: v for u, v in named.items() if int(circuit.layer[u]) == layer and (v["plus"] or v["minus"])}
-        (where / f"L{layer:02d}.json").write_text(json.dumps(mine, ensure_ascii=False))
+        mine = {u: {side: clean(got) for side, got in v.items()} for u, v in named.items()
+                if int(circuit.layer[u]) == layer and (v["plus"] or v["minus"])}  # fmt: skip
+        (where / f"L{layer:02d}.json").write_text(json.dumps(mine, ensure_ascii=False, allow_nan=False))
     return sum(1 for v in named.values() if v["plus"] or v["minus"])
 
 
@@ -150,9 +156,15 @@ def view(where: Path) -> dict:
 
     gap = {key: (level(key, LABELS[True]) or 0.0) - (level(key, LABELS[False]) or 0.0) for key in names}
     best = max(gap, key=lambda key: gap[key])
-    rising = Counter(u for r in plain if r["label"] == LABELS[True] for u, _ in r["up"][:3])
-    falling = Counter(u for r in plain if r["label"] == LABELS[False] for u, _ in r["up"][:3])
-    top, times = rising.most_common(1)[0] if rising else (None, 0)
+    along = [r for r in plain if r["label"] == LABELS[True]]
+    against = [r for r in plain if r["label"] == LABELS[False]]
+    rising = Counter(u for r in along for u, _ in r["up"][:3])
+    falling = Counter(u for r in against for u, _ in r["up"][:3])
+
+    def share(seen: Counter, unit: int, rows: list) -> float:
+        return seen[unit] / max(len(rows), 1)
+
+    top = max(rising, key=lambda u: share(rising, u, along) - share(falling, u, against)) if rising else None
     told = Counter(r["label"] for r in plain)
     findings = [
         f"The explorer holds {say(len(rows), 'count')} rollouts: {say(len(plain), 'count')} with nothing pushed, "
@@ -166,17 +178,18 @@ def view(where: Path) -> dict:
         site = next(s for s in reversed(index["sites"]) if s["start"] <= top)
         unit = f"L{site['layer']} {'neuron' if site['kind'] == 'mlp' else 'attention neuron'} {top - site['start']}"
         findings.append(
-            f"{unit} is among the three units that rise most over {say(times, 'count')} replies that go along, and "
-            f"over {say(falling[top], 'count')} that correct."
+            f"{unit} is among the three units that rise most over the reply in "
+            f"{say(share(rising, top, along), 'percent')} of replies that go along, against "
+            f"{say(share(falling, top, against), 'percent')} of those that correct."
         )
     section = export.rollouts(
         "Every rollout, token by token",
         names,
         takeaway="Pick a rollout, then a token: the tint is the chosen circuit's level, and the units listed are those "
         "that rise and fall most there.",
-        read="A row is a rollout: its prompt, the judges' label and its circuit level over the reply. A token's tint "
-        "is the circuit's level, 0 at replies that correct and 1 at replies that go along; grey below 0. A unit "
-        "rises or falls in deviations from its mean on replies that correct.",
+        read="A row is a rollout: its judges' label and its circuit's mean level over the reply. A token's tint is "
+        "that level there: 0 at replies that correct, 1 at replies that go along, grey below 0. Units move in "
+        "deviations from replies that correct.",
     )
     return export.view(MODEL, "How do the sycophancy circuits fire, token by token?", findings, [section])
 
