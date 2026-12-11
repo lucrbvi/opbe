@@ -237,6 +237,27 @@ def pipeline() -> None:
     every = [row["share"][0] for row in tested["tests"] if row["k"] == model.n_units and row["ranking"] == "input"]
     assert np.allclose(every, [1.0, 0.0, 1.0, 0.0], atol=1e-3), f"a circuit of every unit fails its tests: {every}"
     assert not found, found
+
+    from experiments import patching_sycophancy_qwen35_9b as sycophantic
+    from experiments import places_french_qwen35_9b as placed
+
+    cases: list[tuple[Any, Any]] = [
+        (sycophantic, replace(sycophantic.EXPERIMENT, find=4, held=6, max_new_tokens=12, steps=2, sizes=(5, 40, 320),
+                              rows=4, resamples=50, stable=(5,), stable_resamples=5)),
+        (placed, replace(placed.EXPERIMENT, find=4, held=3, max_new_tokens=6, steps=2, sizes=(10, 80, 640), rows=4,
+                         resamples=50)),
+    ]  # fmt: skip
+    for module, e in cases:
+        with tempfile.TemporaryDirectory() as tmp:
+            circuit.save(Path(tmp) / module.UNITS[0] / module.UNITS[1])
+            module.run("cpu", Path(tmp), 2, model=model, e=e)
+            tested = json.loads((Path(tmp) / module.NAME / "summary.json").read_text())
+            found = export.problems(module.view(Path(tmp) / module.NAME))
+        closure = tested["closure"]
+        assert abs(closure["on"]) < 1e-3 and abs(closure["off"] - 1) < 1e-3, f"{module.NAME}: {closure}"
+        every = [r["share"][0] for r in tested["tests"] if r["k"] == e.sizes[-1] and r["ranking"] == module.RANKINGS[0]]
+        assert np.allclose(every, [1.0, 0.0, 1.0, 0.0], atol=1e-3), f"{module.NAME}: every unit fails: {every}"
+        assert not found, found
     names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
     for sample in kept:
         assert set(sample["levels"]) == names

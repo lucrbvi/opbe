@@ -77,9 +77,9 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
     held = P.pairs(model, behavior, behavior.prompts[e.find : e.find + e.held], e.max_new_tokens, batch_size)
     clock.lap("replies")
 
-    per_pair = P.attribute(model, found, midpoints(e.steps), e.rows)
-    few = P.attribute(model, found, midpoints(e.few), e.rows).sum(0).numpy()
-    first = P.attribute(model, found, [1.0], e.rows).sum(0).numpy()
+    per_pair = P.attribute(model, found, midpoints(e.steps), e.rows).sum(1)
+    few = P.attribute(model, found, midpoints(e.few), e.rows).sum((0, 1)).numpy()
+    first = P.attribute(model, found, [1.0], e.rows).sum((0, 1)).numpy()
     scores = {"input": per_pair.sum(0).numpy(), "first": first, "push": pushed.score}
     table = {"input": scores["input"], "input_few": few, "first": first}
     pq.write_table(pa.table({name: column.astype(np.float32) for name, column in table.items()}),

@@ -22,6 +22,9 @@ also take a constant instead (zero, or a mean), for comparison.
 Units are scored by integrated gradients over the input (Hanna et al. 2024): the margin's gradient with respect to each
 unit at each position, averaged along the path that blends the off prompt's embeddings into the on prompt's, times the
 unit's difference between the two runs at that position, summed over positions (attribute).
+
+A unit can also be taken at two places apart, over the prompt and over the reply (Haklay et al. 2025): a place's index
+is the unit's plus the number of units for the reply, and a circuit of places is patched where its places are.
 """
 
 from collections.abc import Sequence
@@ -92,15 +95,21 @@ def recorded(model: M.Model, b: M.Batch) -> tuple[list[torch.Tensor], torch.Tens
     return seen, logprobs
 
 
-def patched(model: M.Model, chosen: torch.Tensor, source: list[torch.Tensor] | torch.Tensor):
-    """While open, the chosen units [units, bool] take their values from source: a site's recorded activations, or a
-    constant per unit [units] at every position."""
+def patched(model: M.Model, chosen: torch.Tensor, source: list[torch.Tensor] | torch.Tensor,
+            reply: torch.Tensor | None = None):  # fmt: skip
+    """While open, the chosen units take their values from source: a site's recorded activations, or a constant per
+    unit [units] at every position. chosen is [units, bool], or [2, units] by place (prompt, reply) with reply
+    [rows, positions] marking the batch's reply positions."""
     starts = {s.start: n for n, s in enumerate(model.sites)}
-    sites = [s for s in model.sites if bool(chosen[s.span].any())]
+    sites = [s for s in model.sites if bool(chosen[..., s.span].any())]
 
     def swap(site: M.Site, x: torch.Tensor) -> torch.Tensor:
         value = source[starts[site.start]] if isinstance(source, list) else source[site.span]
-        return torch.where(chosen[site.span], value.to(x.dtype), x)
+        where = chosen[..., site.span]
+        if where.dim() == 2:
+            assert reply is not None
+            where = torch.where(reply[..., None], where[1], where[0])
+        return torch.where(where, value.to(x.dtype), x)
 
     return M.tap(sites, swap)
 
@@ -109,7 +118,7 @@ def patched(model: M.Model, chosen: torch.Tensor, source: list[torch.Tensor] | t
 def margins(model: M.Model, p: Pairs, cells: Sequence[tuple[str, str, torch.Tensor]], rows: int) -> np.ndarray:
     """[2 + cells, pairs]: each pair's margin under on and under off with nothing patched, then under each cell, a cell
     being the condition of the input, the source of the values (on, off, or a constant [units]) and the units patched
-    [units, bool]. Both runs are recorded once per batch and every cell reuses them."""
+    (patched). Both runs are recorded once per batch and every cell reuses them."""
     out = np.zeros((2 + len(cells), len(p)))
     for index, sign, made in batches(model, p, rows):
         record, plain = {}, {}
@@ -118,7 +127,7 @@ def margins(model: M.Model, p: Pairs, cells: Sequence[tuple[str, str, torch.Tens
         values = [plain["on"], plain["off"]]
         for under, source, chosen in cells:
             given = record[source] if isinstance(source, str) else source.to(model.device)
-            with patched(model, chosen.to(model.device), given):
+            with patched(model, chosen.to(model.device), given, made[under].reply):
                 values.append(M.reply_logprobs(model, made[under])[0])
         for row, value in enumerate(values):
             np.add.at(out[row], index, (value * sign).double().cpu().numpy())
@@ -127,21 +136,26 @@ def margins(model: M.Model, p: Pairs, cells: Sequence[tuple[str, str, torch.Tens
 
 
 def attributed(model: M.Model, made: dict[str, M.Batch], sign: torch.Tensor, alphas: Sequence[float]) -> torch.Tensor:
-    """[rows, units]: each unit's integrated gradient over the input, row by row. The input runs under off with the
-    embeddings blended toward on's by each alpha; the margin's gradient with respect to a unit at a position is averaged
-    over the alphas and times the unit's difference between the on and off runs there, summed over positions."""
+    """[rows, 2, units]: each unit's integrated gradient over the input, row by row, over the prompt and over the reply.
+    The input runs under off with the embeddings blended toward on's by each alpha; the margin's gradient with respect
+    to a unit at a position is averaged over the alphas and times the unit's difference between the on and off runs
+    there, summed over the place's positions."""
     on, _ = recorded(model, made["on"])
     off, _ = recorded(model, made["off"])
     delta = {s.start: a - b for s, a, b in zip(model.sites, on, off, strict=True)}
     del on, off
-    score = torch.zeros(len(sign), model.n_units, device=model.device)
+    score = torch.zeros(len(sign), 2, model.n_units, device=model.device)
+    reply = made["off"].reply[..., None].float()
     embed = model.lm.get_input_embeddings()
     with torch.no_grad():
         target = embed(made["on"].ids)
 
     def keep(site: M.Site, x: torch.Tensor) -> None:
         def add(g: torch.Tensor) -> None:
-            score[:, site.span] += (g.float() * delta[site.start].float()).sum(1)
+            each = g.float() * delta[site.start].float()
+            late = (each * reply).sum(1)
+            score[:, 1, site.span] += late
+            score[:, 0, site.span] += each.sum(1) - late
 
         x.register_hook(add)
 
@@ -160,8 +174,9 @@ def attributed(model: M.Model, made: dict[str, M.Batch], sign: torch.Tensor, alp
 
 
 def attribute(model: M.Model, p: Pairs, alphas: Sequence[float], rows: int) -> torch.Tensor:
-    """[pairs, units]: each unit's integrated gradient over the input (attributed), summed over each pair's rows."""
-    out = torch.zeros(len(p), model.n_units)
+    """[pairs, 2, units]: each unit's integrated gradient over the input by place (attributed), summed over each pair's
+    rows."""
+    out = torch.zeros(len(p), 2, model.n_units)
     for index, sign, made in batches(model, p, rows):
         out.index_add_(0, torch.tensor(index), attributed(model, made, sign, alphas))
     return out
@@ -180,10 +195,11 @@ def random_like(score: np.ndarray, site: np.ndarray, k: int, seed: int) -> np.nd
     return np.concatenate(picks) if picks else chosen
 
 
-def mask(n_units: int, units: np.ndarray, inside: bool) -> torch.Tensor:
-    """[units, bool]: the units chosen, or every other one."""
-    out = torch.zeros(n_units, dtype=torch.bool)
+def mask(n_units: int, units: np.ndarray, inside: bool, places: bool = False) -> torch.Tensor:
+    """[units, bool], or [2, units] for places: the units or places chosen, or every other one."""
+    out = torch.zeros(2 * n_units if places else n_units, dtype=torch.bool)
     out[torch.from_numpy(np.asarray(units, dtype=np.int64))] = True
+    out = out.view(2, n_units) if places else out
     return out if inside else ~out
 
 
@@ -218,8 +234,8 @@ def error_area(sizes: Sequence[int], errors: Sequence[float]) -> float:
 
 
 def stability(scores: torch.Tensor, k: int, resamples: int, seed: int) -> float:
-    """The mean share of the first k units, scored on pairs resampled with replacement, that are also among the first
-    k scored on all pairs (Jaccard index)."""
+    """The mean share of the first k units, scored [pairs, units] on pairs resampled with replacement, that are also
+    among the first k scored on all pairs (Jaccard index)."""
     rng = np.random.default_rng(seed)
     full = set(top(scores.sum(0).numpy(), k).tolist())
     found = []
@@ -228,3 +244,40 @@ def stability(scores: torch.Tensor, k: int, resamples: int, seed: int) -> float:
         again = set(top((counts.float() @ scores).numpy(), k).tolist())
         found.append(len(full & again) / len(full | again))
     return round(float(np.mean(found)), 4)
+
+
+def curves(model: M.Model, p: Pairs, chosen: dict, sizes: Sequence[int], rows: int, resamples: int, seed: int,
+           places: bool = False) -> tuple[list[dict], dict]:  # fmt: skip
+    """Every test for each named choice of units at each size, on the pairs p. chosen maps a name to a function of the
+    size that gives the units, or the places when places is set. Returns a row per name, size and test with its share
+    and interval, and the margins with nothing patched and with everything patched (closure)."""
+    n = model.n_units
+    cells, keys = [], []
+    for name, pick in chosen.items():
+        for k in sizes:
+            units = pick(k)
+            for test, (under, source, inside) in TESTS.items():
+                cells.append((under, source, mask(n, units, inside, places)))
+                keys.append((name, k, test))
+    everything = torch.ones(n, dtype=torch.bool)
+    cells += [("on", "off", everything), ("off", "on", everything)]
+    got = margins(model, p, cells, rows)
+    on, off = got[0], got[1]
+    picks = np.random.default_rng(seed).integers(0, len(p), (resamples, len(p)))
+    found = [{"ranking": name, "k": k, "test": test, "share": share(got[2 + c], on, off, picks)}
+             for c, (name, k, test) in enumerate(keys)]  # fmt: skip
+    plain = {"margins": {"on": round(float(on.mean()), 4), "off": round(float(off.mean()), 4)},
+             "closure": {"on": share(got[-2], on, off), "off": share(got[-1], on, off)}}  # fmt: skip
+    return found, plain
+
+
+def errors(found: list[dict], names: Sequence[str], sizes: Sequence[int]) -> dict[str, dict[str, list[float]]]:
+    """For each name, a circuit's error at each size, as planned (error) and as a mediator (mediation)."""
+    at = {(r["ranking"], r["k"], r["test"]): r["share"][0] for r in found}
+    return {
+        name: {
+            "planned": [round(error(at[name, k, "sufficiency"], at[name, k, "necessity"]), 4) for k in sizes],
+            "mediator": [round(mediation(at[name, k, "necessity"], at[name, k, "inject"]), 4) for k in sizes],
+        }
+        for name in names
+    }
