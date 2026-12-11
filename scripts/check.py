@@ -206,6 +206,18 @@ def pipeline() -> None:
     assert len(trace["tokens"]) == len(trace["level"]) == len(trace["by_layer"]) == len(trace["watched"])
     assert export.sites(circuit) == summary["sites"], "the sites read off a circuit are the model's"
     assert len(kept) == 2 * len(monitoring.CASES) and set(told["cases"]) == {case.name for case in monitoring.CASES}
+
+    from experiments import faithfulness_french_qwen35_9b as faithful
+
+    small = replace(faithful.EXPERIMENT, find=4, held=3, max_new_tokens=6, sizes=(5, 40), steps=128, resamples=50)
+    with tempfile.TemporaryDirectory() as tmp:
+        circuit.save(Path(tmp) / faithful.SOURCE / "circuit.reply.parquet")
+        faithful.run("cpu", Path(tmp), 2, model=model, e=small)
+        tested = json.loads((Path(tmp) / faithful.NAME / "summary.json").read_text())
+        found = export.problems(faithful.view(Path(tmp) / faithful.NAME))
+    moved = tested["conservation"]
+    assert abs(moved["integrated"] - moved["measured"]) <= 0.02 * abs(moved["measured"]) + 0.01, moved
+    assert len(tested["cells"]) == len(faithful.RANKINGS) * 2 * len(faithful.TESTS) and not found, found
     names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
     for sample in kept:
         assert set(sample["levels"]) == names
