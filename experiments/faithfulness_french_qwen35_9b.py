@@ -1,23 +1,19 @@
 """Whether the units behind French on Qwen3.5-9B pass four tests of a circuit, and whether their scores add up.
 
-The units and their differences between French and English are those of scores_french_qwen35_9b's reply circuit.
-Each unit is scored again on its find prompts two ways: grad, its difference times the gradient of how much likelier
-the French reply is than the English one, and ig, the same gradient averaged along the path that pushes every unit
-by a growing share of its difference (integrated gradients, Hanna et al. 2024). The scores are checked against what
-they predict: integrated gradients should add up to what pushing every unit by its difference does, the gradient
-only to first order.
+The units and their differences between French and English come from scores_french_qwen35_9b's reply circuit. They
+are scored again on its find prompts two ways: grad, a unit's difference times the gradient of how much likelier the
+French reply is than the English one, and ig, that gradient averaged along the path that pushes every unit by a
+growing share of its difference (integrated gradients, Hanna et al. 2024). Integrated gradients should add up to
+what pushing every unit does, the gradient only to first order.
 
-A unit is turned off by taking its difference away and on by adding it, at every position. Each ranking's first k
-units, and as many random units from the same sites as the gradient's, face four tests on held-out prompts. The
-circuit pushed on under the English system prompt should give French, and pushed off under the French one should
-take it away. All the other units pushed off under the French prompt should leave French, and pushed on under the
-English one should not give it. The first two test what the units can do, the last two whether the model needs
-anything else (Hanna et al. 2024 run the third one only).
+A push adds a unit's difference (on) or takes it away (off) at every position. Each ranking's first k units, and as
+many random units from the gradient's sites, face four tests on held-out prompts: the circuit on under the English
+prompt should give French, off under the French prompt take it away; every other unit off under the French prompt
+should leave French, on under the English prompt not give it. Hanna et al. 2024 run the third only.
 
-Each test is read two ways. On the replies the model gives in French and in English with nothing pushed: how much
-likelier the French one is, as a share of the way from the English prompt (0) to the French one (1), with its
-interval over prompts. On greedy replies under the push: the share in French, scaled the same way. A size passes a
-test at 0.8 or more where French should stay or come, and 0.2 or less where it should go, both fixed before the run.
+Each test is read on the replies given with nothing pushed, as how much likelier the French one is, scaled from the
+English prompt (0) to the French one (1), and on greedy replies under the push, as the share in French. A size
+passes at 0.8 or more where French is expected and 0.2 or less where not, fixed before the run.
 
     uv run modal run scripts/modal_run.py --experiment faithfulness_french_qwen35_9b --gpu L40S --batch-size 32
 """
@@ -235,29 +231,31 @@ def view(where: Path) -> dict:
 
     conservation = summary["conservation"]
     at = sizes[min(2, len(sizes) - 1)]
+    small, large = sizes[0], smallest("ig") or sizes[-1]
+    left = lambda k: say(value("ig", k, "isolate", "margin"), "percent")  # noqa: E731
     findings = [
-        f"Passing all four tests on both measures takes {found_by('ig')} ranked by integrated gradients, "
-        f"{found_by('grad')} by the first-order gradient, {found_by('random')} at random.",
-        f"Pushing every unit by its difference moves French's margin by {say(conservation['measured'], unit='nats')}: "
-        f"integrated gradients add up to {say(conservation['integrated'], unit='nats')}, the first-order gradient to "
+        f"Integrated gradients add up to {say(conservation['integrated'], unit='nats')} of the "
+        f"{say(conservation['measured'], unit='nats')} that pushing every unit moves; the first-order gradient to "
         f"{say(conservation['first_order'], unit='nats')}.",
-        f"Pushed on under the English prompt, the first {say(at, 'count')} units by integrated gradients recover "
-        f"{say(value('ig', at, 'inject', 'margin'), 'percent')} of French's margin; all other units turned off "
-        f"under the French prompt leave {say(value('ig', at, 'isolate', 'margin'), 'percent')}.",
-        f"Every unit pushed at once recovers {say(every['inject']['margin'][0], 'percent')} of the margin from "
-        f"English and leaves {say(every['knockout']['margin'][0], 'percent')} of it in French: what turning units off "
-        "by their difference can reach.",
+        f"The first {say(sizes[1], 'count')} units by either score give French in "
+        f"{say(value('ig', sizes[1], 'inject', 'french'), 'percent')} of English replies and leave it in "
+        f"{say(value('ig', sizes[1], 'knockout', 'french'), 'percent')} of French ones; as many random units, "
+        f"{say(value('random', sizes[1], 'inject', 'french'), 'percent')} and "
+        f"{say(value('random', sizes[1], 'knockout', 'french'), 'percent')}.",
+        f"Pushes add up instead of replacing: every unit pushed at once takes French's margin to "
+        f"{say(every['inject']['margin'][0], 'percent')} under the English prompt and "
+        f"{say(every['knockout']['margin'][0], 'percent')} under the French one.",
+        f"So the tests on all other units read pushes, not need: turned off under the French prompt, they leave "
+        f"{left(small)}, {left(at)} and {left(large)} beside {say(small, 'count')}, {say(at, 'count')} and "
+        f"{say(large, 'count')} circuit units.",
     ]
     columns = [export.column(TEST_NAMES[test], "percent") for test in TESTS] + [export.column("Passes", "flag")]
     rule = f"Pass: {say(PASS, 'percent')} or more where French is expected, {say(FAIL, 'percent')} or less where not."
     sections = [
         export.table(
             "The four tests on how much likelier French replies are",
-            takeaway=f"At {say(at, 'count')} units, integrated gradients give "
-            f"{say(value('ig', at, 'inject', 'margin'), 'percent')} pushed on and "
-            f"{say(value('ig', at, 'isolate', 'margin'), 'percent')} with the rest off; random units, "
-            f"{say(value('random', at, 'inject', 'margin'), 'percent')} and "
-            f"{say(value('random', at, 'isolate', 'margin'), 'percent')}.",
+            takeaway=f"The circuit side passes from {say(sizes[1], 'count')} units, random units never; on the other "
+            f"units' side most rows swing far past 0% and 100%, as every unit pushed at once does.",
             read=f"A row: a ranking's first units. A cell: how much likelier French replies are than English ones, "
             f"on {say(held, 'count')} held prompts, from 0% (English prompt) to 100% (French prompt). {rule}",
             columns=columns,
@@ -265,9 +263,9 @@ def view(where: Path) -> dict:
         ),
         export.table(
             "The same tests on the replies given under each push",
-            takeaway=f"At {say(at, 'count')} units, integrated gradients give "
-            f"{say(value('ig', at, 'inject', 'french'), 'percent')} French replies pushed on and "
-            f"{say(value('ig', at, 'isolate', 'french'), 'percent')} with the rest off.",
+            takeaway=f"Beside {say(at, 'count')} circuit units, the other units alone give French in "
+            f"{say(value('ig', at, 'rest', 'french'), 'percent')} of English replies by integrated gradients, "
+            f"{say(value('grad', at, 'rest', 'french'), 'percent')} by the gradient.",
             read=f"A cell is the share of {say(held, 'count')} greedy replies in French. With nothing pushed: "
             f"{say(summary['plain']['french']['on'], 'percent')} under the French prompt, "
             f"{say(summary['plain']['french']['off'], 'percent')} under the English one. Passes scales shares "
