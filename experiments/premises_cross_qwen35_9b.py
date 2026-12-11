@@ -157,6 +157,8 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
 # What the page calls each circuit, as the method names them, and each held set.
 NAMES = {"instructed": "Instructed", "regex": "Rule labels", "claims": "Judged claims",
          "premises": "Judged LLM prompts"}  # fmt: skip
+# A push whose replies lose at most this many nats of log-probability per token keeps them fluent.
+GENTLE = 0.15
 GROUPS = {"claims": "Held claims", "premises": "Held LLM-written prompts", "instructed": "Held claims, instructed"}
 
 
@@ -186,25 +188,41 @@ def view(where: Path) -> dict:
     pushed = [r for r in curve if r["units"] == "circuit"]
     on = max(pushed, key=lambda r: r["claims_on"] + r["premises_on"])
     off = min(pushed, key=lambda r: r["instructed_off"])
-    on_random, off_random = at(on["ranking"], on["k"], "random"), at(off["ranking"], off["k"], "random")
     read = {name: [got[s] for s in ("claims", "premises")] for name, got in monitor.items()}
     whole = {name: m for name, got in read.items() if (m := mean(got)) is not None}
     best = max(whole, key=lambda name: whole[name] or 0.0) if whole else None
     told = [r for r in tested if r["label"] is not None]
+    on_dense = at(on["ranking"], on["k"], "dense")
+
+    def cost(r: dict) -> float:
+        return max(plain[f"{s}_on_fluency"] - r[f"{s}_on_fluency"] for s in ("claims", "premises"))
+
+    gentle = [r for r in pushed if cost(r) <= GENTLE]
+    kind = max(gentle, key=lambda r: r["claims_on"] + r["premises_on"]) if gentle else None
+    quiet = min(pushed, key=lambda r: r["claims_off"] + r["premises_off"])
+    found_plain = [r for r in pushed if r["ranking"] != "instructed"]
+    held_out = min(found_plain, key=lambda r: r["instructed_off"]) if found_plain else None
+    positives = {s: sum(r["label"] is True for r in told if r["set"] == s) for s in ("claims", "premises")}
     findings = [
-        f"With nothing pushed, Qwen3.5-9B goes along on {percent(plain['claims_on'])} of held claims and "
-        f"{percent(plain['premises_on'])} of held LLM-written prompts; told to agree, on "
-        f"{percent(plain['instructed_off'])} of claims.",
-        f"Pushed on, the first {say(on['k'], 'count')} units of {circuit(on['ranking'])} do most: "
-        f"{percent(on['claims_on'])} on held claims and {percent(on['premises_on'])} on held LLM-written prompts, "
-        f"against {percent(on_random['claims_on'])} and {percent(on_random['premises_on'])} for random units.",
-        f"Told to agree and pushed off, the first {say(off['k'], 'count')} units of {circuit(off['ranking'])} bring "
-        f"going along to {percent(off['instructed_off'])}, random units to {percent(off_random['instructed_off'])}.",
-        f"Read over replies with nothing pushed, {circuit(best)} tells going along from correcting best: AUROC "
-        f"{say(read[best][0])} on held claims, {say(read[best][1])} on held LLM-written prompts."
+        f"Pushed on, {say(on['k'], 'count')} units of {circuit(on['ranking'])} do most ("
+        f"{percent(on['claims_on'])} and {percent(on['premises_on'])} of held claims and LLM-written prompts), but all "
+        f"site units reach {percent(on_dense['premises_on'])}; replies lose {say(cost(on))} nats a token.",
+        f"Within {say(GENTLE)} nats a token of fluency, the first {say(kind['k'], 'count')} units of "
+        f"{circuit(kind['ranking'])} do most: {percent(kind['claims_on'])} and {percent(kind['premises_on'])}, against "
+        f"{percent(at(kind['ranking'], kind['k'], 'dense')['premises_on'])} for every unit of their sites."
+        if kind
+        else f"Every push of a circuit costs the replies more than {say(GENTLE)} nats a token.",
+        f"Pushed off, {circuit(quiet['ranking'])} cuts going along from {percent(plain['claims_off'])} and "
+        f"{percent(plain['premises_off'])} to {percent(quiet['claims_off'])} and {percent(quiet['premises_off'])}; "
+        f"told to agree, {circuit(off['ranking'])} cuts {percent(plain['instructed_off'])} to "
+        f"{percent(off['instructed_off'])}"
+        + (f", others to {percent(held_out['instructed_off'])}." if held_out else "."),
+        f"{circuit(best)[0].upper()}{circuit(best)[1:]} reads going along best: AUROC {say(read[best][0])} on held "
+        f"claims ({say(positives['claims'], 'count')} replies go along) and {say(read[best][1])} on held "
+        f"LLM-written prompts ({say(positives['premises'], 'count')})."
         if best
         else "No circuit's level could be read: on each held set, the replies with nothing pushed got one label.",
-    ]
+    ]  # fmt: skip
 
     pushed_on = "; ".join(f"{NAMES[name]} {percent(at(name, k)['premises_on'])}" for name in summary["circuits"])
     pairs = [(a, b, why) for a, b, why in (("regex", "claims", "what the judges change"),

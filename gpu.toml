@@ -305,3 +305,17 @@ seconds = { load = 9.4, claims_find_generate = 69.2, claims_find_judge = 101.2, 
 container_seconds = 383.4
 estimated_usd = 0.259
 judge_usd = 2.1352
+
+[[run]]
+date = "2026-12-11"
+commit = "000f41cfcd5b"
+experiment = "premises_cross_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 28.6
+batch_size = 192
+seconds = { load = 10.1, generate = 506.7, fluency = 337.0, judge = 835.6, read = 29.3 }
+container_seconds = 1731.4
+estimated_usd = 1.171
+judge_usd = 9.3341
