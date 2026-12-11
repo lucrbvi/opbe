@@ -7,7 +7,8 @@ The batch size belongs to the launch too, not to the experiment: it is how many 
 changes the speed and the memory and leaves the results alone up to rounding.
 The launcher refuses to start from uncommitted code, so every result names the commit that made it, and appends
 what the run took and an estimate of its cost to gpu.toml, then rewrites what the explorer shows (scripts/views.py).
-Weights are cached in the volume neural-circuits-hf and results kept in neural-circuits-data.
+Weights are cached in the volume neural-circuits-hf and results kept in neural-circuits-data. --engine vllm runs
+the experiment in an image with vLLM instead of this project's dependencies.
 """
 
 import importlib
@@ -38,19 +39,39 @@ image = (
     .env({"HF_HOME": "/cache/hf", "TRITON_CACHE_DIR": "/cache/hf/triton", "TRITON_CACHE_AUTOTUNING": "1"})
     .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
 )
+# vLLM pins its own torch and transformers, so its experiments run in an image of their own, which holds vLLM and
+# this project's light modules (behaviors, export) but not its dependencies (Neuron Lens).
+VLLM = "vllm==0.35.0"
+vllm_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .uv_pip_install(VLLM, "pyarrow", "lingua-language-detector")
+    .env({"HF_HOME": "/cache/hf"})
+    .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
+)
+
+
+def work(experiment: str, commit: str, batch_size: int) -> dict:
+    os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
+    started = time.perf_counter()
+    report = importlib.import_module(f"experiments.{experiment}").run("cuda", REMOTE, batch_size)
+    report["container_seconds"] = round(time.perf_counter() - started, 1)
+    weights.commit()
+    results.commit()
+    return report
 
 
 @app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=TIMEOUT)
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str, batch_size: int) -> dict:
-        os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
-        started = time.perf_counter()
-        report = importlib.import_module(f"experiments.{experiment}").run("cuda", REMOTE, batch_size)
-        report["container_seconds"] = round(time.perf_counter() - started, 1)
-        weights.commit()
-        results.commit()
-        return report
+        return work(experiment, commit, batch_size)
+
+
+@app.cls(image=vllm_image, volumes={"/cache/hf": weights, "/data": results}, timeout=TIMEOUT)
+class VllmRunner:
+    @modal.method()
+    def run(self, experiment: str, commit: str, batch_size: int) -> dict:
+        return work(experiment, commit, batch_size)
 
 
 def clean_commit() -> str:
@@ -68,13 +89,16 @@ def estimate(seconds: float, gpu: str, setup: dict) -> float:
 
 
 @app.local_entrypoint()
-def main(experiment: str, gpu: str, batch_size: int):
+def main(experiment: str, gpu: str, batch_size: int, engine: str = "transformers"):
     setup = tomllib.loads((ROOT / "gpu.toml").read_text())
     if gpu not in setup["prices"]:
         raise SystemExit(f"{gpu} has no price in gpu.toml")
     commit = clean_commit()
     box = setup["container"]
-    sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
+    if engine not in ("transformers", "vllm"):
+        raise SystemExit(f"{engine} is not an engine: transformers or vllm")
+    chosen = VllmRunner if engine == "vllm" else Runner
+    sized = modal.Cls.with_options(chosen, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
     runner = sized()
     report = runner.run.remote(experiment, commit, batch_size)
     cost = estimate(report["container_seconds"], gpu, setup)
@@ -97,6 +121,7 @@ def main(experiment: str, gpu: str, batch_size: int):
         f'device = "{report["gpu"]}"',
         f"peak_gpu_gb = {report['peak_gpu_gb']}",
         f"batch_size = {batch_size}",
+        *([f'engine = "{engine}"'] if engine != "transformers" else []),
         "seconds = { " + ", ".join(f"{name} = {value}" for name, value in report["seconds"].items()) + " }",
         f"container_seconds = {report['container_seconds']}",
         f"estimated_usd = {cost}",
