@@ -143,7 +143,7 @@ def means(model: M.Model, b: M.Batch) -> dict[str, torch.Tensor]:
         seen["decision"][site.start] = x[rows, b.last].float()
 
     with M.tap(model.sites, read):
-        M.forward(model, b)
+        M.forward(model, b, keep=1)
     return {place: torch.cat([seen[place][s.start] for s in model.sites], dim=1) for place in PLACES}
 
 

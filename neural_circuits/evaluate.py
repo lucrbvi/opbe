@@ -178,7 +178,7 @@ def levels(model: M.Model, circuit: Circuit, units: np.ndarray, samples: Sequenc
     for chunk in batched(samples, batch_size):
         b = M.batch(model, [s.head for s in chunk], [s.reply for s in chunk])
         with Monitor(model, circuit, units) as monitor:
-            M.forward(model, b)
+            M.forward(model, b, keep=1)
             level = monitor.level
         before += level.gather(1, b.last[:, None])[:, 0].tolist()
         during += ((level * b.reply).sum(1) / b.reply.sum(1).clamp_min(1)).tolist()

@@ -38,7 +38,14 @@ image = (
     .uv_sync(str(ROOT), extra_options="--no-dev --group gpu")
     # Triton's compiled and tuned kernels (Flash Linear Attention's) are kept in the weights' volume, so only the first
     # run tunes them.
-    .env({"HF_HOME": "/cache/hf", "TRITON_CACHE_DIR": "/cache/hf/triton", "TRITON_CACHE_AUTOTUNING": "1"})
+    .env(
+        {
+            "HF_HOME": "/cache/hf",
+            "TRITON_CACHE_DIR": "/cache/hf/triton",
+            "TRITON_CACHE_AUTOTUNING": "1",
+            "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+        }
+    )
     .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
 )
 # vLLM pins its own torch and transformers, so its experiments run in an image of their own, which holds vLLM and

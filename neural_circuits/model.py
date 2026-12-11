@@ -246,9 +246,11 @@ def batch(model: Model, prompts: Sequence[str], replies: Sequence[Sequence[int]]
 
 
 @torch.no_grad()
-def forward(model: Model, b: Batch) -> torch.Tensor:
-    """One pass over the batch, for the taps that are open. Returns the logits."""
-    return model.lm(input_ids=b.ids, attention_mask=b.mask).logits
+def forward(model: Model, b: Batch, keep: int = 0) -> torch.Tensor:
+    """One pass over the batch, for the taps that are open. Returns the logits of the last keep positions, all of
+    them for 0: a pass read only through its taps keeps 1, since the logits of a whole batch outgrow the model (100
+    rows of 200 tokens are 11.5 GB on Qwen3.5's 248k-token vocabulary)."""
+    return model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=keep).logits
 
 
 def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
