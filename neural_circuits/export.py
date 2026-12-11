@@ -190,6 +190,20 @@ def replies(title: str, prompts: Mapping[str, Sequence[str]], shown: Mapping[str
     }
 
 
+def samples(title: str, groups: Mapping[str, str], items: Sequence[dict], labels: tuple[str, str, str],
+            tags: Mapping[str, str], kept: str) -> dict:  # fmt: skip
+    """Prompts and the model's replies, as judges labelled them. groups titles each group an item may belong to;
+    an item has its group, prompt, note, whether it was kept, tags (what the judges said of the prompt, by check),
+    and its replies, each with its text, its label and an extra word or None. labels are the words for a reply
+    that shows the behaviour, one that does not and one not told apart; tags says what each check asks, kept why
+    a prompt is kept."""
+    said = {"yes": True, "no": False, "unclear": None}
+    shown = [i | {name: sum(r["label"] is value for r in i["replies"]) for name, value in said.items()} for i in items]
+    return {"kind": "samples", "title": title, "groups": [{"key": k, "title": t} for k, t in groups.items()],
+            "labels": dict(zip(("yes", "no", "none"), labels, strict=True)), "tags": dict(tags), "kept": kept,
+            "items": shown}  # fmt: skip
+
+
 def graph(title: str, layers: int, nodes: Sequence[dict], edges: Sequence[dict], targets: Sequence[dict]) -> dict:
     """Units as nodes and edges between them: each edge moves its target by its value, to first order."""
     return {"kind": "graph", "title": title, "layers": layers, "nodes": list(nodes), "edges": list(edges),

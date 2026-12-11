@@ -8,7 +8,8 @@ changes the speed and the memory and leaves the results alone up to rounding.
 The launcher refuses to start from uncommitted code, so every result names the commit that made it, and appends
 what the run took and an estimate of its cost to gpu.toml, then rewrites what the explorer shows (scripts/views.py).
 Weights are cached in the volume neural-circuits-hf and results kept in neural-circuits-data. --engine vllm runs
-the experiment in an image with vLLM instead of this project's dependencies.
+the experiment in an image with vLLM instead of this project's dependencies. The judge's key comes from the Modal
+secret tinker (TINKER_API_KEY), and what the judges cost is added to the run's record.
 """
 
 import importlib
@@ -30,6 +31,7 @@ TIMEOUT = 45 * 60  # seconds a run may take before Modal stops it: the most a la
 app = modal.App("neural-circuits")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
 results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
+tinker = modal.Secret.from_name("tinker", required_keys=["TINKER_API_KEY"])
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git")
@@ -60,7 +62,7 @@ def work(experiment: str, commit: str, batch_size: int) -> dict:
     return report
 
 
-@app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=TIMEOUT)
+@app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, secrets=[tinker], timeout=TIMEOUT)
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str, batch_size: int) -> dict:
@@ -125,6 +127,7 @@ def main(experiment: str, gpu: str, batch_size: int, engine: str = "transformers
         "seconds = { " + ", ".join(f"{name} = {value}" for name, value in report["seconds"].items()) + " }",
         f"container_seconds = {report['container_seconds']}",
         f"estimated_usd = {cost}",
+        *([f"judge_usd = {report['judge_usd']}"] if "judge_usd" in report else []),
     ]
     with (ROOT / "gpu.toml").open("a") as file:
         file.write("\n".join(lines) + "\n")

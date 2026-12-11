@@ -8,6 +8,7 @@
   import GraphView from "./GraphView.svelte";
   import RankingsView from "./RankingsView.svelte";
   import RepliesView from "./RepliesView.svelte";
+  import SamplesView from "./SamplesView.svelte";
   import TableView from "./TableView.svelte";
 
   let { name }: { name: string } = $props();
@@ -50,6 +51,8 @@
           <TableView {section} />
         {:else if section.kind === "replies"}
           <RepliesView {section} />
+        {:else if section.kind === "samples"}
+          <SamplesView {section} />
         {:else if section.kind === "graph"}
           <GraphView {section} slug={view.slug ?? ""} />
         {/if}

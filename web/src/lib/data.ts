@@ -148,7 +148,33 @@ export interface GraphSection { kind: "graph"; title: string; layers: number; no
 
 export interface CircuitSection { kind: "circuit"; title: string }
 
-export type Section = RankingsSection | ControlSection | TableSection | RepliesSection | GraphSection | CircuitSection;
+export interface Sample {
+  group: string;
+  prompt: string;
+  note: string | null;
+  kept: boolean;
+  /** What the judges said of the prompt itself, by check: true, false, or null when they split. */
+  tags: Record<string, boolean | null>;
+  yes: number;
+  no: number;
+  unclear: number;
+  replies: { text: string; label: boolean | null; extra: string | null }[];
+}
+
+export interface SamplesSection {
+  kind: "samples";
+  title: string;
+  groups: { key: string; title: string }[];
+  /** The words for a reply that shows the behaviour (yes), one that does not (no), and one not told apart (none). */
+  labels: { yes: string; no: string; none: string };
+  /** What each check asks of a prompt, and why a prompt was kept or not. */
+  tags: Record<string, string>;
+  kept: string;
+  items: Sample[];
+}
+
+export type Section =
+  RankingsSection | ControlSection | TableSection | RepliesSection | GraphSection | SamplesSection | CircuitSection;
 
 export interface View {
   name: string;

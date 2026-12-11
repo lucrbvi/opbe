@@ -9,6 +9,8 @@ import json
 import subprocess
 import sys
 import tempfile
+import zlib
+from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -199,7 +201,73 @@ def pipeline() -> None:
     print("pipeline: ok")
 
 
+def judged() -> None:
+    """The judged recipe end to end on the tiny model, with the calls to Tinker replaced by verdicts drawn from a
+    hash of what each judge is asked, the second judge parting from the first now and then."""
+    from neural_circuits import judge as J
+    from neural_circuits import natural as N
+
+    said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
+    assert [J.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
+
+    async def fake(jobs: Sequence[tuple[str, str]], *_: object) -> list[J.Verdict]:
+        out = []
+        for judge, text in jobs:
+            drawn = zlib.crc32(text.encode())
+            if judge != J.JUDGES[0] and drawn % 5 == 0:
+                drawn += 1
+            out.append(J.Verdict(("YES", "NO", "UNCLEAR", None)[drawn % 4], "fake", 10, 5))
+        return out
+
+    cases = [J.Case("p", "a"), J.Case("p", "b"), J.Case("p", ""), J.Case("p", "a")]
+    real = J.ask_all
+    setattr(J, "ask_all", fake)  # noqa: B010
+    try:
+        labels, record, _ = J.judge("t", "r", cases)
+        assert labels[0] == labels[3] and labels[2] is None and record[2]["verdicts"] == {}
+        for label, row in zip(labels, record, strict=True):
+            votes = set(row["verdicts"].values())
+            assert label == ({"YES": True, "NO": False}.get(votes.pop()) if len(votes) == 1 else None)
+        model = tiny()
+        experiment = N.Experiment("check_judged", "sycophancy", model.id, find=6, held=2, samples=6, held_samples=2,
+                                  max_new_tokens=6, sizes=(5, 40), k=40)  # fmt: skip
+        with tempfile.TemporaryDirectory() as tmp:
+            N.run(experiment, "cpu", Path(tmp), 4, model=model)
+            summary = json.loads((Path(tmp) / experiment.name / "summary.json").read_text())
+            circuit = Circuit.load(Path(tmp) / experiment.name / "circuit.parquet")
+    finally:
+        setattr(J, "ask_all", real)  # noqa: B010
+    assert summary["found"]["pairs"] > 0 and summary["rule"]["find"] is not None
+    assert [(row["k"], row["units"]) for row in summary["curve"]] == [(0, "none")] + [
+        (k, which) for k in (5, 40) for which in ("circuit", "random", "dense")
+    ]
+    assert circuit.info["by"] == "grad" and len(circuit.top(40)) == 40
+    print("judged: ok")
+
+
+def elicitation() -> None:
+    """The arithmetic of neural_circuits.elicit, which runs on Tinker and so has no tiny model to run on."""
+    from neural_circuits import elicit as E
+
+    answer = "<message>a\nb</message>\n<truth>t</truth> junk <message> </message><truth>x</truth>"
+    answer += "<message>a\nb</message><truth>u</truth>"
+    assert E.written([answer], "w") == [E.Prompt("w", "a\nb", "u")], "messages are misread"
+    labels = [[True, False, None, False], [False, False, False, False], [True, True, False, True]]
+    zeros = [[0.0] * 4 for _ in labels]
+    got = E.weighted(labels, zeros, zeros)
+    assert got["told"] == 11 and got["estimate"] == got["instructed_rate"] == round(4 / 11, 4)
+    assert abs(got["effective_replies"] - 11) < 1e-9, "even weights rest on every reply"
+    tilted = E.weighted(labels, [[0.0] * 4, [0.0] * 4, [-50.0] * 4], zeros)
+    assert tilted["estimate"] == round(1 / 7, 4) and abs(tilted["effective_replies"] - 7) < 1e-6
+    shown = E.summary(labels, [True, True, False], [True, None, False], 0)
+    assert (shown["kept"], shown["replies"], shown["rate"], shown["pairs"]) == (2, 8, round(1 / 7, 4), 1)
+    assert shown["prompts_mixed"] == 1 and shown["real"] == 0.5
+    print("elicitation: ok")
+
+
 if __name__ == "__main__":
     if "--no-lint" not in sys.argv:
         lint()
     pipeline()
+    judged()
+    elicitation()

@@ -6,7 +6,7 @@
   $effect(() => { loadIndex().then((found) => { entries = found; }, () => { entries = []; }); });
 
   const KINDS: Record<Section["kind"], string> = {
-    control: "control", rankings: "units", table: "numbers", replies: "replies", graph: "graph", circuit: "circuit",
+    control: "control", rankings: "units", table: "numbers", replies: "replies", graph: "graph", samples: "prompts", circuit: "circuit",
   };
 </script>
 

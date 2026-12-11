@@ -10,6 +10,9 @@ last position, before the reply starts (decision). Its difference between the co
     grad    the difference times the gradient of how much likelier the behaviour's reply is than the baseline's,
             with respect to a push of the unit at every position: to first order, what pushing it does
 
+Units are ranked by grad unless said: on French it turns the behaviour on and off with 100 units, cleanly, where
+write needs 1,000 and mixes languages (scores_french_qwen35_9b).
+
 A circuit keeps every unit, so its size is chosen afterwards: the first k units in rank order. They are used two
 ways. To control, the difference of each is added to it (on) or taken from it (off) at every position. To monitor,
 the activations are projected on the differences: the level is 0 where the units sit at their baseline means and 1
@@ -31,6 +34,7 @@ from neural_circuits import model as M
 from neural_circuits.behaviors import Behavior
 
 SCORES = ("write", "toward", "grad")
+BY = "grad"  # the score units are ranked by unless said
 PLACES = ("reply", "decision")
 GRAD_ROWS = 16  # rows a gradient pass takes at once: a backward pass holds every layer's activations
 
@@ -40,7 +44,7 @@ class Circuit:
     """A row per unit, in the model's flat order. on and off are the unit's mean activation with and without the
     behaviour, std the spread of their difference across prompts, write the length of its write, toward its write
     along the behaviour's direction, grad the gradient of the behaviour's reply over the baseline's. info["by"]
-    names the score the units are ranked by, write unless said."""
+    names the score the units are ranked by, BY unless said."""
 
     model: str
     behavior: str
@@ -61,7 +65,7 @@ class Circuit:
 
     @property
     def score(self) -> np.ndarray:
-        by = self.info.get("by", "write")
+        by = self.info.get("by", BY)
         if by == "write":
             return np.abs(self.delta) * self.write
         column = getattr(self, by)
@@ -143,9 +147,13 @@ def means(model: M.Model, b: M.Batch) -> dict[str, torch.Tensor]:
 def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at_once: int = GRAD_ROWS) -> torch.Tensor:
     """[units]: summed over the rows and over both conditions' prompts, the gradient of the log-probability of the
     reply given under the behaviour minus that of the baseline's reply. Each of the four pairs of a prompt and a reply
-    is one row of a batch, weighted by its sign, at_once rows a pass, longest first."""
-    pairs = [(context, name, sign, i) for i in rows for context in ("on", "off")
-             for name, sign in (("on", 1.0), ("off", -1.0))]  # fmt: skip
+    is one row of a batch, weighted by its sign, at_once rows a pass, longest first. Where both conditions share
+    the prompt, as when the behaviour comes out on its own, its two pairs are read once at twice the weight."""
+    pairs = []
+    for i in rows:
+        contexts = ("on",) if heads["on"][i] == heads["off"][i] else ("on", "off")
+        pairs += [(context, name, sign * 2 / len(contexts), i) for context in contexts
+                  for name, sign in (("on", 1.0), ("off", -1.0))]  # fmt: skip
     prompts = [heads[context][i] for context, _, _, i in pairs]
     answers = [replies[name][i] for _, name, _, i in pairs]
     total = torch.zeros(model.n_units)
@@ -196,7 +204,7 @@ def measure(model: M.Model, behavior: str, heads: dict, replies: dict, batch_siz
             off=off.mean(0).float().numpy(),
             std=(on - off).std(0, correction=0).float().numpy(),
             toward=M.along(model, v / v.norm().clamp_min(1e-30)).numpy(),
-            info={**info, "pairs": count, "place": place},
+            info={**info, "pairs": count, "place": place, "by": BY},
         )
     return circuits
 
