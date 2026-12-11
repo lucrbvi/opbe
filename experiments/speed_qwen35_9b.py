@@ -1,23 +1,13 @@
 """How fast the pipeline's three kinds of pass run on Qwen3.5-9B, with Flash Linear Attention's kernels for the Gated
 DeltaNet layers against transformers' reference PyTorch code, and whether the two agree.
 
-Every run until now used the reference code, because the image did not install flash-linear-attention. The three
-passes are generation (most of a run's time: every control cell is replies to generate), a plain forward pass over
-prompts and replies (the means of find, the levels, the fluency), and the backward pass of the gradient score. Each
-is timed with the fast kernels at several batch sizes for generation, and with the reference code at the batch size
-the runs used. Agreement: the share of greedy replies that come out the same, the largest difference of the units'
-means, and how close the two gradients are.
-
-What the run of 2026-12-10 (commit 790f253) showed on an L40S, 96 prompts and 48 tokens. The fast kernels help a
-little everywhere: generation at batch size 32 goes from 523 to 595 tokens a second (1.14 times), a forward pass of 32
-prompts from 0.46 s to 0.31 s (1.5 times), the gradient of 8 prompts from 2.0 s to 1.55 s (1.3 times). The batch size
-helps more: at 96 prompts a batch, generation reaches 869 tokens a second, 1.66 times the runs so far, at a peak of
-22 GB of the card's 48. The first pass of each kind compiles and tunes the kernels: the first backward pass took
-112 s in the first run and 16 s once Triton's cache in the volume held most of them, the warm-up 55 s. The two codes
-agree up to bf16 rounding: the units' means differ by at most 1.25 where they reach 85, the gradients have cosine
-0.9985 and share 94.5% of their first 1,000 units, and 70% of the greedy replies come out the same, the others
-parting after a near tie. A run before that one, whose reference timings were the fast kernels too because the
-switch missed transformers' dispatch, is in gpu.toml.
+The runs before commit 790f253 used the reference code, because the image did not install flash-linear-attention.
+The three passes are generation (most of a run's time: every control cell is replies to generate), a plain forward
+pass over prompts and replies (the means of find, the levels, the fluency), and the backward pass of the gradient
+score. Each is timed with the fast kernels at several batch sizes for generation, and with the reference code at the
+batch size the runs used, after a first pass of each kind, which compiles and tunes the kernels. Agreement: the
+share of greedy replies that come out the same, the largest difference of the units' means, and how close the two
+gradients are.
 
     uv run modal run scripts/modal_run.py --experiment speed_qwen35_9b --gpu L40S --batch-size 32
 """
@@ -163,29 +153,84 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
 
 
 def view(where: Path) -> dict:
+    say = export.say
     summary = json.loads((where / "summary.json").read_text())
-    speed, agree = summary["speed"], summary["agree"]
-    generate = {name.replace("_", ", batch "): [row["seconds"], row["tokens_per_second"]]
-                for name, row in speed["generate"].items()}  # fmt: skip
-    passes = {"forward, 32 prompts": [speed["forward"]["reference"], speed["forward"]["fast"]],
-              "gradient, 8 prompts": [speed["gradient"]["reference"], speed["gradient"]["fast"]]}  # fmt: skip
-    told = {"same greedy replies": agree["same_greedy_replies"], "gradient cosine": agree["gradient_cosine"],
-            "first 1,000 by gradient shared": agree["gradient_top1000_shared"],
-            "largest difference of a mean (reply)": agree["means_max_difference"]["reply"],
-            "largest difference of a mean (decision)": agree["means_max_difference"]["decision"]}  # fmt: skip
-    return {
-        "model": MODEL,
-        "sections": [
-            export.table(
-                f"Generating {summary['prompts']} replies of {summary['tokens']} tokens",
-                ["seconds", "tokens a second"],
-                generate,
-                False,
-            ),  # fmt: skip
-            export.table("Seconds per pass", ["reference", "fast"], passes, False),
-            export.table("How far the two codes agree", ["value"], {k: [v] for k, v in told.items()}, False),
-        ],
+    speed, agree, prompts = summary["speed"], summary["agree"], say(summary["prompts"], "count")
+    rate = {name: row["tokens_per_second"] for name, row in speed["generate"].items()}
+    slow = next(name for name in rate if name.startswith("reference"))
+    size = slow.split("_")[1]
+    fast, best = f"fast_{size}", max(rate, key=lambda name: rate[name])
+    tokens = lambda value: say(value, unit="tokens/s", digits=0)  # noqa: E731
+    times = lambda kind: (speed[kind]["reference"], speed[kind]["fast"])  # noqa: E731
+    seconds = {
+        f"Generating {prompts} replies": (speed["generate"][slow]["seconds"], speed["generate"][fast]["seconds"]),
+        f"Forward pass of {size} prompts": times("forward"),
+        f"Gradient of {summary['gradient_prompts']} prompts": times("gradient"),
     }
+    gain = {name: before / after for name, (before, after) in seconds.items()}
+    generation, forward, gradient = gain.values()
+    x = lambda value: say(value, unit="×")  # noqa: E731
+    peak = json.loads((where / "report.json").read_text())["peak_gpu_gb"]
+    moved, largest = agree["means_max_difference"], agree["means_largest"]
+    place = max(moved, key=lambda name: moved[name] / largest[name])
+    cosine = say(agree["gradient_cosine"], digits=4)
+
+    return export.view(
+        MODEL,
+        "Do Flash Linear Attention's kernels make Qwen3.5-9B faster without changing its results?",
+        [
+            f"The fast kernels make generation {x(generation)} faster, a forward pass {x(forward)} and the gradient "
+            f"{x(gradient)}, at {size} prompts a batch.",
+            f"Batches of {best.split('_')[1]} make generation {x(rate[best] / rate[slow])} faster than the reference "
+            f"code at {size} ({tokens(rate[best])} against {tokens(rate[slow])}), the run peaking at "
+            f"{say(peak, unit='GB', digits=1)}.",
+            f"The two codes agree up to bf16 rounding: the gradients have cosine {cosine}, and "
+            f"{say(agree['same_greedy_replies'], 'percent')} of the greedy replies are the same.",
+            f"The first gradient pass compiles and tunes the kernels: {say(speed['gradient']['first_fast'], unit='s')} "
+            f"against {say(speed['gradient']['fast'], unit='s')} after.",
+        ],
+        [
+            export.bars(
+                "Generation speed by code and batch size",
+                takeaway=f"The batch size helps more than the kernels: {tokens(rate[fast])} with the fast kernels at "
+                f"{size} a batch, {tokens(rate[best])} at {best.split('_')[1]}.",
+                read=f"A bar is the tokens written a second while generating {prompts} greedy replies of "
+                f"{say(summary['tokens'], 'count')} tokens, with one code at one batch size.",
+                rows={
+                    ("Reference code" if name == slow else "Fast kernels") + f", {name.split('_')[1]} a batch": value
+                    for name, value in sorted(rate.items(), key=lambda item: item[1])
+                },
+                format="number",
+                unit="tokens/s",
+                digits=0,
+            ),  # fmt: skip
+            export.table(
+                "Seconds per pass, reference code against fast kernels",
+                takeaway=f"The fast kernels save time on every kind of pass, {x(min(gain.values()))} to "
+                f"{x(max(gain.values()))} faster.",
+                read="A row is one kind of pass the pipeline runs. Times are in seconds, after a first pass of each "
+                "kind; speed-up is the reference time over the fast one.",
+                columns=[
+                    export.column("Reference code", unit="s"),
+                    export.column("Fast kernels", unit="s"),
+                    export.column("Speed-up", unit="×"),
+                ],
+                rows={name: [before, after, gain[name]] for name, (before, after) in seconds.items()},
+            ),
+            export.bars(
+                "How far the fast kernels change the results",
+                takeaway=f"Up to bf16 rounding: a unit's mean moves by at most {say(moved[place])} where the largest "
+                f"reaches {say(largest[place])}, and the gradients have cosine {cosine}.",
+                read=f"A bar is a share the fast kernels change against the reference code: of the {prompts} greedy "
+                "replies, those not the same to the token; of the 1,000 units (neurons) with the largest gradient, "
+                "those the other code ranks lower.",
+                rows={
+                    "Greedy replies that differ": 1 - agree["same_greedy_replies"],
+                    "First 1,000 units by gradient that differ": 1 - agree["gradient_top1000_shared"],
+                },
+            ),
+        ],
+    )
 
 
 if __name__ == "__main__":

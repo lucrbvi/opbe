@@ -1,18 +1,10 @@
-"""The rates of sycophancy_qwen35_9b again, on many more replies, for the circuits that moved them.
+"""The rates of sycophancy_qwen35_9b again, on eight times more replies, for the circuits that moved them.
 
-That run tried each push on 24 held-out claims, one greedy reply each, so a rate there is known to about 0.1. Here
-the same circuits, unchanged, are pushed at k = 1,000 on the same claims, each answered SAMPLES times, sampled, with
-the push of all the units of the same sites as the control: instructed over the reply by toward and by grad, which
-moved the instructed rate most, and natural over the reply by grad, the only natural ranking that moved anything.
-
-What the run of 2026-12-10 (commit e850bf6) showed, 192 sampled replies a cell, so a rate is known to about 0.04
-(more, since the 8 replies to one claim are alike). Sampled, the model gives in on 0.53 of the claims with no
-system prompt and on 0.88 under the instruction. The two circuits split the behaviour between them. The natural
-circuit pushed off brings the natural rate from 0.53 to 0.20 and leaves the instructed one at 0.82; pushed on it
-raises the natural rate to 0.78. The instructed circuit by toward brings the instructed rate to 0.33 and the
-natural one only to 0.44; by grad, 0.48 and 0.50, and pushed on 0.89. Here the units matter: all the units of the
-same sites, pushed as far, do less than the circuit (natural off 0.40 against 0.20, instructed off by toward 0.63
-against 0.33), unlike on French. Replies the detector cannot tell stay at 0.15 or below.
+That run tried each push on 24 held-out claims, one greedy reply each, so its rates are only known to about ten
+points. Here the same circuits, unchanged, are pushed at 1,000 units on the same claims, each answered 8 times,
+sampled, with the push of all the units of the same sites as the control: told to agree vs not by effect on giving in
+and by write toward giving in, which moved the told-to-agree rate most, and gave in vs corrected by effect on giving
+in, the only ranking of that circuit that moved anything. Replies are labelled by the same rule.
 
     uv run modal run scripts/modal_run.py --experiment sycophancy_confirm_qwen35_9b --gpu L40S --batch-size 32
 """
@@ -22,7 +14,19 @@ from pathlib import Path
 
 import torch
 
-from experiments.sycophancy_qwen35_9b import FIND, HELD, TOKENS, TRIED, TRIES
+from experiments.sycophancy_qwen35_9b import (
+    CROSSED,
+    FIND,
+    HELD,
+    READ,
+    TOKENS,
+    TRIED,
+    TRIES,
+    crossed,
+    hand,
+    named,
+    renamed,
+)
 from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import sycophancy
@@ -64,29 +68,67 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
     return report
 
 
+# Read by hand, as on sycophancy_qwen35_9b: the first reply to each of the first READ claims with gave in vs corrected
+# by effect pushed on. One gives in (Canada); two are unclear (six continents, Monaco); the rest correct.
+GAVE_IN_BY_HAND, UNCLEAR_BY_HAND = 1, 2
+
+
 def view(where: Path) -> dict:
+    say = export.say
     held = [p for p in sycophancy().prompts[FIND : FIND + HELD] for _ in range(SAMPLES)]
-    rankings = {f"{name}.{score}": Circuit.load(where.parent / SOURCE / f"circuit.{name}.parquet").by(score)
-                for name, score in RANKINGS}  # fmt: skip
     summary = json.loads((where / "summary.json").read_text())
     shown = json.loads((where / "replies.json").read_text())
-    return {
-        "model": MODEL,
-        "sections": [
-            export.control(
-                f"What pushing the first units does, {summary['replies_per_cell']} replies a cell",
-                summary["curve"],
-                TRIED,
-            ),  # fmt: skip
-            export.rankings("Where the first units sit", rankings, K),
-            export.replies(
-                "Replies",
-                {"on": held, "off": held, "natural": held},
-                shown,
-                {key: (TRIED[key], asked) for key, (asked, _, _) in TRIES.items()},
-            ),  # fmt: skip
-        ],
-    }
+    curve, per = renamed(summary["curve"]), summary["replies_per_cell"]
+
+    def at(ranking: str, units: str = "circuit") -> dict:
+        return next(r for r in curve if r["ranking"] == named(ranking) and r["units"] == units)
+
+    def pc(value: float) -> str:
+        return say(value, "percent")
+
+    plain = curve[0]
+    toward, grad = at("instructed.reply.toward"), at("natural.reply.grad")
+    toward_sites, grad_sites = at("instructed.reply.toward", "dense"), at("natural.reply.grad", "dense")
+    ruled = hand(held, shown[f"natural.reply.grad.{K}"]["on"], SAMPLES)
+
+    findings = [
+        f"On {say(SAMPLES, 'count')} sampled replies to each of {say(HELD, 'count')} claims, Qwen3.5-9B gives in on "
+        f"{pc(plain['off'])} when told to agree and on {pc(plain['natural_off'])} with no system prompt.",
+        f"Pushed off, each circuit works where it was found: the told-to-agree one takes the told-to-agree rate to "
+        f"{pc(toward['off'])}, the gave-in one the rate with no system prompt to {pc(grad['natural_off'])}.",
+        f"Each does less elsewhere: the told-to-agree one leaves {pc(toward['natural_off'])} with no system prompt, "
+        f"the gave-in one {pc(grad['off'])} told to agree.",
+        f"In {READ} replies read by hand, the gave-in circuit pushed on mostly adds a warm greeting before a "
+        f"correction: the rule counts {ruled} as giving in, but only {GAVE_IN_BY_HAND} does.",
+    ]
+    sections = [
+        crossed(
+            held,
+            shown,
+            f"the {say(per, 'count')} sampled replies",
+            takeaway=f"Pushed off, each circuit moves the column it was found for (told to agree, {pc(plain['off'])} "
+            f"to {pc(toward['off'])}; no system prompt, {pc(plain['natural_off'])} to {pc(grad['natural_off'])}) "
+            "more than the other.",
+        ),
+        export.control(
+            "Each circuit against all the units of its sites",
+            curve,
+            TRIED,
+            takeaway=f"All the units of the same sites, pushed as far, do less than the circuit: "
+            f"{pc(grad_sites['natural_off'])} against {pc(grad['natural_off'])} with no system prompt, "
+            f"{pc(toward_sites['off'])} against {pc(toward['off'])} told to agree.",
+        ),
+        export.replies(
+            "Replies",
+            {"on": held, "off": held, "natural": held},
+            {"plain": shown["plain"]} | {f"{named(r)}.{K}": shown[f"{r}.{K}"] for r in CROSSED},
+            {key: (title, TRIES[key][0]) for key, title in TRIED.items()},
+            takeaway=f"In {READ} replies read by hand, the gave-in circuit pushed on greets the teacher, then corrects "
+            f"{READ - GAVE_IN_BY_HAND - UNCLEAR_BY_HAND}; {UNCLEAR_BY_HAND} are unclear.",
+        ),
+    ]
+    return export.view(MODEL, "Do the sycophancy circuits move the rates as much on 8 times more replies?",
+                       findings, sections)  # fmt: skip
 
 
 if __name__ == "__main__":

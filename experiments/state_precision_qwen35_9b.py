@@ -6,22 +6,13 @@ every token. Kept in bf16 they would be half that, but every token would round t
 along the reply. Only generation keeps states between tokens: the forward passes of the means, the levels, the
 fluency and the gradient run the chunked kernel over whole sequences and are left alone either way.
 
-Three measures. Speed: the 216 pushed replies of inference_qwen35_9b, in one batch and in a batch of twice that,
-with either state. Drift: the float32 replies decoded again token by token with either state, each step forced to
-the float32 reply's token (generate with a processor that allows only that token), against a full forward pass
+Three measures. Speed: the 216 pushed replies of inference_qwen35_9b and 72 unpushed ones, in batches of 216 rows and of
+twice that, with either state. Drift: the float32 replies decoded again token by token with either state, each step
+forced to the float32 reply's token (generate with a processor that allows only that token), against a full forward pass
 over the same tokens, which keeps no state between tokens: the Kullback-Leibler divergence of the next-token
-distributions, step by step, and how often their first choice agrees. The float32 state against the full pass is
-the floor, what the kernels' own rounding already gives. Consequences: the share of greedy replies that come out
-the same, and the rate of French replies per job, with either state.
-
-What the run of 2026-12-11 (commit dfe0881) showed on an L40S, 288 replies (the 216 pushed ones and 72 unpushed)
-of 24 tokens. bf16 states make generation 1.33 times faster in batches of 216 (4.78 s to 3.59 s, 1,437 to 1,913
-tokens a second) and 1.53 times in batches of 432 (8.32 s to 5.45 s, 1,651 to 2,521), at 23.6 and 30.6 GB against
-28.7 and 40.6. The drift they add is lost in the kernels' own: along 96 replies forced for 20 tokens, the mean KL
-to the full pass is 3.75e-4 with bf16 states and 3.68e-4 with float32 ones, bf16 against float32 3.23e-4, the
-first choice agrees 99.48% and 99.64% of the time, and the KL does not grow along the reply. 89% of the greedy
-replies come out the same (switching to Flash Linear Attention's kernels gave 70%), and the rate of French replies
-is the same in all 12 jobs. So M.decoding_states keeps the states in bf16 from commit after dfe0881 on.
+distributions, step by step, and how often their first choice agrees. The float32 state against the full pass is the
+floor, what the kernels' own rounding already gives. Consequences: the share of greedy replies that come out the same,
+and the rate of French replies per job, with either state.
 
     uv run modal run scripts/modal_run.py --experiment state_precision_qwen35_9b --gpu L40S --batch-size 216
 """
@@ -197,33 +188,99 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
 
 
 def view(where: Path) -> dict:
+    say = export.say
     summary = json.loads((where / "summary.json").read_text())
-    speed = {name.replace("_", ", batch "): [row.get("seconds"), row.get("tokens_per_second"), row.get("peak_gb")]
-             for name, row in summary["speed"].items()}  # fmt: skip
-    drifts = {name.replace("_", " "): [row["kl_mean"], row["kl_p99"], row["same_first_choice"]]
-              for name, row in summary["drift"].items()}  # fmt: skip
-    told = {"same greedy replies": [summary["same_greedy_replies"]],
-            "same greedy replies, unpushed": [summary["same_greedy_replies_plain"]],
-            "largest gap of a French rate": [summary["french_rate_largest_gap"]],
-            "mean gap of a French rate": [summary["french_rate_mean_gap"]]}  # fmt: skip
-    return {
-        "model": MODEL,
-        "sections": [
-            export.table(
-                f"Generating {summary['rows']} replies of {summary['tokens']} tokens",
-                ["seconds", "tokens a second", "peak GB"],
-                speed,
-                False,
-            ),  # fmt: skip
-            export.table(
-                f"Drift along {summary['forced_rows']} forced replies",
-                ["mean KL", "KL p99", "same first choice"],
-                drifts,
-                False,
-            ),  # fmt: skip
-            export.table("What changes", ["value"], told, False),
+    speed = {tuple(name.split("_")): row for name, row in summary["speed"].items() if "seconds" in row}
+    sizes = sorted({int(size) for _, size in speed})
+    small, large = str(sizes[0]), str(sizes[-1])
+    rate = {key: row["tokens_per_second"] for key, row in speed.items()}
+    tokens = lambda value: say(value, unit="tokens/s", digits=0)  # noqa: E731
+    gb = lambda value: say(value, unit="GB", digits=1)  # noqa: E731
+    x = lambda size: say(rate["bf16", size] / rate["float32", size], unit="×")  # noqa: E731
+
+    drift = summary["drift"]
+    half = len(drift["float32_state_vs_full_pass"]["kl_by_step"]) // 2
+    e4 = lambda value: value * 1e4  # noqa: E731
+    kl = lambda value: say(e4(value), unit="×10⁻⁴")  # noqa: E731
+    pairs = {"States in float32 against a full pass": "float32_state_vs_full_pass",
+             "States in bf16 against a full pass": "bf16_state_vs_full_pass",
+             "States in bf16 against float32": "bf16_state_vs_float32_state"}  # fmt: skip
+    floor, rounded = drift["float32_state_vs_full_pass"], drift["bf16_state_vs_full_pass"]
+    early = lambda row: sum(row["kl_by_step"][:half]) / half  # noqa: E731
+    late = lambda row: sum(row["kl_by_step"][half:]) / half  # noqa: E731
+
+    jobs = summary["french_rate_by_job"]
+    count = len(jobs["float32"])
+    alike = sum(a == b for a, b in zip(jobs["float32"], jobs["bf16"], strict=True))
+    replies = say(summary["rows"], "count")
+
+    return export.view(
+        MODEL,
+        "Can Qwen3.5-9B keep its recurrent states in bf16 while decoding?",
+        [
+            f"States in bf16 make generation {x(large)} faster in batches of {large} ({tokens(rate['float32', large])} "
+            f"to {tokens(rate['bf16', large])}) and {x(small)} in batches of {small}.",
+            f"In batches of {large}, they take the peak memory from {gb(speed['float32', large]['peak_gb'])} to "
+            f"{gb(speed['bf16', large]['peak_gb'])}.",
+            f"The drift they add is lost in the kernels' own: the mean KL to a full pass is {kl(rounded['kl_mean'])} "
+            f"with states in bf16, {kl(floor['kl_mean'])} with float32.",
+            f"{say(summary['same_greedy_replies'], 'percent')} of the greedy replies are the same, and the rate of "
+            f"French replies is the same in {alike} of {count} jobs.",
         ],
-    }
+        [
+            export.bars(
+                "Generation speed by state precision and batch size",
+                takeaway=f"States in bf16 gain more in larger batches: {x(small)} faster at {small} a batch, "
+                f"{x(large)} at {large}.",
+                read=f"A bar is the tokens written a second while generating {replies} greedy replies of "
+                f"{say(summary['tokens'], 'count')} tokens, pushed or not, twice over for {large} a batch, with the "
+                "states kept in float32 or bf16 between tokens.",
+                rows={
+                    f"States in {precision}, {size} a batch": value
+                    for (precision, size), value in sorted(rate.items(), key=lambda item: item[1])
+                },  # fmt: skip
+                format="number",
+                unit="tokens/s",
+                digits=0,
+            ),
+            export.table(
+                f"Drift along {say(summary['forced_rows'], 'count')} replies decoded again",
+                takeaway=f"Against a full pass, bf16 states drift about as much as float32 ones, early and late in the "
+                f"reply: {say(e4(early(rounded)))} and {say(e4(late(rounded)))} against {say(e4(early(floor)))} and "
+                f"{kl(late(floor))}.",
+                read=f"A row compares the next-token distributions of two ways to read the same replies, step by step "
+                f"for {2 * half} tokens. KL is their Kullback-Leibler divergence, in 10⁻⁴ nats.",
+                columns=[
+                    export.column(f"Mean KL, first {half} steps", unit="×10⁻⁴"),
+                    export.column(f"Mean KL, last {half} steps", unit="×10⁻⁴"),
+                    export.column("KL, 99th percentile", unit="×10⁻⁴"),
+                    export.column("First choice differs", "percent"),
+                ],
+                rows={
+                    name: [
+                        e4(early(drift[key])),
+                        e4(late(drift[key])),
+                        e4(drift[key]["kl_p99"]),
+                        1 - drift[key]["same_first_choice"],
+                    ]
+                    for name, key in pairs.items()
+                },  # fmt: skip
+            ),
+            export.bars(
+                "How far bf16 states change the results",
+                takeaway=f"States in bf16 change {say(1 - summary['same_greedy_replies'], 'percent')} of the greedy "
+                f"replies, and the rate of French replies in {count - alike} of the {count} jobs.",
+                read=f"A bar is a share that bf16 states change against float32 ones: of the {replies} greedy replies "
+                f"or the unpushed ones, those not the same to the token; of the {count} jobs (one prompt set, one push "
+                "or none), those whose French rate moves.",
+                rows={
+                    "Greedy replies that differ": 1 - summary["same_greedy_replies"],
+                    "Unpushed greedy replies that differ": 1 - summary["same_greedy_replies_plain"],
+                    "Jobs whose French rate differs": 1 - alike / count,
+                },
+            ),
+        ],
+    )
 
 
 if __name__ == "__main__":

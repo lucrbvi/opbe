@@ -52,6 +52,19 @@ def lint() -> None:
     for command in (["ruff", "check", "."], ["ruff", "format", "--check", "."], ["ty", "check"]):
         print("$", " ".join(command), flush=True)
         subprocess.run(command, cwd=ROOT, check=True)
+    if (ROOT / "web" / "node_modules").exists():
+        print("$ npm run check (web)", flush=True)
+        subprocess.run(["npm", "run", "--silent", "check"], cwd=ROOT / "web", check=True)
+
+
+def views() -> None:
+    """Every experiment shows itself in the explorer, and every view.json written so far holds (export.problems)."""
+    for path in sorted((ROOT / "experiments").glob("[!_]*.py")):
+        assert "def view(" in path.read_text(), f"{path.stem} has no view(where) for the explorer"
+    for path in sorted((ROOT / "data" / "circuits").glob("*/view.json")):
+        found = export.problems(json.loads(path.read_text()))
+        assert not found, f"{path.parent.name}: " + "; ".join(found)
+    print("views: ok")
 
 
 def pipeline() -> None:
@@ -282,6 +295,7 @@ def elicitation() -> None:
 if __name__ == "__main__":
     if "--no-lint" not in sys.argv:
         lint()
+    views()
     pipeline()
     judged()
     elicitation()

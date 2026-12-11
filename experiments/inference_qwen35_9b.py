@@ -1,34 +1,20 @@
-"""Where the time of a run goes on Qwen3.5-9B, and what packing the control cells and updating the recurrent states
-in place save.
+"""Where the time of a run goes on Qwen3.5-9B, and how much three changes save: packing the cells of a control
+table, updating the recurrent states in place and taking more rows a gradient pass.
 
 Each cell of a control table (a ranking, a size, a control, a try) used to generate its 24 replies in a batch of its
 own and score their fluency in another, so a batch never held more than 24 rows whatever the batch size. Here the
-cells of one ranking of scores_french_qwen35_9b (2 sizes, 3 controls, 3 tries: 18 cells) are run both ways: cell
-by cell as before, and packed, every reply of every cell in batches sorted by length, each row with its own push
-(M.replies). The packed run is timed at several batch sizes and its rates compared with the cell by cell ones. One
-packed batch is profiled: the GPU's busy time against the wall clock, and the kernels that take it.
+cells of one ranking of scores_french_qwen35_9b (2 sizes, 3 controls, 3 tries: 18 cells) run both ways: cell by
+cell as before, and packed, every reply of every cell in batches sorted by length, each row with its own push
+(M.replies). The packed run is timed at several batch sizes and its rates compared with the cell by cell ones.
 
-What the run of 2026-12-11 (commit 666f54d) showed on an L40S. Packing takes the 18 cells from 23.4 s to 16.1 s at
-96 rows a batch and 15.2 s at 256, with the same rates to the last reply. More rows a batch barely help, because a
-decoding step costs in proportion to its rows: the Gated DeltaNet layers keep a recurrent state of 48 MB a
-sequence, in float32, which each token reads and writes, and transformers then copies the new state into its cache,
-a second pass over it. In the profile of 192 rows, the state kernel takes 0.73 s and that copy 0.74 s of a 4.6 s
-batch, the matrix products about 1 s. Decoding is bound by moving the states, not by Python: 56,000 kernel
-launches, but a static cache compiled with CUDA graphs, which removes them, ran 96 rows in 1.83 s against 1.90 s,
-after 42 s of compiling. It is also unsafe here: under the compiled step the hooks that push units no longer apply as
-written (9% of pushed replies the same as without compiling, 17% the same as with no push), so it was dropped. The
-gradient took 1.95, 0.76, 1.27 and 1.49 s for 4, 8, 16 and 32 rows a pass (one timing each, the first maybe still
-warming), at 23 to 34 GB. A run before, with a batch of 504 rows, ran out of memory on the recurrent states.
+One packed batch is profiled, to see which operations take the GPU's time. The Gated DeltaNet layers keep a
+recurrent state per sequence that each token reads and writes. M.decoding_states has the state kernel write over
+the state it reads, where transformers copies the new state into its cache; the same replies are timed both ways.
+Last, the gradient of 8 prompts is timed at 4 to 32 rows a pass, twice each, the second time once its shapes are
+seen.
 
-The run of 2026-12-11 (commit c525ea0) measured the in-place update of M.decoding_states, which has the state
-kernel write over the state it reads so that the copy goes: 216 pushed replies took 4.00 s against 4.77 s with the
-copy, 16% less, with the same replies to the token, and the copy left the profile (copies 0.14 s against 0.84 s).
-The packed table took
-14.9, 12.6 and 15.0 s at 96, 192 and 256 rows, and cell by cell 28.9 s this time against 23.4 s in the run before:
-timings move by 15 to 20% from one container to the next, so packing gives 1.5 to 2.3 times, and the batch sizes
-from 96 to 256 cannot be told apart. The gradient's second timings, once each shape had been seen, were 1.81, 0.97,
-0.63 and 0.61 s for 4, 8, 16 and 32 rows a pass, at 18, 20, 23 and 29 GB, all with the same result up to bf16
-rounding (cosine 0.998): GRAD_ROWS is 16, 2.9 times faster than the 4 of before.
+Timings move by 15 to 20% from one container to the next: gpu.toml keeps every run's numbers and the setup to
+launch with.
 
     uv run modal run scripts/modal_run.py --experiment inference_qwen35_9b --gpu L40S --batch-size 192
 """
@@ -44,7 +30,7 @@ from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import french
-from neural_circuits.circuit import Circuit, gradient
+from neural_circuits.circuit import GRAD_ROWS, Circuit, gradient
 from neural_circuits.evaluate import TRIES, answered, compare, fluency, pushed, rate, system_of
 from neural_circuits.run import OUT, Clock
 
@@ -194,34 +180,105 @@ def run(device: str, out: Path, batch_size: int, loaded: M.Model | None = None) 
     return report
 
 
+OPERATIONS = {
+    "aten::mm": "Matrix products",
+    "fused_recurrent_gated_delta_rule_fwd_kernel": "Recurrent state update",
+    "aten::copy_": "Copies",
+    "aten::mul": "Multiplications",
+    "aten::add": "Additions",
+    "aten::cat": "Concatenations",
+}  # the profiler's operations at one level: the kernels of an aten operation are counted in it
+
+
 def view(where: Path) -> dict:
+    say = export.say
     summary = json.loads((where / "summary.json").read_text())
-    cells = {"cell by cell": [summary["cell_by_cell_seconds"], summary["cell_by_cell_peak_gb"]]}
-    for size, row in summary["packed"].items():
-        cells[f"packed, {size} rows a batch"] = [row["seconds"], row["peak_gb"]]
-    states = {"copied into the cache (before)": [summary["copied_seconds"]],
-              "updated in place": [summary["in_place_seconds"]],
-              "same replies": [summary["in_place_same_replies"]]}  # fmt: skip
-    grads = {f"{size} rows a pass": [min(row["seconds"]), row["peak_gb"]]
-             for size, row in summary["gradient"].items() if "seconds" in row}  # fmt: skip
+    cells, per_cell = say(summary["cells"], "count"), say(summary["replies_per_cell"], "count")
+    packed = {int(size): row for size, row in summary["packed"].items()}
+    before, fastest = summary["cell_by_cell_seconds"], min(packed, key=lambda size: packed[size]["seconds"])
+    gap = max(row["rate_largest_gap"] for row in packed.values())
+    same = "the same rates to the last reply" if gap == 0 else f"rates at most {say(gap, 'percent')} apart"
+    seconds = [row["seconds"] for row in packed.values()]
+    memory = [row["peak_gb"] for row in packed.values()]
+
+    copied, in_place = summary["copied_seconds"], summary["in_place_seconds"]
+    replies, unchanged = say(summary["in_place_rows"], "count"), say(summary["in_place_same_replies"], "percent")
+
+    grads = {int(size): row for size, row in summary["gradient"].items() if "seconds" in row}
+    least, chosen, most = min(grads), GRAD_ROWS, max(grads)
+    late = {size: row["seconds"][-1] for size, row in grads.items()}
+    cosine = min(row["cosine_with_4"] for row in grads.values())
+
     profile = summary["profile"]
-    kernels = {row["kernel"]: [row["seconds"], row["count"]] for row in profile["top"][:12]}
-    return {
-        "model": MODEL,
-        "sections": [
-            export.table(
-                f"{summary['cells']} control cells of {summary['replies_per_cell']} replies",
-                ["seconds", "peak GB"],
-                cells,
-                False,
-            ),  # fmt: skip
-            export.table(f"Recurrent states, {summary['in_place_rows']} replies", ["value"], states, False),
-            export.table("Gradient of 8 prompts (32 rows)", ["seconds", "peak GB"], grads, False),
-            export.table(
-                f"Profile of {profile['rows']} rows: {profile['wall_seconds']} s", ["seconds", "calls"], kernels, False
-            ),  # fmt: skip
+    took = {row["kernel"]: row["seconds"] for row in profile["top"]}
+    spent = {words: took[key] for key, words in OPERATIONS.items() if key in took}
+    spent = dict(sorted(spent.items(), key=lambda item: -item[1]))
+    first, second = list(spent)[:2]
+    batch, wall = say(profile["rows"], "count"), say(profile["wall_seconds"], unit="s")
+
+    return export.view(
+        MODEL,
+        "Where does a run's time go on Qwen3.5-9B, and what saves it?",
+        [
+            f"Packing the {cells} control cells into shared batches took them from {say(before, unit='s', digits=1)} "
+            f"to {say(packed[fastest]['seconds'], unit='s', digits=1)} at {fastest} rows a batch, with {same}.",
+            f"Updating the recurrent states in place cut {replies} pushed replies from {say(copied, unit='s')} to "
+            f"{say(in_place, unit='s')}, {say(1 - in_place / copied, 'percent')} less, with {unchanged} of the "
+            "replies the same.",
+            f"The gradient of {GRAD_PROMPTS} prompts took {say(late[chosen], unit='s')} at {chosen} rows a pass "
+            f"against {say(late[least], unit='s')} at {least}, the same up to bf16 rounding (cosine "
+            f"{say(cosine, digits=3)}).",
+            f"In a batch of {batch} rows, {first.lower()} take {say(spent[first], unit='s')} and the "
+            f"{second.lower()} {say(spent[second], unit='s')} of {wall} on the wall clock.",
         ],
-    }
+        [
+            export.table(
+                f"{cells} control cells of {per_cell} replies, run two ways",
+                takeaway=f"Packed, {min(packed)} to {max(packed)} rows a batch take "
+                f"{say(min(seconds), unit='s', digits=1)} to {say(max(seconds), unit='s', digits=1)} against "
+                f"{say(before, unit='s', digits=1)} cell by cell, while peak memory grows from "
+                f"{say(min(memory), unit='GB', digits=1)} to {say(max(memory), unit='GB', digits=1)}.",
+                read="A row is a way to run the cells: each cell in batches of its own, or every reply of every cell "
+                "packed into batches of so many rows. Time is for the whole table; memory is the GPU's peak.",
+                columns=[
+                    export.column("Time", unit="s", digits=1),
+                    export.column("Peak memory", unit="GB", digits=1),
+                ],
+                rows={"Cell by cell": [before, summary["cell_by_cell_peak_gb"]]}
+                | {f"Packed, {size} rows a batch": [row["seconds"], row["peak_gb"]] for size, row in packed.items()},
+            ),
+            export.bars(
+                f"{replies} pushed replies, with the recurrent states copied or updated in place",
+                takeaway=f"The in-place update saves {say(copied - in_place, unit='s')} of {say(copied, unit='s')} "
+                f"and leaves {unchanged} of the replies the same to the token.",
+                read=f"A bar is the time to write the {replies} replies of {say(summary['tokens'], 'count')} tokens, "
+                "in batches of 192 rows, in seconds.",
+                rows={"Copied into the cache, as before": copied, "Updated in place": in_place},
+                format="number",
+                unit="s",
+            ),
+            export.table(
+                f"Gradient of {GRAD_PROMPTS} prompts by rows a pass",
+                takeaway=f"Past {chosen} rows a pass the gradient gets no faster ({say(late[chosen], unit='s')} "
+                f"against {say(late[most], unit='s')} at {most}) but takes "
+                f"{say(grads[most]['peak_gb'] - grads[chosen]['peak_gb'], unit='GB', digits=1)} more.",
+                read="A row is how many rows one backward pass takes at once. Time is the second of two timings, "
+                "once the shapes are seen; memory is the GPU's peak.",
+                columns=[export.column("Time", unit="s"), export.column("Peak memory", unit="GB", digits=1)],
+                rows={f"{size} rows a pass": [late[size], row["peak_gb"]] for size, row in grads.items()},
+            ),
+            export.bars(
+                f"Where the GPU's time goes in one batch of {batch} rows",
+                takeaway=f"Of the {wall} the batch takes, {first.lower()} and the {second.lower()} cost the most; "
+                f"with the states updated in place, copies take only {say(spent['Copies'], unit='s')}.",
+                read=f"A bar is the GPU's time in one kind of operation while the batch writes its {batch} replies, "
+                "in seconds. Six of the largest kinds are shown.",
+                rows=spent,
+                format="number",
+                unit="s",
+            ),
+        ],
+    )
 
 
 if __name__ == "__main__":

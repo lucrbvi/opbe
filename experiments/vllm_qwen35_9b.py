@@ -8,21 +8,12 @@ on the inputs of every down and out projection, with one push per request. It al
 transformers, so it runs in an image of its own (scripts/modal_run.py --engine vllm), and the means and the
 gradient would stay on transformers.
 
-So this measures the best vLLM can do here, with no push: the 216 prompts of inference_qwen35_9b (the held prompts
-of the three sets, three times over) answered with 24 greedy tokens, and four times as many, with the startup
-apart. Three setups, each in a process of its own: CUDA graphs with the recurrent states in float32 (what this
-project's code keeps), CUDA graphs with them in bf16, and eager with float32 (what a hooking plugin would run). No
-prefix caching: a push changes the states of the prompt too, so cached prefixes would be wrong under pushes.
-
-What the run of 2026-12-11 (commit dfe0881) showed on an L40S. vLLM generates 2,394 tokens a second with float32
-states and 3,073 with bf16 ones (864 replies), against 1,651 and 2,521 for this project's code in its largest
-batches (state_precision_qwen35_9b): 1.45 and 1.22 times, before any push. CUDA graphs give nothing here (eager:
-2,380), as with transformers' static cache. Starting the engine took 153 s the first time (compiling, with cold
-caches), 58 s once compiled, 31 s eager, against 10 s to load the model in transformers. The peak memory was not
-read: the engine runs in a process of its own. Verdict: not worth it now. Generation is 1 to 5 minutes of a run,
-so the startup eats most of the gain, the pushes would need hooks of our own on every projection, one push per
-request, and the means, the levels, the fluency and the gradient would still need transformers, a second copy of
-the weights on the card or a swap. It would pay for long generations (thousands of tokens) or a long-lived server.
+So this measures the best vLLM can do here, with no push: the 216 prompts of inference_qwen35_9b (the held prompts of
+the three sets, three times over) answered with 24 greedy tokens, and four times as many, with the startup apart. Three
+setups, each in a process of its own: CUDA graphs with the recurrent states in float32 (what this project's code kept
+then), CUDA graphs with them in bf16, and eager with float32 (what a hooking plugin would run). No prefix caching: a
+push changes the states of the prompt too. The page sets it against state_precision_qwen35_9b, this project's code on
+the same prompts.
 
     uv run modal run scripts/modal_run.py --experiment vllm_qwen35_9b --gpu L40S --batch-size 256 --engine vllm
 """
@@ -125,22 +116,79 @@ def run(device: str, out: Path, batch_size: int) -> dict:
 def view(where: Path) -> dict:
     from neural_circuits import export
 
+    say = export.say
     summary = json.loads((where / "summary.json").read_text())
-    rows = {}
-    for name, got in summary["setups"].items():
-        if "error" in got:
-            rows[name] = [None, None, None, None]
-            continue
-        rows[name] = [got["startup_seconds"], got["216"]["seconds"], got["864"]["seconds"],
-                      got["864"]["tokens_per_second"]]  # fmt: skip
-    return {
-        "model": MODEL,
-        "sections": [
-            export.table(
-                f"vLLM, {summary['prompts']} and 864 replies of {summary['tokens']} tokens, no push",
-                ["startup s", "216 s", "864 s", "tokens a second"],
-                rows,
-                False,
-            ),  # fmt: skip
+    ours = where.parent / "state_precision_qwen35_9b"
+    theirs = json.loads((ours / "summary.json").read_text())
+    loading = json.loads((ours / "report.json").read_text())["seconds"]["load"]
+    setups = {name: got for name, got in summary["setups"].items() if "error" not in got}
+    label = {"graphs, float32 states": "CUDA graphs, states in float32",
+             "graphs, bf16 states": "CUDA graphs, states in bf16",
+             "eager, float32 states": "Eager, states in float32"}  # fmt: skip
+    most = str(4 * summary["prompts"])
+    sizes = sorted({int(name.split("_")[1]) for name in theirs["speed"]})
+    mine = {p: theirs["speed"][f"{p}_{sizes[-1]}"]["tokens_per_second"] for p in ("float32", "bf16")}
+    vllm = {p: setups[f"graphs, {p} states"][most]["tokens_per_second"] for p in mine}
+    eager = setups["eager, float32 states"][most]["tokens_per_second"]
+    rate = {label[name]: got[most]["tokens_per_second"] for name, got in setups.items()}
+    rate |= {f"Transformers, states in {p}": value for p, value in mine.items()}
+    startup = {label[name]: got["startup_seconds"] for name, got in setups.items()}
+    tokens = lambda value: say(value, unit="tokens/s", digits=0)  # noqa: E731
+    seconds = lambda value: say(value, unit="s", digits=1)  # noqa: E731
+    x = lambda value: say(value, unit="×")  # noqa: E731
+
+    replies = {name: got["replies"] for name, got in setups.items()}
+    base = replies.pop("graphs, float32 states")
+    differ = {label[name]: sum(a != b for a, b in zip(base, got, strict=True)) / len(base)
+              for name, got in replies.items()}  # fmt: skip
+    changed = say(differ["CUDA graphs, states in bf16"], "percent")
+    mine_changed = say(1 - theirs["same_greedy_replies_plain"], "percent")
+
+    return export.view(
+        MODEL,
+        "Is it worth moving generation to vLLM?",
+        [
+            f"With no push, vLLM writes {tokens(vllm['float32'])} with states in float32 and {tokens(vllm['bf16'])} "
+            f"in bf16: {x(vllm['float32'] / mine['float32'])} and {x(vllm['bf16'] / mine['bf16'])} the speed of this "
+            "project's code.",
+            f"CUDA graphs give nothing here: eager writes {tokens(eager)} against {tokens(vllm['float32'])}.",
+            f"Not worth it now: starting the engine takes {seconds(min(startup.values()))} to "
+            f"{seconds(max(startup.values()))} against {seconds(loading)} to load the model in transformers, and "
+            "pushes would need hooks of our own.",
+            f"States in bf16 change {changed} of the greedy replies in vLLM, against {mine_changed} of the unpushed "
+            "ones in this project's code.",
         ],
-    }
+        [
+            export.bars(
+                "Generation speed, vLLM against this project's code",
+                takeaway=f"The fastest setup of vLLM writes {tokens(max(vllm.values()))}, "
+                f"{x(max(vllm.values()) / max(mine.values()))} the fastest of this project's code.",
+                read=f"A bar is the tokens written a second while generating greedy replies of {summary['tokens']} "
+                f"tokens: {most} with no push in vLLM, {theirs['rows']} pushed or not, twice over in batches of "
+                f"{sizes[-1]}, with transformers.",
+                rows=dict(sorted(rate.items(), key=lambda item: item[1])),
+                format="number",
+                unit="tokens/s",
+                digits=0,
+            ),
+            export.bars(
+                "Seconds to start, vLLM against this project's code",
+                takeaway=f"The first start took {seconds(max(startup.values()))}; even eager takes "
+                f"{seconds(startup['Eager, states in float32'])}, against {seconds(loading)} to load transformers.",
+                read="A bar is the seconds from starting the engine to its being ready. The setups of vLLM started "
+                "one after another in this order, so only the first compiled from nothing.",
+                rows=startup | {"Transformers, loading the model": loading},
+                format="number",
+                unit="s",
+                digits=1,
+            ),
+            export.bars(
+                "Greedy replies that differ from CUDA graphs with states in float32",
+                takeaway=f"Eager mode changes {say(differ['Eager, states in float32'], 'percent')} of the replies; "
+                f"states in bf16 change {changed}, against {mine_changed} in this project's code.",
+                read=f"A bar is the share of the {say(len(base), 'count')} greedy replies of a vLLM setup that are "
+                "not the same to the token as those of CUDA graphs with states in float32.",
+                rows=differ,
+            ),
+        ],
+    )

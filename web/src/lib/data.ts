@@ -76,9 +76,12 @@ export interface ViewUnit { unit: number; layer: number; kind: Kind; neuron: num
 
 export interface Ranking { name: string; top: number[]; units: ViewUnit[] }
 
-export interface RankingsSection {
+/** What every section has: its title, the one sentence of what to see in it, and for a table or bars how to read
+ * them. The other kinds read the same way every time, so the page says how (ExperimentPage's READ). */
+interface Said { title: string; takeaway: string; read?: string }
+
+export interface RankingsSection extends Said {
   kind: "rankings";
-  title: string;
   k: number;
   layers: number;
   sites: Site[];
@@ -92,24 +95,35 @@ export type Control = "none" | "circuit" | "random" | "dense";
  * and `<try>_unclear`. */
 export interface ControlRow { ranking: string | null; k: number; units: Control; [column: string]: number | string | null }
 
-export interface ControlSection {
+export interface ControlSection extends Said {
   kind: "control";
-  title: string;
   tries: { key: string; title: string; reference: number | null }[];
   rows: ControlRow[];
 }
 
-export interface TableSection {
+export type Format = "percent" | "count" | "number" | "flag";
+/** A number, yes or no, nothing, or a value with its interval: [value, low, high]. */
+export type Cell = number | boolean | null | [number, number, number];
+export interface Column { label: string; format: Format; unit: string; hint: string; digits: number | null }
+
+export interface TableSection extends Said {
   kind: "table";
-  title: string;
-  columns: string[];
-  shade: boolean;
-  rows: { name: string; cells: (number | null)[] }[];
+  read: string;
+  columns: Column[];
+  rows: { name: string; cells: Cell[] }[];
 }
 
-export interface RepliesSection {
+export interface BarsSection extends Said {
+  kind: "bars";
+  read: string;
+  format: Exclude<Format, "flag">;
+  unit: string;
+  digits: number | null;
+  rows: { name: string; value: Cell }[];
+}
+
+export interface RepliesSection extends Said {
   kind: "replies";
-  title: string;
   tries: { key: string; title: string; prompts: string[]; plain: string[] }[];
   /** By "<ranking>.<k>", then by try. */
   pushed: Record<string, Record<string, string[]>>;
@@ -144,9 +158,9 @@ export interface GraphTarget {
 
 export interface Edge { source: number; target: number; edge: number }
 
-export interface GraphSection { kind: "graph"; title: string; layers: number; nodes: GraphNode[]; edges: Edge[]; targets: GraphTarget[] }
+export interface GraphSection extends Said { kind: "graph"; layers: number; nodes: GraphNode[]; edges: Edge[]; targets: GraphTarget[] }
 
-export interface CircuitSection { kind: "circuit"; title: string }
+export interface CircuitSection extends Said { kind: "circuit" }
 
 export interface Sample {
   group: string;
@@ -161,9 +175,8 @@ export interface Sample {
   replies: { text: string; label: boolean | null; extra: string | null }[];
 }
 
-export interface SamplesSection {
+export interface SamplesSection extends Said {
   kind: "samples";
-  title: string;
   groups: { key: string; title: string }[];
   /** The words for a reply that shows the behaviour (yes), one that does not (no), and one not told apart (none). */
   labels: { yes: string; no: string; none: string };
@@ -174,19 +187,24 @@ export interface SamplesSection {
 }
 
 export type Section =
-  RankingsSection | ControlSection | TableSection | RepliesSection | GraphSection | SamplesSection | CircuitSection;
+  RankingsSection | ControlSection | TableSection | BarsSection | RepliesSection | GraphSection | SamplesSection
+  | CircuitSection;
 
+/** An experiment's view.json: the question it answers, what its run found, how it was run, and its sections. */
 export interface View {
   name: string;
-  title: string;
-  about: string[];
+  /** The day of its last run, from gpu.toml or, for a run off Modal, from its files. */
+  date: string;
+  question: string;
+  findings: string[];
+  method: string[];
   run: Run | null;
   model: string | null;
   slug: string | null;
   sections: Section[];
 }
 
-export interface Entry { name: string; title: string; model: string | null; run: Run | null; kinds: Section["kind"][] }
+export interface Entry { name: string; date: string; question: string; findings: string[]; model: string | null; run: Run | null; kinds: Section["kind"][] }
 
 export interface Loaded {
   circuit: Circuit;
@@ -253,3 +271,20 @@ export function split(name: string): [string, string] {
   return at < 0 ? [name, ""] : [name.slice(0, at), name.slice(at + 1)];
 }
 export const count = (n: number) => n.toLocaleString("en-US");
+
+/** A number as its column or bars write it, and as export.say writes it in a sentence: a share as 27%, a count
+ * with its commas, a measure with its digits and its unit, a flag as yes or no. */
+export function formatted(value: number | boolean | null, format: Format, unit = "", digits: number | null = null): string {
+  if (value === null || (typeof value === "number" && Number.isNaN(value))) return "–";
+  if (typeof value === "boolean" || format === "flag") return value ? "yes" : "no";
+  const tail = !unit ? "" : unit === "×" || unit === "%" ? unit : ` ${unit}`;
+  const shown = format === "percent" ? value * 100 : value;
+  const places = format === "count" ? 0 : digits ?? (format === "percent" ? (value !== 0 && Math.abs(value) < 0.01 ? 1 : 0) : 2);
+  const rounded = Number(shown.toFixed(places));
+  const written = Math.abs(rounded).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
+  return `${rounded < 0 ? "−" : ""}${written}${format === "percent" ? "%" : tail}`;
+}
+
+/** A cell as its value and its interval, if it has one. */
+export const parts = (cell: Cell): { value: number | boolean | null; low: number | null; high: number | null } =>
+  Array.isArray(cell) ? { value: cell[0], low: cell[1], high: cell[2] } : { value: cell, low: null, high: null };

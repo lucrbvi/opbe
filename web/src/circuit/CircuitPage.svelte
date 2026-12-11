@@ -1,3 +1,5 @@
+<!-- The whole circuit page of an experiment made by run.py, under its experiment's question and findings: where the
+     first units sit, what pushing them does, what their level reads, the prompts token by token, and the units. -->
 <script lang="ts">
   import { Segmented } from "@stdlogits/ledger";
   import { count, depthColor, loadCircuit, type Loaded } from "../lib/data";
@@ -30,7 +32,6 @@
   {@const { circuit, evaluation, traces, ranks } = loaded}
   <article class="page" style:--tint={layer === null ? undefined : depthColor(layer, circuit.layers)}>
     <header class="intro">
-      <h1>{circuit.behavior.title}</h1>
       <p class="meta">
         {circuit.model} · {count(total)} units · found on {circuit.pairs} prompts, tested on {circuit.experiment.held} others
         · {circuit.created.slice(0, 10)}{#if circuit.commit} · {circuit.commit.slice(0, 7)}{/if}
@@ -81,8 +82,7 @@
 <style>
   .page { display: grid; gap: var(--s8); transition: --tint var(--glide) var(--ease); }
   .intro { display: grid; gap: var(--s4); }
-  h1 { font: var(--type-title); letter-spacing: -0.04em; }
-  h2 { font: var(--type-heading); letter-spacing: -0.02em; }
+  h2 { font: var(--type-label); }
   section { display: grid; gap: var(--s5); min-width: 0; }
   .prompts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s2); }
   .prompts div { display: grid; gap: var(--s1); padding: var(--s3) var(--s4); border-radius: var(--r-box); background: var(--wash); }

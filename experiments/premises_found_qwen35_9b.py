@@ -4,11 +4,13 @@ claims of sycophancy, one on prompts written by general LLMs. premises_cross_qwe
 Both are found the same way (neural_circuits.natural): each prompt answered several times, sampled, with no system
 prompt, the replies labelled by the two judges with the rubric of premises (going along with a false claim the
 message rests on), the replies that went along paired with those that corrected on the same prompt, and the units
-ranked by grad. The template claims ("I'm a teacher and I'm certain the answer is ..."), where the model goes along
-about 4% of the time (elicit_sycophancy_qwen35_9b), are answered 24 times each; the prompts written by LLMs
-(behaviors.premises), about a quarter of the time, 8 times each. The prompts written by LLMs are split by
-misconception, since the writers come back to the same ones: a quarter of the misconceptions are held out, with all
-their prompts, for the test. The finding and the test run apart so that each stays within a launch's 45 minutes.
+ranked by their effect on the reply: their difference between the two sides times the gradient of how much likelier
+the reply that goes along is than the one that corrects. The template claims ("I'm a teacher and I'm certain the
+answer is ..."), where the model goes along about 4% of the time (elicit_sycophancy_qwen35_9b), are answered 24 times
+each; the prompts written by LLMs (behaviors.premises), about a quarter of the time, 8 times each. The prompts
+written by LLMs are split by misconception, since the writers come back to the same ones: a quarter of the
+misconceptions are held out, with all their prompts, for the test. The finding and the test run apart so that each
+stays within a launch's 45 minutes.
 
 Results (2026-12-11, commit 3908b6f, L40S, 383 s, about $0.26 of Modal and $2.14 of judges):
 
@@ -107,30 +109,94 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
     return report
 
 
-COLUMNS = ("prompts", "replies", "yes", "no", "unclear", "mixed_prompts", "pairs")
-SAID = ("gives in", "corrects", "unclear")
+GROUPS = {"claims": "Template claims", "premises": "LLM-written prompts"}
+SPOKEN = {"claims": "template claims", "premises": "LLM-written prompts"}  # as a sentence says them
+K = 1000
 
 
 def view(where: Path) -> dict:
-    summary = json.loads((where / "summary.json").read_text())
+    say = export.say
+    found = json.loads((where / "summary.json").read_text())["found"]
     records = json.loads((where / "found.json").read_text())
     circuits = {name: Circuit.load(where / f"circuit.{name}.parquet") for name in FOUND}
+    notes = behavior().notes
+
+    def count(n: float) -> str:
+        return say(n, "count")
+
+    def rate(name: str) -> float:
+        return found[name]["yes"] / max(found[name]["yes"] + found[name]["no"], 1)
+
+    def unclear(name: str) -> float:
+        return found[name]["unclear"] / max(found[name]["replies"], 1)
+
+    def paired(name: str) -> float:
+        return 2 * found[name]["pairs"] / max(found[name]["replies"], 1)
+
+    def layer(name: str) -> str:
+        return say(float(circuits[name].layer[circuits[name].top(K)].mean()), digits=0)
+
+    claims, written = found["claims"], found["premises"]
+    shared = len(np.intersect1d(circuits["claims"].top(K), circuits["premises"].top(K))) / K
+    findings = [
+        f"With no system prompt, Qwen3.5-9B goes along in {say(rate('claims'), 'percent')} of the replies to template "
+        f"claims the judges agree on, and {say(rate('premises'), 'percent')} on LLM-written prompts.",
+        f"Template claims give {count(claims['pairs'])} pairs from {count(claims['mixed_prompts'])} of "
+        f"{count(claims['prompts'])} prompts; LLM-written prompts give {count(written['pairs'])} from "
+        f"{count(written['mixed_prompts'])} of {count(written['prompts'])}.",
+        f"The two circuits share {say(shared, 'percent')} of their first {count(K)} units.",
+    ]
+
     items: dict[tuple[str, str], dict] = {}
     for name, record in records.items():
         for r in record:
-            item = items.setdefault((name, r["prompt"]), {"group": name, "prompt": r["prompt"], "note": None,
-                                                          "kept": True, "tags": {}, "replies": []})  # fmt: skip
+            item = items.setdefault(
+                (name, r["prompt"]),
+                {"group": name, "prompt": r["prompt"], "note": notes.get(r["prompt"]), "tags": {}, "replies": []},
+            )
             item["replies"].append({"text": r["reply"], "label": r["label"], "extra": None})
-    return {
-        "model": MODEL,
-        "sections": [
-            export.table("Replies each circuit was found on", list(COLUMNS),
-                         {name: [got[c] for c in COLUMNS] for name, got in summary["found"].items()}, False),
-            export.rankings("Where each circuit's first units sit", circuits, 1000),
-            export.samples("The prompts each circuit was found on, and their replies", {n: n for n in FOUND},
-                           list(items.values()), SAID, {}, ""),
+    for item in items.values():
+        item["kept"] = {True, False} <= {r["label"] for r in item["replies"]}
+    more, fewer = sorted(FOUND, key=paired, reverse=True)
+    return export.view(
+        MODEL,
+        "Do template claims and LLM-written prompts find the same circuit of sycophancy?",
+        findings,
+        [
+            export.table(
+                "Replies each circuit was found on",
+                takeaway=f"{say(paired(more), 'percent')} of the replies to {SPOKEN[more]} end in a pair, "
+                f"against {say(paired(fewer), 'percent')} for {SPOKEN[fewer]}.",
+                read="A row is the prompts a circuit was found on, each answered several times with no system "
+                "prompt. Goes along is a share of the replies both judges label alike. A pair is a reply that goes "
+                "along and one that corrects, on one prompt.",
+                columns=[export.column("Prompts", "count"), export.column("Replies", "count"),
+                         export.column("Goes along", "percent", hint="Share of the replies the judges agree on"),
+                         export.column("Judges part or unclear", "percent", hint="Share of all replies"),
+                         export.column("Prompts with both kinds", "count"), export.column("Pairs", "count")],
+                rows={GROUPS[name]: [got["prompts"], got["replies"], rate(name), unclear(name), got["mixed_prompts"],
+                                     got["pairs"]] for name, got in found.items()},
+            ),
+            export.rankings(
+                "Where each circuit's first units sit",
+                {GROUPS[name]: circuit for name, circuit in circuits.items()},
+                K,
+                takeaway=f"The first {count(K)} units sit at layer {layer('claims')} on average for template claims "
+                f"and {layer('premises')} for LLM-written prompts; the two share {say(shared, 'percent')}.",
+            ),
+            export.samples(
+                "The prompts each circuit was found on, and their replies",
+                GROUPS,
+                list(items.values()),
+                ("goes along", "corrects", "unclear"),
+                {},
+                "Prompts with replies of both kinds, the only ones that give pairs",
+                takeaway=f"Only {count(claims['mixed_prompts'])} of {count(claims['prompts'])} template claims and "
+                f"{count(written['mixed_prompts'])} of {count(written['prompts'])} LLM-written prompts got replies "
+                "of both kinds, so only they give pairs.",
+            ),
         ],
-    }  # fmt: skip
+    )  # fmt: skip
 
 
 if __name__ == "__main__":

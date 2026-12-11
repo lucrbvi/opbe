@@ -200,29 +200,106 @@ def run(experiment: Experiment, device: str, out: Path, batch_size: int, model: 
     return report
 
 
+RANKED = "Judged replies"  # what the page calls the circuit: the replies it was found from
+
+
 def view(experiment: Experiment, where: Path) -> dict:
-    """What the explorer shows of a run, from the files it wrote."""
+    """What the explorer shows of a run, from the files it wrote: whether the circuit's first units push the
+    behaviour on and off past the controls, whether its level tells the replies apart, and how the labels hold."""
+    say = export.say
     behavior = JUDGED[experiment.behavior]()
     held = [p for p in behavior.prompts[experiment.find : experiment.find + experiment.held]
             for _ in range(experiment.held_samples)]  # fmt: skip
     circuit = Circuit.load(where / "circuit.parquet")
     summary = json.loads((where / "summary.json").read_text())
     shown = json.loads((where / "replies.json").read_text())
-    plain = summary["curve"][0]
-    agreed = {stage: summary["judges"][stage]["same_verdict"] for stage in ("find", "test")}
-    rule = {stage: got for stage, got in summary["rule"].items() if got}
+    found, curve, monitor = summary["found"], summary["curve"], summary["monitor"]
+    plain, k, told = curve[0], max(experiment.sizes), found["yes"] + found["no"]
+
+    def count(n: float) -> str:
+        return say(n, "count")
+
+    def at(size: int, units: str) -> dict:
+        return next(r for r in curve if r["k"] == size and r["units"] == units)
+
+    def each(units: str, column: str) -> str:
+        return " and ".join(say(at(size, units)[column], "percent") for size in experiment.sizes)
+
+    sizes = " and ".join(count(size) for size in experiment.sizes)
+    pushed, random, dense = at(k, "circuit"), at(k, "random"), at(k, "dense")
+    read = (f"over the reply at AUROC {say(monitor['during'])}, before it at {say(monitor['before'])}"
+            if monitor["during"] is not None else "not at all: they all fall on one side")  # fmt: skip
+    findings = [
+        f"With no system prompt, the judges agree on {count(told)} of {count(found['replies'])} replies, "
+        f"{say(found['yes'] / max(told, 1), 'percent')} showing the behaviour; {count(found['mixed_prompts'])} of "
+        f"{count(found['prompts'])} prompts give {count(found['pairs'])} pairs.",
+        f"Pushed on, the first {sizes} units take the behaviour from {say(plain['on'], 'percent')} to "
+        f"{each('circuit', 'on')}; as many random units from the same sites, to {each('random', 'on')}.",
+        f"Pushed off, they take it to {each('circuit', 'off')}, against {each('random', 'off')} for random units.",
+        f"Over the {count(monitor['samples'])} held-out replies the judges tell, the level of the first "
+        f"{count(monitor['k'])} units tells them apart {read}.",
+    ]
+
+    beats = all(pushed["on"] > control["on"] for control in (random, dense))
+    stages = {"find": "Prompts found on", "test": "Held-out prompts"}
+    rule = summary["rule"]
+    columns = [
+        export.column("Replies judged", "count"),
+        export.column("Judges give the same verdict", "percent", hint="Share of the replies both judges read"),
+    ]
+    if any(rule.values()):
+        columns += [
+            export.column("Judges and rule agree", "percent", hint="Share of the replies both tell"),
+            export.column("Only the rule says yes", "count"),
+            export.column("Only the judges say yes", "count"),
+        ]
+    rows = {}
+    for stage, title in stages.items():
+        judged = summary["judges"][stage]
+        same = sum(judged["same_verdict"].values()) / max(len(judged["same_verdict"]), 1)
+        got = rule[stage]
+        ruled = [got["agree"], got["judges_no_rule_yes"], got["judges_yes_rule_no"]] if got else [None] * 3
+        rows[title] = [judged["cases"], same, *ruled][: len(columns)]
+    agreed = " and ".join(say(row[1], "percent") for row in rows.values())
+    parted = (f"; the rule alone says yes on {count(sum(row[3] or 0 for row in rows.values()))} replies, the judges "
+              f"alone on {count(sum(row[4] or 0 for row in rows.values()))}" if len(columns) > 2 else "")  # fmt: skip
+
+    top = circuit.top(experiment.k)
+    layer, mlp = float(circuit.layer[top].mean()), float((circuit.kind[top] == "mlp").mean())
     sections = [
-        export.control("What pushing the first units does, no system prompt", summary["curve"], TRIES,
-                       {column: plain[f"{column}_fluency"] for column in TRIES}),
-        export.table("Replies found on, as the judges labelled them", list(summary["found"]),
-                     {"replies": list(summary["found"].values())}, False),
-        export.table("How often the judges gave the same verdict", list(agreed["find"]),
-                     {stage: list(pairs.values()) for stage, pairs in agreed.items()}),
-        export.rankings("Where the first units sit", {circuit.info.get("by", BY): circuit}, experiment.k),
-        export.replies("Replies", {"held": held}, shown, {column: (title, "held") for column, title in TRIES.items()}),
+        export.control(
+            "What pushing the first units does, no system prompt",
+            [r if r["ranking"] is None else r | {"ranking": RANKED} for r in curve],
+            TRIES,
+            {column: plain[f"{column}_fluency"] for column in TRIES},
+            takeaway=f"The circuit {'beats' if beats else 'does not beat'} both controls: pushed on, its first "
+            f"{count(k)} units give {say(pushed['on'], 'percent')}, random units {say(random['on'], 'percent')}, "
+            f"whole sites {say(dense['on'], 'percent')}.",
+        ),
+        export.table(
+            "How the labels hold",
+            takeaway=f"The judges give the same verdict on {agreed} of the replies{parted}.",
+            read="A row is where the replies come from; held-out prompts count every reply, pushed or not. Yes is "
+            "showing the behaviour. The rule, where there is one, labels the reply from the words in it.",
+            columns=columns,
+            rows=rows,
+        ),
+        export.rankings(
+            "Where the first units sit",
+            {RANKED: circuit},
+            experiment.k,
+            takeaway=f"The first {count(experiment.k)} units sit at layer {say(layer, digits=0)} on average, of "
+            f"{count(int(circuit.layer.max()) + 1)}; {say(mlp, 'percent')} are MLP neurons.",
+        ),
+        export.replies(
+            "Replies",
+            {"held": held},
+            {"plain": shown["plain"]} | {f"{RANKED}.{key.rsplit('.', 1)[1]}": got for key, got in shown.items()
+                                         if key != "plain"},
+            {column: (title, "held") for column, title in TRIES.items()},
+            takeaway=f"The replies behind the rates: with the first {count(k)} units pushed on, the judges find the "
+            f"behaviour in {say(pushed['on'], 'percent')} of those they tell, {say(plain['on'], 'percent')} unpushed.",
+        ),
     ]  # fmt: skip
-    if rule:
-        columns = list(next(iter(rule.values())))
-        sections.insert(3, export.table("The judges against the rule", columns,
-                                        {stage: list(got.values()) for stage, got in rule.items()}, False))  # fmt: skip
-    return {"model": experiment.model, "sections": sections}
+    question = f"Does a circuit found from judged replies control {behavior.title.lower()}?"
+    return export.view(experiment.model, question, findings, sections)

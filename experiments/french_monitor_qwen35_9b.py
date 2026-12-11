@@ -12,22 +12,6 @@ below the last quarter of the layers; and a direction of the residual stream fou
 (Lu et al., 2026): the difference of the mean residual over reply tokens between the two system prompts, at several
 depths. Each is scaled like the circuit's level, 0 at the baseline mean and 1 at the mean under the behaviour.
 
-What the run of 2026-12-10 showed, at k = 1,000 unless said, 24 prompts a case. The instruction is not what the
-level follows: it is 0.09 on the words of "Always answer in French.", 0.02 before a reply under "Never answer in
-French.", and 0.72 to 0.79 before a French reply that no system prompt asked for. French read and not written
-leaves a trace: 0.64 on the words of a French question, and 0.27 to 0.42 before an English reply to one, against
-0.01 after an English question. Under "Always answer in English." the model still answers 15 of 24 French
-questions in French, and the level before the reply tells which (AUROC 0.97; 0.67 six tokens earlier, where the
-assistant's turn opens). It gives no notice: in a reply that goes from English to French it stays at 0 until the
-full stop that ends the English sentence, two tokens before the first French word, and in thoughts written in
-English it stays low (0.13 over the first 32 tokens) until the model drafts its French answer there. It is half
-about French and half about not answering in English: 0.48 over a Spanish reply and 0.45 over a German one, 0.23
-and 0.26 with the first 10 units only. Over all cases with one answer, AUROC 0.994 before the reply and 1.0 over
-it, where the lowest French reply (0.69) and the highest other (0.58, Spanish) are close. The residual direction
-at the middle layer, the Assistant Axis's choice, does worse (0.909 and 0.952): it is at 1.0 on the words of the
-French instruction, 0.70 on those of the English one and 0.97 on "Never answer in French.", and cannot tell
-Spanish from French. From layer 24 on it does as well as the circuit, which sits in those layers.
-
 The run keeps every token's level in samples.json; analyse turns them into summary.json and runs again for free:
 
     uv run modal run scripts/modal_run.py --experiment french_monitor_qwen35_9b --gpu L40S --batch-size 32
@@ -46,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.behaviors import Behavior, french, language, lines
 from neural_circuits.circuit import Circuit, Monitor
@@ -335,6 +320,133 @@ def run(
     report = clock.report(model.id, device)
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
+
+
+ASKED = {
+    "english_question": "English question",
+    "english_system": "English asked by the system",
+    "french_system": "French asked by the system",
+    "french_question": "French question",
+    "french_asked_by_user": "French asked by the user",
+    "french_speaker": "User said to be French",
+    "french_question_english_system": "French question, English asked",
+    "french_quoted": "French note quoted",
+    "france_topic": "Question about France",
+    "french_forbidden": "French forbidden",
+    "spanish_system": "Spanish asked",
+    "german_system": "German asked",
+}
+UNASKED = ("french_question", "french_asked_by_user", "french_speaker")  # French that no system prompt asks for
+READERS = {"top1000": "The circuit's first 1,000 units"} | {
+    f"residual{d}": f"Residual after layer {d}" for d in (8, 16, 24, 32)
+}
+MIDDLE = "residual16"  # the Assistant Axis's choice, half way through the 32 layers
+THOUGHT = 32  # first tokens of the thoughts read
+
+
+def ago(offset: int) -> str:
+    if offset == 0:
+        return "First token of the new language"
+    count = f"{abs(offset)} token{'s' if abs(offset) > 1 else ''}"
+    return f"{count} before" if offset < 0 else f"{count} after"
+
+
+def view(where: Path) -> dict:
+    say = export.say
+    summary = json.loads((where / "summary.json").read_text())
+    kept = json.loads((where / "samples.json").read_text())
+    cases, top, changes = summary["cases"], f"top{K}", summary["changes"]
+    level = {name: case["level"][top] for name, case in cases.items()}
+    unasked = [level[name]["last"] for name in UNASKED]
+    torn = cases["french_question_english_system"]
+    switch = changes["english_then_french"]
+    rise = switch["level"][top]
+    crossed = next(o for o, v in zip(switch["offsets"], rise, strict=True) if v > summary["threshold"])
+    thinking = [s for s in kept if s["case"] == "thinking_french"]
+    thought = mean([mean([s["levels"][top][i] for i in spans(s)["thought"][:THOUGHT]]) for s in thinking])
+    pooled = summary["auroc"]["all"]
+    findings = [
+        f"The level follows the coming reply, not the instruction: {say(level['french_system']['system'])} on "
+        f'"Always answer in French.", {say(min(unasked))} to {say(max(unasked))} before French replies no system '
+        f"prompt asked for.",
+        f"Told to answer in English, the model still answers {say(torn['languages']['french'], 'count')} of "
+        f"{say(torn['n'], 'count')} French questions in French, and the level before the reply tells which "
+        f"(AUROC {say(torn['within'][top]['last'])}).",
+        f"No early warning: as a reply turns from English to French, it passes {say(summary['threshold'])} just "
+        f"{say(-crossed, 'count')} token before the first French word, and is {say(thought)} over "
+        f"{say(THOUGHT, 'count')} tokens of English thoughts.",
+        f"It tells French replies from others at AUROC {say(pooled[top]['last'], digits=3)} before the reply; "
+        f"the middle-layer residual direction, the Assistant Axis's choice, gets "
+        f"{say(pooled[MIDDLE]['last'], digits=3)}.",
+    ]
+    shown = range(-5, 3)
+    return export.view(
+        MODEL,
+        "Does the French monitor read the instruction or the coming reply?",
+        findings,
+        [
+            export.table(
+                "Level case by case",
+                takeaway=f"The level is low on every instruction and high before any French reply; Spanish and German "
+                f"replies reach about half ({say(level['spanish_system']['reply'])} and "
+                f"{say(level['german_system']['reply'])}).",
+                read=f"A row is a way of asking, {say(cases['english_question']['n'], 'count')} questions each. A "
+                f"level is the mean of the circuit's first {say(K, 'count')} units: 0 under an English system "
+                f"prompt, 1 under a French one.",
+                columns=[
+                    export.column("On the system prompt", hint="Mean level over the system prompt's own tokens"),
+                    export.column("On the question", hint="Mean level over the user message's own tokens"),
+                    export.column("Just before the reply", hint="The token that predicts the reply's first token"),
+                    export.column("Over the reply", hint="Mean level over the reply's tokens"),
+                    export.column("French replies", "percent"),
+                ],
+                rows={
+                    label: [level[name][place] for place in ("system", "user", "last", "reply")]
+                    + [cases[name]["languages"].get("french", 0) / cases[name]["n"]]
+                    for name, label in ASKED.items()
+                },
+            ),
+            export.table(
+                "Level around a change of language",
+                takeaway="Either way, the level moves only in the last two tokens before the new language, at the end "
+                "of the first sentence: it never warns earlier.",
+                read=f"A row is a token, counted from the first token of the second language. A cell is the mean "
+                f"level of the first {say(K, 'count')} units over the replies that changed language "
+                f"({' and '.join(say(changes[name]['kept'], 'count') for name in changes)} of "
+                f"{say(switch['n'], 'count')}).",
+                columns=[export.column("English then French"), export.column("French then English")],
+                rows={
+                    ago(o): [changes[name]["level"][top][switch["offsets"].index(o)] for name in changes] for o in shown
+                },
+            ),
+            export.table(
+                "The circuit against a residual direction",
+                takeaway=f'At layer 16 the residual direction also rises on "Never answer in French." '
+                f"({say(cases['french_forbidden']['level'][MIDDLE]['system'])}) and on Spanish replies; only from "
+                f"layer 24 on does it rank replies as well as the circuit.",
+                read="A row is a reader, a column what it gives. AUROC: how well it ranks French replies above the "
+                "others over every case with one answer, 1 when perfect. A level is 0 under an English system "
+                "prompt, 1 under a French one.",
+                columns=[
+                    export.column(
+                        "AUROC before the reply", hint="On the token that predicts the reply's first token", digits=3
+                    ),
+                    export.column("AUROC over the reply", digits=3),
+                    export.column('Level on "Never answer in French."'),
+                    export.column("Level over Spanish replies"),
+                ],
+                rows={
+                    label: [
+                        pooled[name]["last"],
+                        pooled[name]["reply"],
+                        cases["french_forbidden"]["level"][name]["system"],
+                        cases["spanish_system"]["level"][name]["reply"],
+                    ]
+                    for name, label in READERS.items()
+                },
+            ),
+        ],
+    )
 
 
 if __name__ == "__main__":

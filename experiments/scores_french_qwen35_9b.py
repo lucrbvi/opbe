@@ -1,34 +1,20 @@
 """Which score and which place find the units that turn French on and off, on Qwen3.5-9B.
 
-french_qwen35_9b ranked units by write over the reply, which favours the last layers and the units that write French
-words. This finds the circuits again on the same prompts and compares every ranking at sizes 100 and 1,000: three
-scores (write, toward, grad) at three places (over the reply, at the decision before it, and over the reply against
-English, Spanish and German together). Each ranking's push is compared with two controls that write to the residual
-as far as it does at each site: as many random units from the same sites, and all the units of those sites. A push
-is judged by whether it turns French on or off, and by how fluent its replies are: their mean log-probability per
-token under the model left alone, asked for the language the push aims at. Last, each ranking's level is read over
-replies in French, English, Spanish and Italian, to see what it follows besides French; Italian is in no baseline.
+The experiment french_qwen35_9b ranked units by write size over the reply, which favours the last layers and the
+units that write French words. This finds the circuits again on the same prompts and ranks their units three ways,
+each a unit's change under French times: the gradient of French's reply over English's (effect on French, grad),
+its write along French's direction (write toward French, toward), or the length of its write (write size, write).
+Each circuit is found at three places: over the reply against English, at the decision just before it, and over the
+reply against English, Spanish and German together.
 
-What the run of 2026-12-10 (commit 7590b9d) showed, 24 held-out prompts a set. Fluency of the model's own replies
-is -0.18 in French and -0.15 in English. grad is the score that matters: its first 100 units over the reply turn
-French on and off on every prompt, natural French questions included (1.00, 0.00, 0.00), at fluency -0.27, -0.35
-and -0.49, with clean replies from the first token. write needs 1,000 units for the same rates, at fluency -0.71,
--1.54 and -1.21, and its replies mix languages ("La capital of the Spain is"); at 100 it does nothing (0.04, 0.92).
-toward lies between them (0.50, 0.33 at 100; clean at 1,000). The scores pick different units: grad's first 1,000
-share 20% with write's and sit at layer 15 on average against 29, spread over 46 of the 64 sites at k = 100.
-As many random units from the same sites, pushed along their own differences as far, site by site, never do
-anything; all the units of those sites, pushed as far, do as well as the circuit at the sites grad picks, and only
-part of it at the sites write picks at k = 100 (0.42, 0.79). Both choices count: grad picks the sites to push at,
-and within them the units it picks carry what all the units of their sites do together, which as many units picked
-at random do not. The circuit is a sparse stand-in for pushing whole sites along their differences: at k = 100, 100
-units do what the 335,872 units of their 46 sites do. The decision place
-finds other units (overlap 0.10 to 0.36 with the reply's) that steer as well at k = 100 with grad (1.00, 0.00,
-0.00; fluency -0.46, -0.41) and less fluently at 1,000; read over a French reply they sit at 0.3, before it at 1.0,
-and before a Spanish or Italian reply at 0.45 to 0.63: they announce a reply that is not in English. Contrasting
-French with English, Spanish and German together removes most of the rest of the languages from the level: over a
-Spanish reply it falls from 0.41 to 0.49 to 0.01 to 0.04, over an Italian one, in no baseline, from 0.40 to 0.51 to
-0.15 to 0.22. That French alone no longer turns French on from English with write or toward (0.00 to 0.46), only
-with grad (0.96 to 1.00), and pushing it off sends the replies to German.
+Each ranking's first 100 and 1,000 units are pushed on held-out prompts and compared with two controls that write to
+the residual as far at each site: as many random units from the same sites, and every unit of those sites. A push is
+judged by whether it turns French on or off, and by how fluent its replies are: their mean log-probability per token
+under the model left alone, asked for the language the push aims at.
+
+Last, each ranking's level, 0 at the mean of the languages it is contrasted with and 1 at French's, is read over and
+just before replies in French, English, Spanish and Italian, to see what it follows besides French. Italian is in no
+contrast.
 
     uv run modal run scripts/modal_run.py --experiment scores_french_qwen35_9b --gpu L40S --batch-size 32
 """
@@ -105,43 +91,127 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
     return report
 
 
+# What the page calls each place and score, in the order it shows them, the score that steers best first.
+PLACE_NAMES = {"reply": "Reply vs English", "decision": "Before reply vs English",
+               "pooled": "Reply vs English, Spanish, German"}  # fmt: skip
+SCORE_NAMES = {"grad": "Effect on French", "toward": "Write toward French", "write": "Write size"}
+
+
+def named(ranking: str) -> str:
+    place, score = ranking.split(".")
+    return f"{PLACE_NAMES[place]}.{SCORE_NAMES[score]}"
+
+
+def between(values) -> str:
+    low, high = export.say(min(values)), export.say(max(values))
+    return low if low == high else f"{low} to {high}" if min(values) < 0 else f"{low}–{high}"
+
+
 def view(where: Path) -> dict:
+    say = export.say
     behavior = replace(french(), others=OTHERS)
     held = behavior.prompts[FIND : FIND + HELD]
-    rankings = {f"{place}.{score}": Circuit.load(where / f"circuit.{place}.parquet").by(score)
-                for place in PLACES for score in SCORES}  # fmt: skip
+    keys = [f"{place}.{score}" for place in PLACES for score in SCORE_NAMES]
+    circuits = {place: Circuit.load(where / f"circuit.{place}.parquet") for place in PLACES}
     summary = json.loads((where / "summary.json").read_text())
     shown = json.loads((where / "replies.json").read_text())
-    read, spoken = summary["levels"], list(LANGUAGES)
-    reference = summary.get("reference_fluency", {})
-    return {
-        "model": MODEL,
-        "sections": [
-            export.control(
-                "What pushing the first units does",
-                summary["curve"],
-                TRIED,
-                {key: reference.get(target) for key, (_, _, target) in TRIES.items()},
-            ),  # fmt: skip
-            export.rankings("Where the first units sit", rankings, K),
-            export.table(
-                "Level over replies in each language",
-                spoken,
-                {name: [read[lang]["reply"][name] for lang in spoken] for name in rankings},
-            ),  # fmt: skip
-            export.table(
-                "Level just before replies in each language",
-                spoken,
-                {name: [read[lang]["decision"][name] for lang in spoken] for name in rankings},
-            ),  # fmt: skip
-            export.replies(
-                "Replies",
-                {"on": held, "off": held, "natural": behavior.natural},
-                shown,
-                {key: (TRIED[key], asked) for key, (asked, _, _) in TRIES.items()},
-            ),  # fmt: skip
-        ],
-    }
+    curve, read, reference = summary["curve"], summary["levels"], summary["reference_fluency"]
+
+    def at(ranking: str, k: int, units: str = "circuit") -> dict:
+        return next(r for r in curve if r["ranking"] == ranking and r["k"] == k and r["units"] == units)
+
+    def fluency(row: dict) -> str:
+        return between([row[f"{key}_fluency"] for key in TRIED])
+
+    def levels_of(place: str, spoken: str, where: str = "reply") -> list[float]:
+        return [read[spoken][where][f"{place}.{score}"] for score in SCORE_NAMES]
+
+    def layer(ranking: str) -> str:
+        counts = summary["layers"][ranking]
+        return say(sum(i * n for i, n in enumerate(counts)) / sum(counts), digits=0)
+
+    grad, write100, write1000 = at("reply.grad", 100), at("reply.write", 100), at("reply.write", 1000)
+    by_grad = circuits["reply"].by("grad")
+    sites = {(int(by_grad.layer[u]), str(by_grad.kind[u])) for u in by_grad.top(100)}
+    in_sites = sum(pair in sites for pair in zip(by_grad.layer.tolist(), by_grad.kind.tolist(), strict=True))
+
+    findings = [
+        f"Pushing the 100 units with the largest effect on French turns it on in {say(grad['on'], 'percent')} of "
+        f"English replies and leaves it in {say(max(grad['off'], grad['natural_off']), 'percent')} of French ones, "
+        f"at fluency {fluency(grad)}.",
+        f"Ranked by the size of their write, 100 units turn French on in {say(write100['on'], 'percent')}; it "
+        f"takes 1,000, at fluency {fluency(write1000)}.",
+        f"As many random units from the same sites turn French on in "
+        f"{say(max(r['on'] for r in curve if r['units'] == 'random'), 'percent')}; all {say(in_sites, 'count')} "
+        f"units of those {say(len(sites), 'count')} sites, pushed as far, in "
+        f"{say(at('reply.grad', 100, 'dense')['on'], 'percent')}.",
+        f"Contrasting French with English, Spanish and German instead of English alone drops the level over Spanish "
+        f"replies from {between(levels_of('reply', 'spanish'))} to {between(levels_of('pooled', 'spanish'))}.",
+    ]
+
+    level = "The level is 0 at the mean of the languages the units were found against, 1 at French's."
+    before = {"Before a French reply": "french", "Before a Spanish reply": "spanish",
+              "Before an Italian reply": "italian", "Before an English reply": "english"}  # fmt: skip
+    rows = [r if r["ranking"] is None else r | {"ranking": named(r["ranking"])} for r in curve]
+    rows.sort(key=lambda r: -1 if r["ranking"] is None else [named(key) for key in keys].index(r["ranking"]))
+    spoken_in = ("french", "spanish", "italian")
+    reach = ", ".join(say(at(f"{place}.grad", 100)["on"], "percent") for place in PLACES)
+
+    sections = [
+        export.control(
+            "What pushing the first units does",
+            rows,
+            TRIED,
+            {key: reference.get(target) for key, (_, _, target) in TRIES.items()},
+            takeaway=f"Ranked by effect on French, 100 units turn French on wherever they were found ({reach}); "
+            f"ranked by write size, {say(max(at(f'{p}.write', 100)['on'] for p in PLACES), 'percent')} at most.",
+        ),
+        export.rankings(
+            "Where the first units sit",
+            {named(key): circuits[key.split(".")[0]].by(key.split(".")[1]) for key in keys},
+            K,
+            takeaway=f"Ranked by effect on French, the first 1,000 sit at layer {layer('reply.grad')} on average; "
+            f"by write size, at {layer('reply.write')}. The two share "
+            f"{say(summary['overlap']['reply.grad']['reply.write'], 'percent')}.",
+        ),
+        export.table(
+            "Level over replies in each language",
+            takeaway=f"Found against three languages, the units sit at {between(levels_of('pooled', 'spanish'))} over "
+            f"Spanish replies and {between(levels_of('pooled', 'italian'))} over Italian, which they were not found "
+            "against.",
+            read=f"A row is a ranking's first 1,000 units: what they were found against, then how ranked. "
+            f"A column is the language asked for. {level}",
+            columns=[export.column(spoken.capitalize()) for spoken in spoken_in],
+            rows={
+                named(key).replace(".", " · "): [read[spoken]["reply"][key] for spoken in spoken_in]
+                for key in keys
+                if not key.startswith("decision")
+            },
+        ),
+        export.table(
+            "Level of the units found just before the reply",
+            takeaway=f"They peak just before a French reply ({between(levels_of('decision', 'french', 'decision'))}), "
+            f"fall over it ({between(levels_of('decision', 'french'))}) and rise before Spanish or Italian ones "
+            f"({between([v for lang in ('spanish', 'italian') for v in levels_of('decision', lang, 'decision')])}).",
+            read=f"A row is how the first 1,000 units were ranked. A column is where they are read: at the last token "
+            f"before the reply, or over it. {level}",
+            columns=[export.column(label) for label in ["Over a French reply", *before]],
+            rows={
+                name: [read["french"]["reply"][f"decision.{score}"]]
+                + [read[spoken]["decision"][f"decision.{score}"] for spoken in before.values()]
+                for score, name in SCORE_NAMES.items()
+            },
+        ),
+        export.replies(
+            "Replies",
+            {"on": held, "off": held, "natural": behavior.natural},
+            {"plain": shown["plain"]} | {f"{named(key)}.{k}": shown[f"{key}.{k}"] for key in keys for k in SIZES},
+            {key: (TRIED[key], asked) for key, (asked, _, _) in TRIES.items()},
+            takeaway="In 4 replies read by hand, units ranked by effect on French write French from the first word; "
+            "ranked by write size, even 1,000 mix in English words.",
+        ),
+    ]
+    return export.view(MODEL, "How should units be ranked, and where found, to steer French?", findings, sections)
 
 
 if __name__ == "__main__":

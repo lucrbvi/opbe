@@ -106,7 +106,6 @@
         {/each}
       </svg>
     {/if}
-    <p class="meta legend">Layers that hold a unit, from left to right · dot: MLP neuron, tile: attention neuron · size: how many units it feeds · filled: among the circuit's first 1,000 by grad · dashed: lowers its target</p>
   </div>
 
   {#if node}
@@ -163,7 +162,6 @@
   .node.dim { opacity: 0.3; }
   .node:focus { outline: none; }
   .node:focus-visible .halo, .halo { fill: color-mix(in oklch, var(--ink) 12%, transparent); }
-  .legend { max-width: 60em; }
   aside { display: grid; gap: var(--s3); align-content: start; min-width: 0; }
   .labels { display: grid; gap: var(--s2); }
   .labels div { display: grid; gap: 2px; padding: var(--s3); border-radius: var(--r-box); background: var(--wash); font: var(--type-small); }

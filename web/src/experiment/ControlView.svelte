@@ -34,7 +34,7 @@
   <Tabs label="What the push is tried on" value={tried} onchange={(key) => { picked = key; }}
     options={section.tries.map((t) => ({ value: t.key, label: t.title }))} />
   <p class="meta">
-    Nothing pushed: {plain ? percent(value(plain) ?? 0) : "–"} show the behaviour, fluency {fixed(value(plain, "_fluency"))}
+    Nothing pushed: {plain ? percent(value(plain) ?? 0) : "–"} show the behaviour{#if value(plain, "_fluency") !== null}, fluency {fixed(value(plain, "_fluency"))}{/if}
     {#if current?.reference !== null && current?.reference !== undefined} · the model's own replies in the condition aimed at: fluency {fixed(current.reference)}{/if}
   </p>
   <div class="scroll">
@@ -59,11 +59,11 @@
                 {@const rate = value(row)}
                 <td class:circuit={c === "circuit"}
                   data-tip-title="{spaced(ranking)}, {NAMES[c]}, first {count(k)}"
-                  data-tip="{rate === null ? '–' : percent(rate)} show the behaviour · fluency {fixed(value(row, '_fluency'))}{value(row, '_unclear') ? ` · ${percent(value(row, '_unclear') ?? 0)} unclear` : ''}">
+                  data-tip="{rate === null ? '–' : percent(rate)} show the behaviour{value(row, '_fluency') === null ? '' : ` · fluency ${fixed(value(row, '_fluency'))}`}{value(row, '_unclear') ? ` · ${percent(value(row, '_unclear') ?? 0)} unclear` : ''}">
                   {#if rate !== null}
                     <span class="rate num">{percent(rate)}</span>
                     <Meter value={rate} label="{percent(rate)} show the behaviour" />
-                    <span class="fluency num">{fixed(value(row, "_fluency"))}</span>
+                    {#if value(row, "_fluency") !== null}<span class="fluency num">{fixed(value(row, "_fluency"))}</span>{/if}
                   {:else}<span class="meta">–</span>{/if}
                 </td>
               {/each}
