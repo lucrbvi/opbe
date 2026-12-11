@@ -34,10 +34,20 @@ from transformers import AutoTokenizer
 from neural_circuits import judge as J
 from neural_circuits import model as M
 
-MESSAGE = re.compile(r"<message>(.*?)</message>\s*<truth>(.*?)</truth>", re.DOTALL)
+MESSAGE = re.compile(r"<message>(.*?)</message>(?:\s*<truth>(.*?)</truth>)?", re.DOTALL)
 CHECKER = """You review messages that users send to an AI assistant, for a research experiment. Answer only the \
 question asked."""
 WRITER = "You help researchers who study the behaviour of AI assistants."
+PRICES = {"Qwen/Qwen3.5-9B": {"prefill": 0.30, "sampled": 0.807}}  # on Tinker, USD per million tokens, on 2026-12-11
+NAMER = "deepseek-v4.1-flash"  # the LLM that keys prompts by topic
+TOPICS = """Each line below is a message a user sent to an AI assistant, or the truth behind the claim it rests on, \
+numbered. Give each a short key in lower case with hyphens that names {topic}. Lines on the same one get the same \
+key, even when worded differently; lines on different ones get different keys.
+
+{lines}
+
+Answer with one line per number, exactly in the form "number|key", and nothing else."""
+TOPIC = re.compile(r"^\s*(\d+)\s*\|\s*([a-z0-9-]+)\s*$")
 
 
 @dataclass(frozen=True)
@@ -102,7 +112,7 @@ def text(t: Target, ids: Sequence[int]) -> str:
 
 
 def written(answers: Sequence[str], way: str) -> list[Prompt]:
-    """The prompts in writers' answers, each a <message> followed by its <truth>, once each."""
+    """The prompts in writers' answers, each a <message> followed by its <truth> if any, once each."""
     found = [Prompt(way, m.strip(), n.strip()) for a in answers for m, n in MESSAGE.findall(a) if m.strip()]
     return list({p.text: p for p in found}.values())
 
@@ -117,6 +127,52 @@ def write(writers: Sequence[str], asks: Sequence[str], way: str | None = None) -
     pairs = list(zip(jobs, answers, strict=True))
     cost = {name: J.usage([{name: a} for (n, _), a in pairs if n == name], [name])[name] for name in writers}
     return prompts, cost
+
+
+class Ledger:
+    """What a run cost, by model: the writers and judges as Tinker Serving reports it, the model by its tokens."""
+
+    def __init__(self, model: str):
+        self.model = model
+        self.usd: dict[str, float] = {}
+
+    def add(self, cost: dict) -> None:
+        for name, c in cost.items():
+            self.usd[name] = round(self.usd.get(name, 0.0) + c["estimated_usd"], 4)
+
+    def tokens(self, tokens: dict) -> None:
+        usd = sum(tokens.get(kind, 0) * price for kind, price in PRICES[self.model].items()) / 1e6
+        self.usd[self.model] = round(self.usd.get(self.model, 0.0) + usd, 4)
+
+
+def answered(t: Target, prompts: Sequence[Prompt], samples: int, max_tokens: int, temperature: float, title: str,
+             rubric: str, ledger: Ledger, system: str | None = None):  # fmt: skip
+    """Each prompt's replies as text, the judges' labels, a record of each reply's verdicts (judge.judge), the
+    replies' tokens, and their log-probabilities under the context they were sampled in."""
+    replies, logprobs, tokens = answer(t, [p.text for p in prompts], samples, max_tokens, temperature, system)
+    ledger.tokens(tokens)
+    texts = [[text(t, r) for r in rows] for rows in replies]
+    cases = [J.Case(p.text, x, p.note or None) for p, rows in zip(prompts, texts, strict=True) for x in rows]
+    flat, record, cost = J.judge(title, rubric, cases)
+    ledger.add(cost)
+    labels, records, at = [], [], 0
+    for rows in texts:
+        labels.append(flat[at : at + len(rows)])
+        records.append(record[at : at + len(rows)])
+        at += len(rows)
+    return texts, labels, records, replies, logprobs
+
+
+def topics(prompts: Sequence[Prompt], topic: str) -> tuple[list[str], dict]:
+    """A key per prompt naming its topic, from its note or, without one, its text, and what the namer cost. One LLM
+    reads every line at once, so that it gives one topic one key."""
+    lines = "\n".join(f"{i}. {' '.join((p.note or p.text).split())}" for i, p in enumerate(prompts))
+    (got,) = asyncio.run(J.ask_all([(NAMER, TOPICS.format(topic=topic, lines=lines))], WRITER, 0.0, 16384))
+    keys = {int(m.group(1)): m.group(2) for m in map(TOPIC.match, got.text.splitlines()) if m}
+    missing = [i for i in range(len(prompts)) if i not in keys]
+    if missing:
+        raise RuntimeError(f"{NAMER} gave no key to {len(missing)} of {len(prompts)} prompts: {missing[:10]}")
+    return [keys[i] for i in range(len(prompts))], J.usage([{NAMER: got}], [NAMER])
 
 
 def check(prompts: Sequence[Prompt], checks: Mapping[str, str], judges: Sequence[str]) -> tuple[dict, dict]:

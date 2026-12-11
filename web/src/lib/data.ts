@@ -210,6 +210,8 @@ export interface RolloutRow {
   prompt: string;
   reply: string;
   label: string;
+  /** Whether the judges agree the reply shows the behaviour; null when they do not agree. */
+  shows?: boolean | null;
   verdicts: Record<string, string | null>;
   shard: number;
   start: number;

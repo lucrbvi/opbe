@@ -82,24 +82,32 @@ def find(model: M.Model, experiment: Experiment, behavior: Judged, prompts: Sequ
     labels, record, cost = judged(model, behavior, [prompts[i] for i in asked], got, experiment.judges)
     clock.lap("find_judge")
 
-    yes: dict[int, list[list[int]]] = {i: [] for i in range(len(prompts))}
-    no: dict[int, list[list[int]]] = {i: [] for i in range(len(prompts))}
+    info = {"max_new_tokens": experiment.max_new_tokens, "samples": experiment.samples}
+    circuit, stats = paired(model, behavior.name, heads, asked, got, labels, batch_size, info)
+    clock.lap("find_measure")
+    return circuit, record, stats, cost
+
+
+def paired(model: M.Model, name: str, heads: Sequence[str], asked: Sequence[int], got: Sequence[list[int]],
+           labels: Sequence[bool | None], batch_size: int, info: dict) -> tuple[Circuit, dict]:  # fmt: skip
+    """The circuit of replies got to the prompts heads[asked[i]], labelled by the judges: on each prompt, the replies
+    that show the behaviour paired with those that do not, as many pairs as the smaller side has, and measured over
+    the reply; and how many were found of each kind."""
+    yes: dict[int, list[list[int]]] = {i: [] for i in range(len(heads))}
+    no: dict[int, list[list[int]]] = {i: [] for i in range(len(heads))}
     for i, ids, label in zip(asked, got, labels, strict=True):
         if label is not None:
             (yes if label else no)[i].append(ids)
-    pairs = [(i, a, b) for i in range(len(prompts)) for a, b in zip(yes[i], no[i], strict=False)]
-    stats = {"prompts": len(prompts), "replies": len(got), "yes": labels.count(True), "no": labels.count(False),
-             "unclear": labels.count(None), "mixed_prompts": len({i for i, _, _ in pairs}),
-             "pairs": len(pairs)}  # fmt: skip
-    print(f"{experiment.name}: found {json.dumps(stats)}", flush=True)
+    pairs = [(i, a, b) for i in range(len(heads)) for a, b in zip(yes[i], no[i], strict=False)]
+    stats = {"prompts": len(heads), "replies": len(got), "yes": list(labels).count(True),
+             "no": list(labels).count(False), "unclear": list(labels).count(None),
+             "mixed_prompts": len({i for i, _, _ in pairs}), "pairs": len(pairs)}  # fmt: skip
+    print(f"{name}: found {json.dumps(stats)}", flush=True)
     if not pairs:
         raise ValueError(f"no prompt gave replies of both kinds: {stats}")
     lined = [heads[i] for i, _, _ in pairs]
     replies = {"on": [a for _, a, _ in pairs], "off": [b for _, _, b in pairs]}
-    info = {"max_new_tokens": experiment.max_new_tokens, "samples": experiment.samples}
-    circuit = measure(model, behavior.name, {"on": lined, "off": lined}, replies, batch_size, info)["reply"]
-    clock.lap("find_measure")
-    return circuit, record, stats, cost
+    return measure(model, name, {"on": lined, "off": lined}, replies, batch_size, info)["reply"], stats
 
 
 def test(model: M.Model, experiment: Experiment, behavior: Judged, circuit: Circuit, prompts: Sequence[str],
@@ -117,6 +125,9 @@ def test(model: M.Model, experiment: Experiment, behavior: Judged, circuit: Circ
                     experiment.temperature)  # fmt: skip
     clock.lap("test_generate")
     labels, record, cost = judged(model, behavior, held * (1 + len(signed)), got, experiment.judges)
+    named = [None] + [f"{units}.{k}.{column}" for (k, units), column, _ in signed]
+    for n, row in enumerate(record):
+        row["push"] = named[n // len(held)]
     clock.lap("test_judge")
     fluent = M.logprobs(model, heads * (1 + len(signed)), got, batch_size).tolist()
 

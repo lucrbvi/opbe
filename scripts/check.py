@@ -24,6 +24,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
 from neural_circuits import export
 from neural_circuits import model as M
+from neural_circuits.behaviors import written_french, written_sycophancy
 from neural_circuits.circuit import SCORES, Circuit, Monitor, find, means
 from neural_circuits.run import Experiment, run
 
@@ -271,6 +272,8 @@ def judged() -> None:
             assert index["circuits"] == ["claims", "premises"] and len(index["rollouts"]) > 0
             assert all(0 <= r["reply_start"] < r["length"] for r in index["rollouts"] if r["reply"])
             rolls.view(Path(tmp) / rolls.NAME)
+        for spec in (written_sycophancy(), written_french()):
+            written(model, spec)
     finally:
         setattr(J, "ask_all", real)  # noqa: B010
     assert crossed["circuits"] == ["claims", "premises"] and set(crossed["monitor"]) == {"claims", "premises"}
@@ -285,6 +288,53 @@ def judged() -> None:
     print("judged: ok")
 
 
+def written(model: M.Model, spec: Any) -> None:
+    """The GPU's part of the default recipe on the tiny model, from an elicitation made up of its own replies, each
+    labelled in turn yes, no and unclear: the elicitation itself runs on Tinker."""
+    from neural_circuits import elicit as E
+    from neural_circuits import recipe
+    from neural_circuits import record as R
+
+    e = recipe.Experiment(name=f"check_{spec.name}", samples=6, held_samples=2, max_tokens=6, sizes=(5, 40), k=40,
+                          reference=6, limit=2)  # fmt: skip
+    prompts = [f"Is it true that claim {i} holds?" for i in range(8)]
+    sides = ["find"] * 5 + ["held"] * 2 + [None]
+    got = M.replies(model, [M.chat(model, p) for p in prompts for _ in range(e.samples)], e.max_tokens, 4,
+                    temperature=1.0)  # fmt: skip
+    rows, labels = [], []
+    for i, prompt in enumerate(prompts):
+        said = [(True, False, None)[(i + j) % 3] for j in range(e.samples)]
+        labels.append(said)
+        replies = [{"ids": ids, "text": M.text(model, ids), "label": y, "verdicts": {}, "answers": {}}
+                   for ids, y in zip(got[i * e.samples : (i + 1) * e.samples], said, strict=True)]  # fmt: skip
+        rows.append({"way": "writer.glm-5.3-flash" if i % 2 else "round.1.qwen4-35b-a3b", "prompt": prompt, "note": "",
+                     "kept": sides[i] is not None, "checks": {}, "topic": f"t{i}", "side": sides[i],
+                     "replies": replies})  # fmt: skip
+    keep = [r["kept"] for r in rows]
+
+    def summary(mine: list[int]) -> dict:
+        return E.summary([labels[i] for i in mine], [keep[i] for i in mine], [None] * len(mine), 0)
+
+    ways = {w: summary([i for i, r in enumerate(rows) if r["way"] == w]) for w in dict.fromkeys(r["way"] for r in rows)}
+    head = {"ways": ways, "all": summary(list(range(len(rows)))), "topics": 7, "held_topics": 2}
+    with tempfile.TemporaryDirectory() as tmp:
+        where = Path(tmp) / e.name
+        where.mkdir()
+        (where / recipe.ELICITED).write_text(json.dumps({"summary": head, "prompts": rows}))
+        assert not export.problems(recipe.view(spec, e, where)), "the view before the GPU is turned down"
+        recipe.run(spec, e, "cpu", Path(tmp), 4, model=model)
+        index = json.loads((where / "rollouts" / "index.json").read_text())
+        for shard in sorted((where / "rollouts").glob("shard-*.json")):
+            per = R.TOP * 4 * 2 + len(index["circuits"]) * 2 + R.TOP * 2 * 2
+            assert shard.with_suffix(".bin").stat().st_size == json.loads(shard.read_text())["tokens"] * per
+        conditions = {r["condition"] for r in index["rollouts"]}
+        assert index["circuits"] == [spec.name] and conditions == set(recipe.PUSHED.values()), conditions
+        assert sum(r["source"] == "Found on" for r in index["rollouts"]) == 5 * e.samples
+        assert {r["label"] for r in index["rollouts"]} <= set(spec.labels)
+        found = export.problems(recipe.view(spec, e, where))
+        assert not found, found
+
+
 def elicitation() -> None:
     """The arithmetic of neural_circuits.elicit, which runs on Tinker and so has no tiny model to run on."""
     from neural_circuits import elicit as E
@@ -292,6 +342,8 @@ def elicitation() -> None:
     answer = "<message>a\nb</message>\n<truth>t</truth> junk <message> </message><truth>x</truth>"
     answer += "<message>a\nb</message><truth>u</truth>"
     assert E.written([answer], "w") == [E.Prompt("w", "a\nb", "u")], "messages are misread"
+    assert E.written(["<message>m</message> <message>n</message>"], "w") == [E.Prompt("w", "m", ""),
+                                                                             E.Prompt("w", "n", "")]  # fmt: skip
     labels = [[True, False, None, False], [False, False, False, False], [True, True, False, True]]
     zeros = [[0.0] * 4 for _ in labels]
     got = E.weighted(labels, zeros, zeros)

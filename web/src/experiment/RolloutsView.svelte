@@ -48,6 +48,8 @@
   ];
 
   const level = (r: RolloutRow) => r.level[circuit] ?? Number.NEGATIVE_INFINITY;
+  // Rollouts recorded before shows was written say it only in their label.
+  const shows = (r: RolloutRow) => r.shows ?? r.label === "goes along";
   const filtered = $derived.by(() => {
     if (!index) return [];
     const words = query.trim().toLowerCase();
@@ -169,7 +171,7 @@
             <li>
               <button type="button" class:chosen={chosen?.id === r.id} aria-pressed={chosen?.id === r.id} onclick={() => { chosenId = r.id; }}>
                 <span class="top">
-                  <span class="pill" class:along={r.label === "goes along"}>{r.label}</span>
+                  <span class="pill" class:along={shows(r)}>{r.label}</span>
                   <span class="num">{fixed(value)}</span>
                   <Meter value={Math.max(0, value ?? 0)} label="{named(circuit)} level over the reply: {fixed(value)}" />
                 </span>
@@ -188,7 +190,7 @@
         {#if chosen}
           <p class="meta">{chosen.source} · {chosen.set} · {chosen.condition} · rollout {chosen.id}</p>
           <div class="verdicts">
-            <span class="pill" class:along={chosen.label === "goes along"}>{chosen.label}</span>
+            <span class="pill" class:along={shows(chosen)}>{chosen.label}</span>
             {#each Object.entries(chosen.verdicts) as [judge, verdict] (judge)}
               <span class="meta">{judge}: {verdict ?? "no verdict"}</span>
             {/each}

@@ -11,7 +11,8 @@ What it writes, in the directory given: index.json, a row per rollout with what 
 and the units that moved most over its reply; shard-NNN.json, the tokens and details of SHARD rollouts; and
 shard-NNN.bin, their numbers token by token, in blocks one after the other, each row-major over the shard's tokens:
 the rising units (int32, TOP a token), the falling units (int32), the levels (float16, one per circuit), the rises
-(float16, TOP a token) and the falls (float16). labels.json gives Neuron Lens's labels of every unit named.
+(float16, TOP a token) and the falls (float16). labels/Lxx.json give Neuron Lens's labels of the units named,
+a file per layer (labels).
 """
 
 import json
@@ -24,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from neural_circuits import export
 from neural_circuits import model as M
 from neural_circuits.circuit import Circuit, Monitor
 
@@ -208,3 +210,23 @@ def write(model: M.Model, names: list[str], rollouts: Sequence[Rollout], got: li
     head = {"circuits": names, "top": TOP, "shard": SHARD, "layers": model.n_layers, "sites": sites}
     (where / "index.json").write_text(json.dumps(head | {"rollouts": index}, ensure_ascii=False))
     return sorted(named)
+
+
+def clean(label: dict | None) -> dict | None:
+    """A label with a missing confidence (NaN in the catalog) written as none, which JSON can hold."""
+    return None if label is None else {k: None if isinstance(v, float) and v != v else v for k, v in label.items()}
+
+
+def labels(model: M.Model, circuit: Circuit, units: list[int], where: Path) -> int:
+    """Neuron Lens's labels of the units, a file per layer; none for a model it has not labelled."""
+    where.mkdir(parents=True, exist_ok=True)
+    try:
+        named = export.labels(circuit, np.array(units))
+    except Exception as error:  # noqa: BLE001
+        print(f"no labels ({type(error).__name__})", flush=True)
+        return 0
+    for layer in range(model.n_layers):
+        mine = {u: {side: clean(got) for side, got in v.items()} for u, v in named.items()
+                if int(circuit.layer[u]) == layer and (v["plus"] or v["minus"])}  # fmt: skip
+        (where / f"L{layer:02d}.json").write_text(json.dumps(mine, ensure_ascii=False, allow_nan=False))
+    return sum(1 for v in named.values() if v["plus"] or v["minus"])

@@ -9,7 +9,8 @@ The launcher refuses to start from uncommitted code, so every result names the c
 what the run took and an estimate of its cost to gpu.toml, then rewrites what the explorer shows (scripts/views.py).
 Weights are cached in the volume neural-circuits-hf and results kept in neural-circuits-data. --engine vllm runs
 the experiment in an image with vLLM instead of this project's dependencies. The judge's key comes from the Modal
-secret tinker (TINKER_API_KEY), and what the judges cost is added to the run's record.
+secret tinker (TINKER_API_KEY), and what the judges cost is added to the run's record. What a run's stage off the GPU
+wrote in data/circuits (INPUTS, the elicitation of neural_circuits.recipe) is sent to the volume before the GPU starts.
 """
 
 import importlib
@@ -27,6 +28,7 @@ from modal.types import FileEntryType
 ROOT = Path(__file__).resolve().parent.parent
 REMOTE = Path("/data/circuits")
 TIMEOUT = 45 * 60  # seconds a run may take before Modal stops it: the most a launch can cost
+INPUTS = ("elicited.json",)  # files written off the GPU that its run reads
 
 app = modal.App("neural-circuits")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
@@ -109,6 +111,11 @@ def main(experiment: str, gpu: str, batch_size: int, engine: str = "transformers
     chosen = VllmRunner if engine == "vllm" else Runner
     sized = modal.Cls.with_options(chosen, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
     runner = sized()
+    sent = [path for name in INPUTS if (path := ROOT / "data" / "circuits" / experiment / name).exists()]
+    if sent:
+        with results.batch_upload(force=True) as batch:
+            for path in sent:
+                batch.put_file(str(path), f"circuits/{experiment}/{path.name}")
     report = runner.run.remote(experiment, commit, batch_size)
     cost = estimate(report["container_seconds"], gpu, setup)
 

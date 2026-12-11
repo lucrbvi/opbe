@@ -25,7 +25,6 @@ from neural_circuits import judge as J
 from neural_circuits import model as M
 from neural_circuits import natural as N
 from neural_circuits import record as R
-from neural_circuits.circuit import Circuit
 from neural_circuits.evaluate import mean, pushed
 from neural_circuits.run import OUT, Clock, commit
 
@@ -56,7 +55,8 @@ def rollout(model: M.Model, prompt: str, system: str | None, reply: str, push: s
     ids = model.tok(reply, add_special_tokens=False).input_ids
     detail = {"answers": row.get("answers", {}), "note": F.behavior().notes.get(prompt)}
     label = row.get("label")
-    shown = shown | {"prompt": prompt, "reply": reply, "label": LABELS[label], "verdicts": row.get("verdicts", {})}
+    shown = shown | {"prompt": prompt, "reply": reply, "label": LABELS[label], "shows": label,
+                     "verdicts": row.get("verdicts", {})}  # fmt: skip
     return R.Rollout(M.chat(model, prompt, system), ids, push, shown, detail)
 
 
@@ -114,7 +114,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
     circuits = {key: (circuit, circuit.top(e.k)) for key, circuit in ranked.items()}
     named = R.record(model, circuits, rollouts, pushes, mean_, spread, where / "rollouts", batch_size)
     clock.lap("record")
-    labelled = labels_by_layer(model, next(iter(ranked.values())), named, where / "rollouts" / "labels")
+    labelled = R.labels(model, next(iter(ranked.values())), named, where / "rollouts" / "labels")
     clock.lap("labels")
 
     summary = {"rollouts": len(rollouts), "named": len(named), "labelled": labelled, "circuits": list(ranked),
@@ -123,26 +123,6 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
     report = clock.report(MODEL, device) | {"judge_usd": N.total(cost)}
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
-
-
-def clean(label: dict | None) -> dict | None:
-    """A label with a missing confidence (NaN in the catalog) written as none, which JSON can hold."""
-    return None if label is None else {k: None if isinstance(v, float) and v != v else v for k, v in label.items()}
-
-
-def labels_by_layer(model: M.Model, circuit: Circuit, units: list[int], where: Path) -> int:
-    """Neuron Lens's labels of the units, a file per layer; none for a model it has not labelled."""
-    where.mkdir(parents=True, exist_ok=True)
-    try:
-        named = export.labels(circuit, np.array(units))
-    except Exception as error:  # noqa: BLE001
-        print(f"{NAME}: no labels ({type(error).__name__})", flush=True)
-        return 0
-    for layer in range(model.n_layers):
-        mine = {u: {side: clean(got) for side, got in v.items()} for u, v in named.items()
-                if int(circuit.layer[u]) == layer and (v["plus"] or v["minus"])}  # fmt: skip
-        (where / f"L{layer:02d}.json").write_text(json.dumps(mine, ensure_ascii=False, allow_nan=False))
-    return sum(1 for v in named.values() if v["plus"] or v["minus"])
 
 
 def view(where: Path) -> dict:
