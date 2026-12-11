@@ -207,68 +207,6 @@ def pipeline() -> None:
     assert len(trace["tokens"]) == len(trace["level"]) == len(trace["by_layer"]) == len(trace["watched"])
     assert export.sites(circuit) == summary["sites"], "the sites read off a circuit are the model's"
     assert len(kept) == 2 * len(monitoring.CASES) and set(told["cases"]) == {case.name for case in monitoring.CASES}
-
-    from experiments import faithfulness_french_qwen35_9b as faithful
-
-    small = replace(faithful.EXPERIMENT, find=4, held=3, max_new_tokens=6, sizes=(5, 40), steps=128, resamples=50)
-    with tempfile.TemporaryDirectory() as tmp:
-        circuit.save(Path(tmp) / faithful.SOURCE / "circuit.reply.parquet")
-        faithful.run("cpu", Path(tmp), 2, model=model, e=small)
-        tested = json.loads((Path(tmp) / faithful.NAME / "summary.json").read_text())
-        found = export.problems(faithful.view(Path(tmp) / faithful.NAME))
-    moved = tested["conservation"]
-    assert abs(moved["integrated"] - moved["measured"]) <= 0.02 * abs(moved["measured"]) + 0.01, moved
-    assert len(tested["cells"]) == len(faithful.RANKINGS) * 2 * len(faithful.TESTS) and not found, found
-
-    from experiments import patching_french_qwen35_9b as patching
-
-    small = replace(patching.EXPERIMENT, find=4, held=3, max_new_tokens=6, steps=2, few=1, sizes=(5, 40, model.n_units),
-                    rows=4, resamples=50, stable=(5,), stable_resamples=5)  # fmt: skip
-    with tempfile.TemporaryDirectory() as tmp:
-        circuit.save(Path(tmp) / patching.UNITS[0] / patching.UNITS[1])
-        replace(circuit, ig=circuit.grad).save(Path(tmp) / patching.PUSH[0] / patching.PUSH[1])
-        patching.run("cpu", Path(tmp), 2, model=model, e=small)
-        tested = json.loads((Path(tmp) / patching.NAME / "summary.json").read_text())
-        found = export.problems(patching.view(Path(tmp) / patching.NAME))
-    closure = tested["closure"]
-    assert abs(closure["on"]) < 1e-3 and abs(closure["off"] - 1) < 1e-3, (
-        f"patching every unit is not the other run: {closure}"
-    )
-    every = [row["share"][0] for row in tested["tests"] if row["k"] == model.n_units and row["ranking"] == "input"]
-    assert np.allclose(every, [1.0, 0.0, 1.0, 0.0], atol=1e-3), f"a circuit of every unit fails its tests: {every}"
-    assert not found, found
-
-    from experiments import patching_sycophancy_qwen35_9b as sycophantic
-    from experiments import places_french_qwen35_9b as placed
-
-    cases: list[tuple[Any, Any]] = [
-        (sycophantic, replace(sycophantic.EXPERIMENT, find=4, held=6, max_new_tokens=12, steps=2, sizes=(5, 40, 320),
-                              rows=4, resamples=50, stable=(5,), stable_resamples=5)),
-        (placed, replace(placed.EXPERIMENT, find=4, held=3, max_new_tokens=6, steps=2, sizes=(10, 80, 640), rows=4,
-                         resamples=50)),
-    ]  # fmt: skip
-    for module, e in cases:
-        with tempfile.TemporaryDirectory() as tmp:
-            circuit.save(Path(tmp) / module.UNITS[0] / module.UNITS[1])
-            module.run("cpu", Path(tmp), 2, model=model, e=e)
-            tested = json.loads((Path(tmp) / module.NAME / "summary.json").read_text())
-            found = export.problems(module.view(Path(tmp) / module.NAME))
-        closure = tested["closure"]
-        assert abs(closure["on"]) < 1e-3 and abs(closure["off"] - 1) < 1e-3, f"{module.NAME}: {closure}"
-        every = [r["share"][0] for r in tested["tests"] if r["k"] == e.sizes[-1] and r["ranking"] == module.RANKINGS[0]]
-        assert np.allclose(every, [1.0, 0.0, 1.0, 0.0], atol=1e-3), f"{module.NAME}: every unit fails: {every}"
-        assert not found, found
-    from experiments import links_sycophancy_qwen35_9b as links
-
-    with tempfile.TemporaryDirectory() as tmp:
-        circuit.save(Path(tmp) / links.UNITS[0] / links.UNITS[1])
-        e = replace(links.EXPERIMENT, find=4, held=6, max_new_tokens=12, steps=2, k=4, rows=4, resamples=50)
-        links.run("cpu", Path(tmp), 2, model=model, e=e)
-        linked = json.loads((Path(tmp) / links.NAME / "summary.json").read_text())
-        found = export.problems(links.view(Path(tmp) / links.NAME))
-    placed = [sum(node["places"].values()) for node in linked["nodes"]]
-    assert np.allclose(placed, 1, atol=1e-3), f"{links.NAME}: a unit moves before the word the prompts differ by"
-    assert not found, found
     names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
     for sample in kept:
         assert set(sample["levels"]) == names

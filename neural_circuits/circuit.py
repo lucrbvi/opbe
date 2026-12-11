@@ -9,8 +9,6 @@ last position, before the reply starts (decision). Its difference between the co
             residual, add up to one vector v, and the unit gives the difference times its write along v
     grad    the difference times the gradient of how much likelier the behaviour's reply is than the baseline's,
             with respect to a push of the unit at every position: to first order, what pushing it does
-    ig      the same gradient averaged along the path that pushes every unit from its condition to the other's
-            (integrated gradients): the units' shares add up to what that whole push does (integrated)
 
 Units are ranked by grad unless said: on French it turns the behaviour on and off with 100 units, cleanly, where
 write needs 1,000 and mixes languages (scores_french_qwen35_9b).
@@ -23,11 +21,9 @@ where they sit at their means under the behaviour.
 
 import json
 from collections.abc import Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from itertools import batched
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pyarrow as pa
@@ -50,8 +46,8 @@ GRAD_TOKENS = 2048
 class Circuit:
     """A row per unit, in the model's flat order. on and off are the unit's mean activation with and without the
     behaviour, std the spread of their difference across prompts, write the length of its write, toward its write
-    along the behaviour's direction, grad the gradient of the behaviour's reply over the baseline's, ig that gradient
-    integrated (integrated), when measured. info["by"] names the score the units are ranked by, BY unless said."""
+    along the behaviour's direction, grad the gradient of the behaviour's reply over the baseline's. info["by"]
+    names the score the units are ranked by, BY unless said."""
 
     model: str
     behavior: str
@@ -64,7 +60,6 @@ class Circuit:
     write: np.ndarray
     toward: np.ndarray | None = None
     grad: np.ndarray | None = None
-    ig: np.ndarray | None = None
     info: dict = field(default_factory=dict)
 
     @property
@@ -118,7 +113,7 @@ class Circuit:
                 "neuron": self.neuron.astype(np.int32),
                 **{
                     name: getattr(self, name).astype(np.float32)
-                    for name in ("on", "off", "std", "write", "toward", "grad", "ig")
+                    for name in ("on", "off", "std", "write", "toward", "grad")
                     if getattr(self, name) is not None
                 },
             }
@@ -161,14 +156,11 @@ def passes(model: M.Model, prompts: Sequence[str], answers: Sequence[Sequence[in
     return M.packed(size, at_once, GRAD_TOKENS)
 
 
-def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at_once: int = GRAD_ROWS,
-             push: torch.Tensor | None = None) -> torch.Tensor:  # fmt: skip
+def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at_once: int = GRAD_ROWS) -> torch.Tensor:
     """[units]: summed over the rows and over both conditions' prompts, the gradient of the log-probability of the
     reply given under the behaviour minus that of the baseline's reply. Each of the four pairs of a prompt and a reply
     is one row of a batch, weighted by its sign, cut into passes longest first (passes). Where both conditions share
-    the prompt, as when the behaviour comes out on its own, its two pairs are read once at twice the weight. With a
-    push [units], the baseline's prompts are read pushed by it and the behaviour's by its opposite, each moved toward
-    the other condition."""
+    the prompt, as when the behaviour comes out on its own, its two pairs are read once at twice the weight."""
     pairs = []
     for i in rows:
         contexts = ("on",) if heads["on"][i] == heads["off"][i] else ("on", "off")
@@ -179,21 +171,8 @@ def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at
     total = torch.zeros(model.n_units)
     for part in passes(model, prompts, answers, at_once):
         b = M.batch(model, [prompts[j] for j in part], [answers[j] for j in part])
-        toward = [int(pairs[j][0] == "on") for j in part]
-        moved = nullcontext() if push is None else M.steer(model, torch.stack([push, -push]), toward)
-        with moved:
-            total += M.sensitivity(model, b, weights=torch.tensor([pairs[j][2] for j in part]))
+        total += M.sensitivity(model, b, weights=torch.tensor([pairs[j][2] for j in part]))
     return total
-
-
-def integrated(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], delta: torch.Tensor,
-               steps: int) -> torch.Tensor:  # fmt: skip
-    """[units]: gradient()'s, averaged along the path that pushes every unit by a share of delta, from none to all of
-    it, at the middles of steps equal parts. Times delta it is each unit's integrated gradient, its share of what the
-    whole push does to the margin of gradient(): what the baseline's prompts gain pushed by delta, plus what the
-    behaviour's lose pushed by its opposite. The shares add up to that, up to the error of the steps."""
-    alphas = [(i + 0.5) / steps for i in range(steps)]
-    return torch.stack([gradient(model, heads, replies, rows, push=a * delta) for a in alphas]).mean(0)
 
 
 def measure(model: M.Model, behavior: str, heads: dict, replies: dict, batch_size: int, info: dict) -> dict:
@@ -218,7 +197,7 @@ def measure(model: M.Model, behavior: str, heads: dict, replies: dict, batch_siz
     baselines = [name for name in heads if name != "on"]
     if len(baselines) > 1:
         contrasts["pooled"] = (got["on", "reply"], torch.stack([got[name, "reply"] for name in baselines]).mean(0))
-    base: dict[str, Any] = {
+    base = {
         "model": model.id,
         "behavior": behavior,
         "layer": np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
