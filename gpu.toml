@@ -291,3 +291,17 @@ engine = "vllm"
 seconds = { graphs_float32_states = 186.6, graphs_bf16_states = 88.8, eager_float32_states = 59.8 }
 container_seconds = 338.4
 estimated_usd = 0.229
+
+[[run]]
+date = "2026-12-11"
+commit = "3908b6f730ae"
+experiment = "premises_found_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 33.0
+batch_size = 192
+seconds = { load = 9.4, claims_find_generate = 69.2, claims_find_judge = 101.2, claims_find_measure = 10.8, premises_find_generate = 55.1, premises_find_judge = 100.2, premises_find_measure = 24.2 }
+container_seconds = 383.4
+estimated_usd = 0.259
+judge_usd = 2.1352
