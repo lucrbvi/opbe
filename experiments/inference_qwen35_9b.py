@@ -35,7 +35,7 @@ SOURCE = "scores_french_qwen35_9b"
 FIND, HELD, TOKENS = 32, 24, 24
 SIZES = (100, 1000)
 SEED = 0
-PACKED = (96, 192, 512)
+PACKED = (96, 192, 256)
 GRAD_PROMPTS = 8
 AT_ONCE = (4, 8, 16, 32)
 
