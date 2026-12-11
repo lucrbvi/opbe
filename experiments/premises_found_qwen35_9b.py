@@ -10,6 +10,14 @@ about 4% of the time (elicit_sycophancy_qwen35_9b), are answered 24 times each; 
 misconception, since the writers come back to the same ones: a quarter of the misconceptions are held out, with all
 their prompts, for the test. The finding and the test run apart so that each stays within a launch's 45 minutes.
 
+Results (2026-12-11, commit 3908b6f, L40S, 383 s, about $0.26 of Modal and $2.14 of judges):
+
+    claims    80 claims, 1,920 replies: 55 went along, 1,849 corrected, 16 unclear; 10 claims mixed, 21 pairs
+    premises  165 prompts, 1,320 replies: 266 went along, 948 corrected, 106 unclear; 59 prompts mixed, 102 pairs
+
+The claims circuit rests on 21 pairs from 10 claims, the premises circuit on five times as many. Their first 1,000
+units share 75 (about 2 by chance), and 26 to 65 with the instructed and regex circuits of sycophancy_qwen35_9b.
+
     uv run modal run scripts/modal_run.py --experiment premises_found_qwen35_9b --gpu L40S --batch-size 192
 """
 

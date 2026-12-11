@@ -253,6 +253,11 @@ def forward(model: Model, b: Batch, keep: int = 0) -> torch.Tensor:
     return model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=keep).logits
 
 
+# Reply positions whose logits a pass of logprobs holds: in float32 on Qwen3.5's 248k-token vocabulary, 4,096 take
+# 4 GB, and 192 replies of 96 tokens took 17 GB and ran out of memory on L40S.
+LOGIT_TOKENS = 4096
+
+
 def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
     """[batch] each reply's summed log-probability and its number of tokens. Only the logits that predict a reply
     token are computed: the replies end every row, after the left padding."""
@@ -350,10 +355,20 @@ def replies(
 
 
 def logprobs(model: Model, prompts: Sequence[str], answers: Sequence[Sequence[int]], batch_size: int) -> torch.Tensor:
-    """[prompts]: each reply's mean log-probability per token after its prompt, NaN for an empty reply; batch_size
-    at a time, longest first."""
+    """[prompts]: each reply's mean log-probability per token after its prompt, NaN for an empty reply; longest reply
+    first, at most batch_size rows a pass and at most LOGIT_TOKENS reply positions unless a single reply holds more."""
     out = torch.full((len(prompts),), torch.nan)
-    for chunk in batched(longest_first(prompts, answers), batch_size):
+    chunks: list[list[int]] = []
+    for i in sorted(range(len(prompts)), key=lambda i: -len(answers[i])):
+        if (
+            chunks
+            and len(chunks[-1]) < batch_size
+            and (len(chunks[-1]) + 1) * len(answers[chunks[-1][0]]) <= LOGIT_TOKENS
+        ):
+            chunks[-1].append(i)
+        else:
+            chunks.append([i])
+    for chunk in chunks:
         with torch.no_grad():
             total, count = reply_logprobs(model, batch(model, [prompts[i] for i in chunk], [answers[i] for i in chunk]))
         out[list(chunk)] = torch.where(count > 0, total / count.clamp_min(1), torch.nan).cpu()

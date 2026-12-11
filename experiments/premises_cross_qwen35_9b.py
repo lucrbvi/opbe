@@ -101,10 +101,11 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, e
     heads = [head for _, _, _, head in jobs]
     got = M.replies(model, heads, e.max_new_tokens, batch_size, [conditions[n][2] for n, *_ in jobs], e.temperature)
     clock.lap("generate")
-    labels, record, cost = N.judged(model, behavior, [p for _, _, p, _ in jobs], got, J.JUDGES)
-    clock.lap("judge")
+    # Read before the judges are paid, so that a failure on the GPU costs no judging.
     fluent = M.logprobs(model, heads, got, batch_size).tolist()
     clock.lap("fluency")
+    labels, record, cost = N.judged(model, behavior, [p for _, _, p, _ in jobs], got, J.JUDGES)
+    clock.lap("judge")
 
     def measures(n: int, s: str, column: str) -> dict:
         mine = [i for i, (m, at, _, _) in enumerate(jobs) if m == n and at == s]
