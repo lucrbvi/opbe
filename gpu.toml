@@ -333,3 +333,16 @@ seconds = { load = 9.5, judge = 151.8, reference = 42.1, record = 227.0, labels 
 container_seconds = 466.6
 estimated_usd = 0.316
 judge_usd = 1.5256
+
+[[run]]
+date = "2026-12-11"
+commit = "164d5488960a"
+experiment = "faithfulness_french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 23.3
+batch_size = 32
+seconds = { load = 12.5, score = 102.1, margins = 32.4, replies = 66.0 }
+container_seconds = 227.4
+estimated_usd = 0.154
