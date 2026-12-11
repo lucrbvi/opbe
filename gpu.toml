@@ -72,6 +72,16 @@ peak_gpu_gb_at_96 = 22.0
 first_pass_seconds = 55
 verdict = "Launch with --batch-size 96: generation, most of a run's time, gets 1.66 times faster than the runs so far, and the card keeps 26 GB to spare. The fast kernels alone give 1.14 to 1.5 times; their first pass in a container compiles and tunes them, which Triton's cache in the volume mostly saves after the first run."
 
+# Packing the control cells and updating the recurrent states in place, measured on 2026-12-11 with
+# inference_qwen35_9b on an L40S (one ranking's 18 cells of 24 replies). Runs from commit c525ea0 on use both.
+[inference."Qwen3.5-9B".L40S]
+control_cells_seconds = { cell_by_cell = [23.4, 28.9], packed_96 = [16.1, 14.9], packed_192 = [16.4, 12.6], packed_256 = [15.2, 15.0] }
+peak_gpu_gb = { packed_96 = 22.7, packed_192 = 28.6, packed_256 = 32.6, packed_504 = "out of memory" }
+states_seconds_216_replies = { copied = 4.77, in_place = 4.00 }
+gradient_seconds_8_prompts = { rows_4 = 1.81, rows_8 = 0.97, rows_16 = 0.63, rows_32 = 0.61 }
+static_cache_cuda_graphs = { dynamic_seconds = 1.90, static_seconds = 1.83, compile_seconds = 42, pushes_apply = false }
+verdict = "Launch with --batch-size 192 now that every cell of a table shares the batches; 96 to 256 are within the noise between containers (15 to 20%). Decoding is bound by moving the Gated DeltaNet states (48 MB a sequence in float32), not by Python, which is why CUDA graphs gave 4% and why larger batches stop helping."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
@@ -227,3 +237,16 @@ batch_size = 96
 seconds = { load = 10.4, warm = 5.3, cell_by_cell = 23.4, packed = 47.7, profile = 23.4, static = 49.6, gradient = 7.2 }
 container_seconds = 175.0
 estimated_usd = 0.118
+
+[[run]]
+date = "2026-12-11"
+commit = "c525ea07b662"
+experiment = "inference_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 29.4
+batch_size = 192
+seconds = { load = 11.1, warm = 5.2, cell_by_cell = 28.9, packed = 42.4, profile = 27.0, in_place = 8.8, gradient = 13.3 }
+container_seconds = 148.1
+estimated_usd = 0.1
