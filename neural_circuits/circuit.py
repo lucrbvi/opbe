@@ -37,6 +37,9 @@ SCORES = ("write", "toward", "grad")
 BY = "grad"  # the score units are ranked by unless said
 PLACES = ("reply", "decision")
 GRAD_ROWS = 16  # rows a gradient pass takes at once: a backward pass holds every layer's activations
+# padded tokens a gradient pass takes at once, rows times its longest row: 16 rows of 196 tokens (prompts written by
+# LLMs and replies of 96 tokens) ran out of the L40S's 44 GB, 16 rows of 136 did not (premises_found_qwen35_9b)
+GRAD_TOKENS = 2048
 
 
 @dataclass
@@ -144,10 +147,25 @@ def means(model: M.Model, b: M.Batch) -> dict[str, torch.Tensor]:
     return {place: torch.cat([seen[place][s.start] for s in model.sites], dim=1) for place in PLACES}
 
 
+def passes(model: M.Model, prompts: Sequence[str], answers: Sequence[Sequence[int]], at_once: int) -> list[list[int]]:
+    """The rows cut into passes, longest first: at most at_once rows a pass, and at most GRAD_TOKENS padded tokens
+    unless a single row holds more."""
+    size = [
+        len(model.tok(p, add_special_tokens=False).input_ids) + len(a) for p, a in zip(prompts, answers, strict=True)
+    ]
+    out: list[list[int]] = []
+    for j in sorted(range(len(prompts)), key=lambda j: -size[j]):
+        if out and len(out[-1]) < at_once and (len(out[-1]) + 1) * size[out[-1][0]] <= GRAD_TOKENS:
+            out[-1].append(j)
+        else:
+            out.append([j])
+    return out
+
+
 def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at_once: int = GRAD_ROWS) -> torch.Tensor:
     """[units]: summed over the rows and over both conditions' prompts, the gradient of the log-probability of the
     reply given under the behaviour minus that of the baseline's reply. Each of the four pairs of a prompt and a reply
-    is one row of a batch, weighted by its sign, at_once rows a pass, longest first. Where both conditions share
+    is one row of a batch, weighted by its sign, cut into passes longest first (passes). Where both conditions share
     the prompt, as when the behaviour comes out on its own, its two pairs are read once at twice the weight."""
     pairs = []
     for i in rows:
@@ -157,7 +175,7 @@ def gradient(model: M.Model, heads: dict, replies: dict, rows: Sequence[int], at
     prompts = [heads[context][i] for context, _, _, i in pairs]
     answers = [replies[name][i] for _, name, _, i in pairs]
     total = torch.zeros(model.n_units)
-    for part in batched(M.longest_first(prompts, answers), at_once):
+    for part in passes(model, prompts, answers, at_once):
         b = M.batch(model, [prompts[j] for j in part], [answers[j] for j in part])
         total += M.sensitivity(model, b, weights=torch.tensor([pairs[j][2] for j in part]))
     return total
