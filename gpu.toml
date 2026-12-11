@@ -360,3 +360,16 @@ seconds = { load = 10.1, find_measure = 35.8, test_generate = 171.0, test_judge 
 container_seconds = 778.6
 estimated_usd = 0.527
 judge_usd = 3.3214
+
+[[run]]
+date = "2026-12-11"
+commit = "0334c4f4be6e"
+experiment = "patching_french_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 24.3
+batch_size = 32
+seconds = { load = 13.9, replies = 9.4, scores = 44.6, tests = 263.8 }
+container_seconds = 342.5
+estimated_usd = 0.232

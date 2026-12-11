@@ -1,18 +1,18 @@
 """What a circuit of French is worth on Qwen3.5-9B when units are tested by patching, and which score finds the best.
 
-faithfulness_french_qwen35_9b turned units off by taking away their mean difference, which adds up over many units and
-overshoots, so the tests on every other unit could not be read. Here a unit is patched instead: it takes the value it
-has at the same position in the paired run under the other system prompt, with the same reply forced. The French and
-English prompts differ by one token, so every position lines up and patching every unit gives the English run exactly.
+faithfulness_french_qwen35_9b took units' mean difference away, which adds up over many units and overshoots. Here a
+unit is patched instead: it takes its value at the same position in the paired run under the other system prompt, with
+the same reply forced. The two prompts differ by one token, so patching every unit gives the other run exactly.
 
 Units are scored on the find prompts three ways: integrated gradients over the input, with 16 steps and with 4 (Hanna
 et al. 2024, the best method on the MIB benchmark); the same gradient at the French run only, attribution patching; and
 the mean push's integrated gradients of faithfulness_french_qwen35_9b. Each ranking's first k units, k from 10 to
-316,228 in half decades, and as many random units from the same sites, face four tests on held-out prompts:
-sufficiency and necessity, which make a circuit's error, and inject and rest, which show backups (neural_circuits.
-patching). Each ranking's value is its error averaged over the sizes in log scale. Last, the complement is set to zero
-or to its mean over English replies instead of patched, the ablations other papers use, and the first units' stability
-is measured over resampled find prompts.
+316,228 in half decades, and as many random units from the same sites, face four tests on held-out prompts
+(neural_circuits.patching). A circuit's error is read from sufficiency and necessity, as planned before the run, and
+from the tests on its own units, necessity and inject, which ask whether French passes through it. Each ranking's
+error is a circuit's averaged over the sizes in log scale. Last, the complement is set to zero or to its mean over
+English replies instead of patched, the ablations other papers use, and the first units' stability is measured over
+resampled find prompts.
 
     uv run modal run scripts/modal_run.py --experiment patching_french_qwen35_9b --gpu L40S --batch-size 32
 """
@@ -150,90 +150,108 @@ def view(where: Path) -> dict:
     tests, areas, errors = summary["tests"], summary["areas"], summary["errors"]
     sizes = summary["experiment"]["sizes"]
     held = summary["pairs"]["held"]
-    few, many = sizes[min(2, len(sizes) - 1)], sizes[min(4, len(sizes) - 1)]
 
     def cell(ranking: str, k: int, test: str):
-        got = next(row["share"] for row in tests if (row["ranking"], row["k"], row["test"]) == (ranking, k, test))
-        return tuple(got)
+        return tuple(next(r["share"] for r in tests if (r["ranking"], r["k"], r["test"]) == (ranking, k, test)))
 
     def value(ranking: str, k: int, test: str) -> float:
         return cell(ranking, k, test)[0]
 
-    def smallest(ranking: str) -> int | None:
-        return next((k for k, v in zip(sizes, errors[ranking], strict=True) if v <= 0.2), None)
+    mediated = {r: [P.mediation(value(r, k, "necessity"), value(r, k, "inject")) for k in sizes] for r in RANKINGS}
+
+    def smallest(curve: list[float]) -> int | None:
+        return next((k for k, v in zip(sizes, curve, strict=True) if v <= 0.2), None)
 
     def size(ranking: str) -> str:
-        k = smallest(ranking)
+        k = smallest(mediated[ranking])
         return f"{say(k, 'count')} units" if k else "no size tried"
 
-    best = min(("input", "first", "push"), key=lambda r: areas[r])
-    k_best = smallest(best) or sizes[-1]
+    k_med = smallest(mediated["input"]) or sizes[-1]
+    over = next((k for k in sizes if value("input", k, "sufficiency") > 1), sizes[-1])
+    under = sizes[max(0, sizes.index(over) - 1)]
+    zeroed = next((k for k in sizes if value("zero", k, "sufficiency") >= 0.8), sizes[-1])
     shares = "A cell: French's margin, from 0% (English prompt) to 100% (French prompt)"
     sized = f", on {say(held, 'count')} held prompts, with its interval."
     findings = [
-        f"Patching every unit from the English run leaves {say(summary['closure']['on'], 'percent')} of French's "
-        f"margin, and from the French run into the English one brings {say(summary['closure']['off'], 'percent')}.",
-        f"Within an error of 20%, the circuit takes {size('input')} by integrated gradients, {size('first')} by "
-        f"attribution patching, {size('push')} by the mean push, {size('random')} at random.",
-        f"Averaged over sizes, the error is {say(areas['input'], 'percent')} for integrated gradients, "
-        f"{say(areas['first'], 'percent')} for attribution patching, {say(areas['push'], 'percent')} for the mean "
-        f"push and {say(areas['random'], 'percent')} at random.",
-        f"Kept alone at {say(k_best, 'count')} units, the rest set to zero leaves "
-        f"{say(value('zero', k_best, 'sufficiency'), 'percent')} of the margin and set to its mean "
-        f"{say(value('mean', k_best, 'sufficiency'), 'percent')}, against "
-        f"{say(value('input', k_best, 'sufficiency'), 'percent')} patched.",
+        f"Patched to English values, the first {say(k_med, 'count')} units by integrated gradients leave "
+        f"{say(value('input', k_med, 'necessity'), 'percent')} of French; brought into the English run, they give "
+        f"{say(value('input', k_med, 'inject'), 'percent')}. Random units match it only at {size('random')}.",
+        f"Kept alone, the first units must make French from the prompt: "
+        f"{say(value('input', under, 'sufficiency'), 'percent')} at {say(under, 'count')} units, then "
+        f"{say(value('input', over, 'sufficiency'), 'percent')} at {say(over, 'count')}, overshooting.",
+        f"So the error planned from sufficiency and necessity averages {say(areas['input'], 'percent')} for integrated "
+        f"gradients and {say(areas['random'], 'percent')} at random: it does not tell rankings apart.",
+        f"Every other unit set to zero instead of patched leaves {say(value('zero', zeroed, 'sufficiency'), 'percent')}"
+        f" of French beside {say(zeroed, 'count')} units, where patching leaves "
+        f"{say(value('input', zeroed, 'sufficiency'), 'percent')}.",
     ]
     columns = [export.column(RANKING_NAMES[r], "percent") for r in RANKINGS]
+    stable = summary["stability"]
+    kept = next(iter(stable))
     sections = [
-        export.bars(
-            "Each ranking's error, averaged over sizes",
-            takeaway=f"{RANKING_NAMES[best]} has the lowest error, {say(areas[best], 'percent')}; random units "
-            f"{say(areas['random'], 'percent')}.",
-            read=f"A bar is a ranking's error averaged over its first {say(sizes[0], 'count')} to "
-            f"{say(sizes[-1], 'count')} units in log scale. A circuit's error is the larger of how far it is from "
-            "carrying French alone and how much French is left without it.",
-            rows={RANKING_NAMES[r]: areas[r] for r in RANKINGS},
+        export.table(
+            "A circuit's error, read two ways",
+            takeaway=f"As a mediator, integrated gradients need {size('input')} and attribution patching "
+            f"{size('first')}; read from sufficiency, no ranking gets within 20% at any size.",
+            read="A row is a ranking. Mediator: the larger of the French left with the circuit patched and the French "
+            "missing with only the circuit brought in. Planned: the larger of what sufficiency and necessity miss. "
+            "Mean over sizes in log scale.",
+            columns=[
+                export.column("Smallest mediator within 20%", "count"),
+                export.column("Mean error as mediator", "percent"),
+                export.column("Smallest within 20%, planned", "count"),
+                export.column("Mean error, planned", "percent"),
+            ],
+            rows={
+                RANKING_NAMES[r]: [
+                    smallest(mediated[r]),
+                    P.error_area(sizes, mediated[r]),
+                    smallest(errors[r]),
+                    areas[r],
+                ]
+                for r in RANKINGS
+            },
         ),
         export.table(
-            "Sufficiency: the circuit kept, every other unit patched",
-            takeaway=f"Integrated gradients keep {say(value('input', few, 'sufficiency'), 'percent')} of French with "
-            f"{say(few, 'count')} units and {say(value('input', many, 'sufficiency'), 'percent')} with "
-            f"{say(many, 'count')}.",
+            "The first units by integrated gradients, test by test",
+            takeaway=f"French passes through {say(k_med, 'count')} units, yet kept alone even {say(under, 'count')} "
+            f"give {say(value('input', under, 'sufficiency'), 'percent')}. Resampled prompts keep "
+            f"{say(stable[kept], 'percent')} of the first {say(int(kept), 'count')}.",
+            read=f"Patched: under the French prompt, the circuit takes its English values. Brought in: under the "
+            f"English prompt, its French values. Kept alone: all else patched. {shares}{sized}",
+            columns=[
+                export.column("Patched", "percent"),
+                export.column("Brought in", "percent"),
+                export.column("Kept alone", "percent"),
+                export.column("Rest brought in", "percent"),
+            ],
+            rows={
+                f"{say(k, 'count')} units": [
+                    cell("input", k, t) for t in ("necessity", "inject", "sufficiency", "rest")
+                ]
+                for k in sizes
+            },
+        ),
+        export.table(
+            "Kept alone: the circuit kept, every other unit patched",
+            takeaway=f"At {say(sizes[-1], 'count')} units, integrated gradients overshoot to "
+            f"{say(value('input', sizes[-1], 'sufficiency'), 'percent')} and attribution patching to "
+            f"{say(value('first', sizes[-1], 'sufficiency'), 'percent')}; the mean push stays at "
+            f"{say(value('push', sizes[-1], 'sufficiency'), 'percent')}.",
             read=f"A row: each ranking's first units. Under the French prompt, every other unit takes its value from "
             f"the English run. {shares}{sized}",
             columns=columns,
             rows={f"{say(k, 'count')} units": [cell(r, k, "sufficiency") for r in RANKINGS] for k in sizes},
         ),
         export.table(
-            "Necessity: the circuit patched, every other unit kept",
-            takeaway=f"Patching the first {say(many, 'count')} units by integrated gradients leaves "
-            f"{say(value('input', many, 'necessity'), 'percent')} of French; as many random ones "
-            f"{say(value('random', many, 'necessity'), 'percent')}.",
-            read=f"Under the French prompt, the circuit's units take their values from the English run. {shares}"
-            f"{sized} Nearer 0% is better.",
-            columns=columns,
-            rows={f"{say(k, 'count')} units": [cell(r, k, "necessity") for r in RANKINGS] for k in sizes},
-        ),
-        export.table(
             "Turning the other units off three ways",
-            takeaway=f"At {say(k_best, 'count')} units, patching keeps "
-            f"{say(value('input', k_best, 'sufficiency'), 'percent')}, zero "
-            f"{say(value('zero', k_best, 'sufficiency'), 'percent')} and the mean "
-            f"{say(value('mean', k_best, 'sufficiency'), 'percent')}.",
+            takeaway=f"Zero keeps {say(value('zero', zeroed, 'sufficiency'), 'percent')} beside "
+            f"{say(zeroed, 'count')} units where patching keeps {say(value('input', zeroed, 'sufficiency'), 'percent')}"
+            f"; the English mean pushes to {say(value('mean', sizes[0], 'sufficiency'), 'percent')}.",
             read=f"A row: the first units by integrated gradients, kept under the French prompt. A column: what every "
             f"other unit takes, its English value, zero, or its mean over English replies. {shares}.",
             columns=[export.column(label, "percent") for label in CONTROL_NAMES.values()],
             rows={f"{say(k, 'count')} units": [cell(r, k, "sufficiency") for r in ("input", *CONTROLS)] for k in sizes},
-        ),
-        export.table(
-            "The circuit brought into the English run",
-            takeaway=f"Under the English prompt, the first {say(many, 'count')} units by integrated gradients bring "
-            f"{say(value('input', many, 'inject'), 'percent')} of French; every other unit "
-            f"{say(value('input', many, 'rest'), 'percent')}.",
-            read=f"Under the English prompt, the circuit's units or every other unit take their values from the "
-            f"French run. {shares}{sized}",
-            columns=[export.column("Circuit brought in", "percent"), export.column("Rest brought in", "percent")],
-            rows={f"{say(k, 'count')} units": [cell("input", k, "inject"), cell("input", k, "rest")] for k in sizes},
         ),
     ]
     return export.view(MODEL, "What is a circuit of French worth when the rest is patched?", findings, sections)

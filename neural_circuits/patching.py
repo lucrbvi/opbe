@@ -11,9 +11,11 @@ on held pairs, as a share of the way from the margin under off (0) to the margin
     inject       under off, the circuit's units take their values under on: 1 if they bring it on their own
     rest         under off, every other unit takes its value under on: 0 if the rest cannot bring it
 
-Sufficiency is the faithfulness of Hanna et al. 2024 and necessity the completeness of Marks et al. 2024. The value of a
-circuit is its error, the larger of 1 − sufficiency and necessity in size; the value of a ranking is that error averaged
-over its first k units for k evenly spread in log scale (error_area), as MIB's CMD does (Mueller et al. 2025). Patching
+Sufficiency is the faithfulness of Hanna et al. 2024 and necessity the completeness of Marks et al. 2024. A circuit's
+error is read two ways: from sufficiency and necessity (error), or from the two tests on its own units, necessity and
+inject (mediation), which ask whether the behaviour passes through the units rather than whether they compute it from
+the prompt alone. A ranking's error is a circuit's averaged over its first k units for k evenly spread in log scale
+(error_area), as MIB's CMD does (Mueller et al. 2025). Patching
 every unit gives the off run exactly, since the units are all that the layers add to the residual (closure). A unit can
 also take a constant instead (zero, or a mean), for comparison.
 
@@ -200,6 +202,12 @@ def share(m: np.ndarray, on: np.ndarray, off: np.ndarray, picks: np.ndarray | No
 def error(sufficiency: float, necessity: float) -> float:
     """A circuit's error: how far it is from carrying the behaviour alone, or from being all that carries it."""
     return max(abs(1 - sufficiency), abs(necessity))
+
+
+def mediation(necessity: float, inject: float) -> float:
+    """A circuit's error as a mediator: how much of the behaviour is left with its units patched, or missing with only
+    its units brought in."""
+    return max(abs(necessity), abs(1 - inject))
 
 
 def error_area(sizes: Sequence[int], errors: Sequence[float]) -> float:
