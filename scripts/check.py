@@ -219,6 +219,24 @@ def pipeline() -> None:
     moved = tested["conservation"]
     assert abs(moved["integrated"] - moved["measured"]) <= 0.02 * abs(moved["measured"]) + 0.01, moved
     assert len(tested["cells"]) == len(faithful.RANKINGS) * 2 * len(faithful.TESTS) and not found, found
+
+    from experiments import patching_french_qwen35_9b as patching
+
+    small = replace(patching.EXPERIMENT, find=4, held=3, max_new_tokens=6, steps=2, few=1, sizes=(5, 40, model.n_units),
+                    rows=4, resamples=50, stable=(5,), stable_resamples=5)  # fmt: skip
+    with tempfile.TemporaryDirectory() as tmp:
+        circuit.save(Path(tmp) / patching.UNITS[0] / patching.UNITS[1])
+        replace(circuit, ig=circuit.grad).save(Path(tmp) / patching.PUSH[0] / patching.PUSH[1])
+        patching.run("cpu", Path(tmp), 2, model=model, e=small)
+        tested = json.loads((Path(tmp) / patching.NAME / "summary.json").read_text())
+        found = export.problems(patching.view(Path(tmp) / patching.NAME))
+    closure = tested["closure"]
+    assert abs(closure["on"]) < 1e-3 and abs(closure["off"] - 1) < 1e-3, (
+        f"patching every unit is not the other run: {closure}"
+    )
+    every = [row["share"][0] for row in tested["tests"] if row["k"] == model.n_units and row["ranking"] == "input"]
+    assert np.allclose(every, [1.0, 0.0, 1.0, 0.0], atol=1e-3), f"a circuit of every unit fails its tests: {every}"
+    assert not found, found
     names = {"top10", "top100", "top1000", "top10000", "all", "shallow", "residual2", "residual4"}
     for sample in kept:
         assert set(sample["levels"]) == names
