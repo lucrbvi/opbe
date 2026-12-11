@@ -1,5 +1,5 @@
 <!-- Units as a graph, layer by layer from left to right: an edge runs from a source to the unit it moves, as wide as
-     it moves it (to first order), dashed where it lowers it. A node is as large as the units it feeds, filled where
+     it moves it, dashed where it lowers it. A node is as large as the units it feeds, filled where
      it is among the circuit's first units by grad and hollow otherwise. Hovering a node lights its edges; choosing
      it shows its labels, what feeds it and what it feeds. -->
 <script lang="ts">
@@ -84,7 +84,7 @@
           {#if from && to}
             <path d={path(from, to)} class="edge" class:lit={near(e)} class:dim={!near(e)} class:down={e.edge < 0}
               style:stroke={color(byUnit.get(e.source)!.layer)} stroke-width={0.6 + 4 * Math.sqrt(Math.abs(e.edge) / strongest)}
-              data-tip-title="Edge {fixed(e.edge, 3)}" data-tip="{e.edge < 0 ? 'Lowers' : 'Raises'} its target, to first order" />
+              data-tip-title="Edge {fixed(e.edge, 3)}" data-tip="{e.edge < 0 ? 'Lowers' : 'Raises'} its target" />
           {/if}
         {/each}
         {#each section.nodes as n (n.unit)}
@@ -110,12 +110,12 @@
 
   {#if node}
     <aside>
-      <UnitLine unit={node} layers={section.layers} {slug} side={sideOf(node)} value="δ {fixed(node.delta)}" hint="Its difference between French and English replies" />
+      <UnitLine unit={node} layers={section.layers} {slug} side={sideOf(node)} value="δ {fixed(node.delta)}" hint="Its difference between the two conditions" />
       <dl class="labels">
         {#each ["plus", "minus"] as const as side (side)}
           {@const label = node.labels?.[side]}
           {#if label}
-            <div><dt class="head">{side === "plus" ? "Positive side" : "Negative side"}{side === sideOf(node) ? ", moved by French" : ""}</dt>
+            <div><dt class="head">{side === "plus" ? "Positive side" : "Negative side"}{side === sideOf(node) ? ", moved by the behaviour" : ""}</dt>
               <dd><span class="meta">Fires on</span> {label.fires}</dd><dd><span class="meta">Writes</span> {label.writes}</dd></div>
           {/if}
         {/each}

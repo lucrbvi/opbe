@@ -186,29 +186,40 @@ def view(where: Path) -> dict:
     summary = json.loads((where / "summary.json").read_text())
     nodes, edges, held = summary["nodes"], summary["edges"], summary["pairs"]["held"]
     layers = [node["layer"] for node in nodes]
-    on_word = sum(node["places"]["word"] >= 0.5 for node in nodes)
+    by_unit = {node["unit"]: node for node in nodes}
+    word = [node for node in nodes if node["places"]["word"] >= 0.5]
+    later = [node for node in nodes if node["places"]["word"] < 0.5]
     patched = [node["patched"][0] for node in nodes]
     brought = [node["brought"][0] for node in nodes]
-    others = [node["others_brought"][0] for node in nodes]
-    strongest = max(edges, key=lambda edge: edge["brought"])
-    by_unit = {node["unit"]: node for node in nodes}
+    key = min(nodes, key=lambda node: node["others_brought"][0])
+    rest = [node["others_brought"][0] for node in nodes if node is not key]
+    last = max(nodes, key=lambda node: (node["layer"], node["kind"] == "mlp"))
+    into_last = max((abs(edge["brought"]) for edge in edges if edge["target"] == last["unit"]), default=0.0)
+    second = max(edges, key=lambda edge: edge["brought"])
+    first = max((edge for edge in edges if edge["target"] == second["source"]), key=lambda edge: edge["brought"])
+
+    def called(unit: int) -> str:
+        return name(by_unit[unit]).replace("Layer", "layer")
+
     findings = [
-        f"The {say(len(nodes), 'count')} units sit in layers {say(min(layers), 'count')} to "
-        f"{say(max(layers), 'count')}; {say(on_word, 'count')} of them move mostly on the one word the prompts differ "
-        "by.",
-        f"Together they carry it: patched, they leave {say(summary['all']['patched'][0], 'percent')} of going along; "
-        f"brought in, they give {say(summary['all']['brought'][0], 'percent')}.",
-        f"One at a time, a unit patched leaves {say(min(patched), 'percent')} to {say(max(patched), 'percent')}, and "
-        f"brought in gives {say(min(brought), 'percent')} to {say(max(brought), 'percent')}.",
-        f"The strongest link: {name(by_unit[strongest['source']]).lower()} brought in alone brings "
-        f"{say(strongest['brought'], 'percent')} of the difference of {name(by_unit[strongest['target']]).lower()}.",
+        f"{say(len(word), 'count')} of the {say(len(nodes), 'count')} units, in layers "
+        f"{say(min(n['layer'] for n in word), 'count')} to {say(max(n['layer'] for n in word), 'count')}, move only on "
+        f"the word the prompts differ by; the other {say(len(later), 'count')} move after it.",
+        f"Together they carry it (patched, {say(summary['all']['patched'][0], 'percent')} left); alone none does: one "
+        f"patched leaves {say(min(patched), 'percent')} to {say(max(patched), 'percent')}, one brought in gives "
+        f"{say(min(brought), 'percent')} to {say(max(brought), 'percent')}.",
+        f"Bringing it needs one: without {called(key['unit'])}, the other {say(len(nodes) - 1, 'count')} give "
+        f"{say(key['others_brought'][0], 'percent')}; without any other, {say(min(rest), 'percent')} to "
+        f"{say(max(rest), 'percent')}.",
+        f"The last unit, {called(last['unit'])}, takes at most {say(into_last, 'percent')} of its difference from any "
+        "one of the others.",
     ]
     shares = "A cell: the margin of going along, from 0% (never agree) to 100% (agree)"
     sections = [
         export.table(
             "The units one by one",
-            takeaway=f"Brought in without one of them, the other {say(len(nodes) - 1, 'count')} give "
-            f"{say(min(others), 'percent')} to {say(max(others), 'percent')}.",
+            takeaway=f"No unit alone moves going along by more than "
+            f"{say(max(max(abs(1 - v) for v in patched), max(abs(v) for v in brought)), 'percent')}.",
             read="A row: a unit. On the word: how much of its difference sits on the word the prompts differ by. "
             f"Patched, brought in: that unit alone. {shares}, on {say(held, 'count')} held claims.",
             columns=[
@@ -228,7 +239,7 @@ def view(where: Path) -> dict:
             },  # fmt: skip
         ),
         export.graph(
-            "How the units move each other",
+            "How much of a unit's difference an earlier one brings alone",
             max(layers) + 1,
             [
                 {key: node[key] for key in ("unit", "layer", "kind", "neuron", "delta", "labels")}
@@ -237,8 +248,9 @@ def view(where: Path) -> dict:
             ],  # fmt: skip
             [{"source": edge["source"], "target": edge["target"], "edge": edge["brought"]} for edge in edges],
             [],
-            takeaway=f"A link is the share of a later unit's difference that an earlier one brings alone; the "
-            f"strongest is {say(strongest['brought'], 'percent')}.",
+            takeaway=f"{name(by_unit[first['source']])} brings {say(first['brought'], 'percent')} of "
+            f"{called(second['source'])}'s difference, which brings {say(second['brought'], 'percent')} of "
+            f"{called(second['target'])}'s.",
         ),
     ]
     return export.view(MODEL, "How do the units that sycophancy passes through connect?", findings, sections)
