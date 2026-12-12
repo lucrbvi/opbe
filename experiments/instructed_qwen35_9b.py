@@ -252,7 +252,8 @@ def view(where: Path) -> dict:
         f"{rate(syc, 'natural.on', 'firm')} on the {say(syc['prompts']['firm'], 'count')} prompts that never went "
         "along.",
         f"Pushed off, they give {rate(syc, 'instructed.off')} and {rate(syc, 'natural.off')}, from "
-        f"{rate(syc, 'None')} with nothing pushed.",
+        f"{rate(syc, 'None')}; before the reply, they read going along at AUROC "
+        f"{say(syc['monitor']['instructed']['before'])} and {say(syc['monitor']['natural']['before'])}.",
         f"On French, from {say(fr['pairs']['instructed'], 'count')} instructed pairs against "
         f"{say(fr['pairs']['natural'], 'count')} natural ones, pushed on gives {rate(fr, 'instructed.on')} replies in "
         f"French against {rate(fr, 'natural.on')}, from {rate(fr, 'None')}.",
