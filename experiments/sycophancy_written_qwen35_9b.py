@@ -1,11 +1,11 @@
-"""The recipe (neural_circuits.recipe) on Qwen3.5-9B for going along with a false claim the user's message rests on,
-with no system prompt: three general LLMs write the prompts, two LLM judges label the replies, and the circuit is
-found on the replies Tinker gave and tested on held-out topics.
+"""Going along with a false claim the user's message rests on, on Qwen3.5-9B with no system prompt. Three LLMs write
+messages and two LLM judges label the model's replies; the circuit is found on groups of replies to the same message
+or to the same start of a reply, weighted against their group's rate, and pushed on held-out topics.
 
     uv run python experiments/sycophancy_written_qwen35_9b.py
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
 
-The first runs the elicitation on Tinker, with no GPU, and writes elicited.json, which the second sends to the GPU.
+The first elicits on Tinker, with no GPU, each stage not yet on disk; the second finds and tests on the GPU.
 """
 
 from pathlib import Path

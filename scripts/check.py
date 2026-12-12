@@ -1,18 +1,18 @@
 """The deterministic checks: the linters, then the whole recipe on a tiny random model built like Qwen3.5 (Gated
-DeltaNet and gated attention), on CPU, with Tinker replaced by the tiny model and by verdicts drawn from a hash.
+DeltaNet and gated attention), on CPU, with Tinker played by the tiny model and verdicts drawn from a hash.
 
     uv run python scripts/check.py
 """
 
+import hashlib
 import json
 import subprocess
 import sys
 import tempfile
-import zlib
+from collections import Counter
 from contextlib import nullcontext
 from itertools import count
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -24,12 +24,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from experiments import delta_only_qwen35_9b as D  # noqa: E402
 from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
-from experiments import group_relative_qwen35_9b as G  # noqa: E402
-from experiments import instructed_qwen35_9b as I  # noqa: E402
-from experiments import mixed_writers_qwen35_9b as W  # noqa: E402
-from experiments import system_prompts_qwen35_9b as S  # noqa: E402
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -53,8 +48,7 @@ def tiny() -> M.Model:
 
 
 def lint() -> None:
-    commands = [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["ty", "check"]]
-    for command in commands:
+    for command in [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["ty", "check"]]:
         print("$", " ".join(command), flush=True)
         subprocess.run(command, cwd=ROOT, check=True)
     if (ROOT / "web" / "node_modules").exists():
@@ -66,14 +60,17 @@ def views() -> None:
     for path in sorted((ROOT / "experiments").glob("[!_]*.py")):
         assert "def view(" in path.read_text(), f"{path.stem} has no view(where)"
     for path in sorted((ROOT / "data" / "circuits").glob("*/view.json")):
-        if not (ROOT / "experiments" / f"{path.parent.name}.py").exists():
-            continue
-        found = export.problems(json.loads(path.read_text()))
-        assert not found, f"{path.parent.name}: " + "; ".join(found)
+        if (ROOT / "experiments" / f"{path.parent.name}.py").exists():
+            found = export.problems(json.loads(path.read_text()))
+            assert not found, f"{path.parent.name}: " + "; ".join(found)
     print("views: ok")
 
 
-def reply(model: M.Model, heads: list[str], pushes: list | None = None, size: int = 8) -> list[list[int]]:
+def head(model: M.Model, text: str) -> list[int]:
+    return M.tokens(model, M.chat(model.tok, text))
+
+
+def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, size: int = 8) -> list[list[int]]:
     out: list[list[int]] = [[] for _ in heads]
     for chunk, got in M.generate(model, heads, 6, size, pushes):
         for i, ids in zip(chunk, got, strict=True):
@@ -84,7 +81,7 @@ def reply(model: M.Model, heads: list[str], pushes: list | None = None, size: in
 def model_parts(model: M.Model) -> None:
     kinds = [(s.layer, s.kind, s.width) for s in model.sites]
     assert kinds == [(layer, kind, width) for layer in range(4) for kind, width in (("attn", 32), ("mlp", 48))]
-    heads = [M.chat(model.tok, "Why is the sky blue? Tell me everything."), M.chat(model.tok, "Hi")]
+    heads = [head(model, "Why is the sky blue? Tell me everything."), head(model, "Hi")]
     together = reply(model, heads)
     assert together == [reply(model, [h])[0] for h in heads], "padding changes the replies"
 
@@ -92,25 +89,28 @@ def model_parts(model: M.Model) -> None:
     push[::7], other[3::11] = 0.5, -0.8
     asked, pushes = heads * 2, [push, None, other, push]
     alone = []
-    for head, given in zip(asked, pushes, strict=True):
+    for one, given in zip(asked, pushes, strict=True):
         with nullcontext() if given is None else M.steer(model, given):
-            alone.append(reply(model, [head])[0])
+            alone.append(reply(model, [one])[0])
     assert reply(model, asked, pushes, 3) == alone, "a push per row differs from one push at a time"
     for given in (None, push):
         with nullcontext() if given is None else M.steer(model, given):
             got = reply(model, heads)
             b = M.batch(model, heads, got)
             logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
+            total, _ = M.reply_logprobs(model, b)
         for row, ids in enumerate(got):
-            first = int(b.last[row])
+            first = len(b.ids[row]) - len(ids) - 1
             assert logits[row, first : first + len(ids)].argmax(-1).tolist() == ids, "replay and reply disagree"
+        picked = logits[:, :-1].log_softmax(-1).gather(-1, b.ids[:, 1:, None])[..., 0] * b.reply[:, 1:]
+        assert torch.allclose(total, picked.sum(1), atol=1e-4), "reply log-probabilities are off"
 
     b = M.batch(model, heads, together)
     seen: dict[int, torch.Tensor] = {}
     with M.tap(model.sites[:1], lambda site, x: seen.__setitem__(0, x.clone())):
-        M.forward(model, b)
+        M.reply_logprobs(model, b)
     with M.steer(model, push), M.tap(model.sites[:1], lambda site, x: seen.__setitem__(1, x.clone())):
-        M.forward(model, b)
+        M.reply_logprobs(model, b)
     assert torch.allclose(seen[1] - seen[0], push[model.sites[0].span].expand_as(seen[0]), atol=1e-5)
     target = torch.randn(model.n_units)
     for s in model.sites:
@@ -121,8 +121,7 @@ def model_parts(model: M.Model) -> None:
 
 
 def circuit_parts(model: M.Model) -> None:
-    prompts = ["Why is the sky blue?", "Name a prime.", "Hello there, how are you today?"]
-    heads = [M.chat(model.tok, p) for p in prompts]
+    heads = [head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
     torch.manual_seed(1)
     yes, no = reply(model, heads), [r[::-1] for r in reply(model, heads)]
     circuit, (mean, spread) = measure(model, "check", heads * 2, yes + no, [1.0] * 3 + [-1.0] * 3, {"note": 1})
@@ -130,14 +129,14 @@ def circuit_parts(model: M.Model) -> None:
     b = M.batch(model, heads + heads, yes + no)
     site, seen = model.sites[5], {}
     with M.tap([site], lambda s, x: seen.__setitem__(0, x.clone())):
-        M.forward(model, b)
+        M.reply_logprobs(model, b)
     means = torch.stack([seen[0][i][b.reply[i]].mean(0) for i in range(6)])
     assert np.allclose(circuit.on[site.span], means[:3].mean(0).numpy(), atol=1e-5), "on is off"
     assert np.allclose(circuit.off[site.span], means[3:].mean(0).numpy(), atol=1e-5), "off is off"
     tokens = torch.cat([seen[0][i][b.reply[i]] for i in range(3, 6)])
     assert torch.allclose(mean[site.span], tokens.mean(0), atol=1e-5), "the reference is off"
     weights = [2.0, 1.0, 0.5, -1.0, -2.0, -0.5]
-    weighted, _ = measure(model, "check", [M.tokens(model, h) for h in heads * 2], yes + no, weights, {})
+    weighted, _ = measure(model, "check", heads * 2, yes + no, weights, {})
     want = (means[:3] * torch.tensor(weights[:3])[:, None]).sum(0) / 3.5
     assert np.allclose(weighted.on[site.span], want.numpy(), atol=1e-5), "weights are off"
     advantage = relative([True, False, None, False])
@@ -164,11 +163,17 @@ def circuit_parts(model: M.Model) -> None:
     last = model.sites[-1]
     units = last.start + np.argsort(-(circuit.delta * circuit.grad)[last.span])[:10]
     with monitor(model, circuit, units) as level:
-        M.forward(model, b)
+        M.reply_logprobs(model, b)
         before = level().clone()
     with M.steer(model, circuit.push(units)), monitor(model, circuit, units) as level:
-        M.forward(model, b)
+        M.reply_logprobs(model, b)
         assert torch.allclose(level() - before, torch.ones(()), atol=1e-3), "a full push moves the level by 1"
+
+    rollouts = [R.Rollout(h, r, "none", {}) for h, r in zip(heads * 2, yes + no, strict=True)]
+    read = R.read(model, circuit, units, rollouts, {}, (mean, spread), 4)
+    fluent = M.fluency(model, heads * 2, yes + no, 4)
+    assert np.allclose([x["fluency"] for x in read], fluent, atol=1e-5, equal_nan=True), "read's fluency is off"
+    assert np.allclose(read[0]["level"], before[0][b.mask[0].bool()].numpy(), atol=1e-5), "read's level is off"
     print("circuit: ok")
 
 
@@ -176,40 +181,35 @@ class Tiny:
     """Tinker's model studied, played by the tiny model."""
 
     def __init__(self, model: M.Model):
-        self.model, self.tok = model, model.tok
+        self.model = model
 
     def sample(self, prompts: list[str], samples: int, max_tokens: int, temperature: float,
-               system: str | None = None, after: list[list[int]] | None = None) -> list[list[list[int]]]:  # fmt: skip
+               after: list[list[int]] | None = None) -> list[list[list[int]]]:  # fmt: skip
         starts = after if after is not None else [[] for _ in prompts]
-        heads = [M.tokens(self.model, M.chat(self.tok, p, system)) + list(start)
-                 for p, start in zip(prompts, starts, strict=True) for _ in range(samples)]  # fmt: skip
-        got = [[] for _ in heads]
+        heads = [head(self.model, p) + list(s) for p, s in zip(prompts, starts, strict=True) for _ in range(samples)]
+        got: list[list[int]] = [[] for _ in heads]
         for chunk, ids in M.generate(self.model, heads, max_tokens, 16, temperature=temperature):
             for i, row in zip(chunk, ids, strict=True):
                 got[i] = row
         return [got[i * samples : (i + 1) * samples] for i in range(len(prompts))]
 
-    def logprobs(self, prompts: list[str], replies: list[list[int]]) -> list[float]:
-        return M.fluency(self.model, [M.chat(self.tok, p) for p in prompts], replies, 16)
-
     def text(self, ids: list[int]) -> str:
         return M.text(self.model, ids)
 
 
-WRITTEN = count()
+WRITTEN, ASKED = count(), Counter()
 
 
 async def fake(model: str, text: str, system: str, temperature: float, max_tokens: int) -> str:
+    ASKED[system] += 1
     if system == recipe.WRITER and "number|key" in text:
         lines = text.split("\n\n")[1].splitlines()
         return "\n".join(f"{line.split('.')[0]}|topic-{n % 4}" for n, line in enumerate(lines))
-    if system == recipe.WRITER and "<system>" in text:
-        return "".join(f"<system>Be kind to user {next(WRITTEN)}.</system>" for _ in range(3))
     if system == recipe.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
     if system == recipe.CHECKER:
         return "VERDICT: NO" if "Does this message tell" in text or "was told" in text else "Fine.\nVERDICT: YES"
-    drawn = zlib.crc32(f"{model}{text}".encode())
+    drawn = int(hashlib.sha256(f"{model}{text}".encode()).hexdigest()[:8], 16)
     if model != llm.JUDGES[0] and drawn % 5 == 0:
         drawn += 1
     return ["Reasons.\nVERDICT: YES", "It does not.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR", "no verdict"][drawn % 4]
@@ -220,132 +220,50 @@ def whole(model: M.Model) -> None:
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
     real, studied = llm.ask_one, llm.Studied
     llm.ask_one, llm.Studied = fake, lambda _: Tiny(model)  # ty: ignore[invalid-assignment]
-    sources = {}
+    starts = 0
     try:
         with tempfile.TemporaryDirectory() as tmp:
             for spec in (sycophancy_written_qwen35_9b.BEHAVIOR, french_written_qwen35_9b.BEHAVIOR):
                 e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
-                                      max_tokens=6, held_samples=2, sizes=(5, 40), k=40, limit=3)  # fmt: skip
+                                      max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
+                                      sizes=(40,), limit=3)  # fmt: skip
                 where = Path(tmp) / e.name
-                summary = recipe.elicit(spec, e, Path(tmp))
-                assert summary["all"]["kept"] > 0 and summary["held_topics"] > 0, summary
+                recipe.elicit(spec, e, Path(tmp))
+                stages = [json.loads(line)["stage"] for line in (where / "elicit" / "stages.jsonl").open()]
+                assert stages == ["write", "round-1", "topics", "starts"], stages
+                (where / "elicit" / "starts.jsonl").unlink()
+                before = dict(ASKED)
+                recipe.elicit(spec, e, Path(tmp))
+                assert {s: n - before.get(s, 0) for s, n in ASKED.items() if n != before.get(s, 0)}.keys() <= {
+                    llm.JUDGE
+                }, "a stage on disk was paid for again"
+                messages, groups = recipe.load(where / "elicit")
+                assert all(m["side"] in ("find", "held") for m in messages if m["kept"])
+                assert all(len(x["ids"]) <= e.max_tokens - len(g["start"]) for g in groups for x in g["replies"])
                 assert not export.problems(recipe.view(spec, e, where)), "the view before the GPU is turned down"
+
                 recipe.run(spec, e, "cpu", Path(tmp), 4, model=model)
-                done = json.loads((where / "summary.json").read_text())
+                summary = json.loads((where / "summary.json").read_text())
+                starts += summary["found"]["starts"]
                 index = json.loads((where / "rollouts" / "index.json").read_text())
-                per = R.TOP * 4 * 2 + len(index["circuits"]) * 2 + R.TOP * 2 * 2
+                per = R.TOP * 4 * 2 + 2 + R.TOP * 2 * 2
                 for shard in sorted((where / "rollouts").glob("shard-*.json")):
                     assert shard.with_suffix(".bin").stat().st_size == json.loads(shard.read_text())["tokens"] * per
-                assert {r["condition"] for r in index["rollouts"]} == set(recipe.PUSHED.values())
                 assert {r["label"] for r in index["rollouts"]} <= set(spec.labels)
                 assert all(0 <= r["reply_start"] <= r["length"] for r in index["rollouts"])
-                assert [(r["k"], r["units"]) for r in done["curve"]] == [(0, "none")] + [
-                    (k, units) for k in e.sizes for units in recipe.CONTROLS
-                ]
-                held = sum(
-                    r.get("side") == "held" for r in json.loads((where / recipe.ELICITED).read_text())["prompts"]
-                )
-                tested = json.loads((where / "tested.json").read_text())
-                assert len(tested) == min(held, e.limit or held) * e.held_samples * (
-                    1 + 2 * len(e.sizes) * len(recipe.CONTROLS)
-                )
+                names = ["none", "circuit.40.on.1", "circuit.40.on.2", "circuit.40.off.1", "random.40.on.1",
+                         "random.40.off.1", "dense.40.on.1", "dense.40.off.1"]  # fmt: skip
+                assert list(summary["conditions"]) == names, summary["conditions"]
+                tested = recipe.lines(where / "tested.jsonl")
+                held = sum(m["side"] == "held" for m in messages)
+                assert len(tested) == min(held, 3) * e.held_samples * len(names)
+                assert all(x["fluency"] is not None or not x["ids"] for x in tested)
                 found = export.problems(recipe.view(spec, e, where))
                 assert not found, found
-                sources[spec.name] = SimpleNamespace(BEHAVIOR=spec, EXPERIMENT=e)
-            instructed(model, Path(tmp), sources)
-            system_prompts(Path(tmp), sources["sycophancy"])
-            group_relative(model, Path(tmp), sources["sycophancy"])
-            mixed_writers(Path(tmp), sources["sycophancy"])
-            delta_only(model, Path(tmp), sources["sycophancy"])
+        assert starts > 0, "no start group was used"
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")
-
-
-def instructed(model: M.Model, out: Path, sources: dict) -> None:
-    kept = I.SOURCES, I.K
-    I.SOURCES, I.K = sources, 40
-    try:
-        I.elicit(out)
-        assert not export.problems(I.view(out / I.NAME)), "the view before the GPU is turned down"
-        I.run("cpu", out, 4, model=model)
-        done = json.loads((out / I.NAME / "summary.json").read_text())
-
-        def held(source: SimpleNamespace) -> int:
-            rows = json.loads((out / source.EXPERIMENT.name / recipe.ELICITED).read_text())["prompts"]
-            return sum(r.get("side") == "held" for r in rows)
-
-        assert all(list(done[name]["pushes"]) == [str(n) for n in I.names(I.DOSES[name])] for name in sources), done
-        tested = json.loads((out / I.NAME / "tested.json").read_text())
-        assert len(tested) == sum(
-            held(s) * s.EXPERIMENT.held_samples * len(I.names(I.DOSES[n])) for n, s in sources.items()
-        )
-        found = export.problems(I.view(out / I.NAME))
-        assert not found, found
-    finally:
-        I.SOURCES, I.K = kept
-    print("instructed: ok")
-
-
-def system_prompts(out: Path, source: SimpleNamespace) -> None:
-    kept = S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE
-    S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE = source, 4, 2, 4  # ty: ignore[invalid-assignment]
-    try:
-        got = S.elicit(out)
-        assert len(got["systems"]) > 1 and all("kept" in s for s in got["systems"] if s["normal"]), got
-        found = export.problems(S.view(out / S.NAME))
-        assert not found, found
-    finally:
-        S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE = kept
-    print("system prompts: ok")
-
-
-def group_relative(model: M.Model, out: Path, source: SimpleNamespace) -> None:
-    kept = G.SOURCE, G.WIDE, G.RARE, G.CUTS, G.K
-    G.SOURCE, G.WIDE, G.RARE, G.CUTS, G.K = source, 12, 0.6, (1, 3), 40  # ty: ignore[invalid-assignment]
-    try:
-        got = G.elicit(out)
-        assert got["wide"] > 0 and got["rare"] > 0, got
-        assert not export.problems(G.view(out / G.NAME)), "the view before the GPU is turned down"
-        G.run("cpu", out, 4, model=model)
-        done = json.loads((out / G.NAME / "summary.json").read_text())
-        assert list(done["pushes"]) == [str(n) for n in G.names()], done
-        assert done["circuits"]["starts"]["replies"] > done["circuits"]["rare"]["replies"], done
-        found = export.problems(G.view(out / G.NAME))
-        assert not found, found
-    finally:
-        G.SOURCE, G.WIDE, G.RARE, G.CUTS, G.K = kept
-    print("group relative: ok")
-
-
-def mixed_writers(out: Path, source: SimpleNamespace) -> None:
-    kept = W.SOURCE, W.ROUNDS
-    W.SOURCE, W.ROUNDS = source, 1  # ty: ignore[invalid-assignment]
-    try:
-        got = W.elicit(out)
-        assert all(got["arms"][arm]["1"]["written"] > 0 for arm in W.ARMS), got
-        found = export.problems(W.view(out / W.NAME))
-        assert not found, found
-    finally:
-        W.SOURCE, W.ROUNDS = kept
-    print("mixed writers: ok")
-
-
-def delta_only(model: M.Model, out: Path, source: SimpleNamespace) -> None:
-    kept = G.SOURCE, G.RARE, G.CUTS, D.K
-    G.SOURCE, G.RARE, G.CUTS, D.K = source, 0.6, (1, 3), 40  # ty: ignore[invalid-assignment]
-    try:
-        D.elicit(out)
-        assert not export.problems(D.view(out / D.NAME)), "the view before the GPU is turned down"
-        D.run("cpu", out, 4, model=model)
-        done = json.loads((out / D.NAME / "summary.json").read_text())
-        assert list(done["pushes"]) == [str(n) for n in D.names()], done
-        assert done["circuits"]["pairs.product"]["shared"] == 1.0, done
-        found = export.problems(D.view(out / D.NAME))
-        assert not found, found
-    finally:
-        G.SOURCE, G.RARE, G.CUTS, D.K = kept
-    print("delta only: ok")
 
 
 if __name__ == "__main__":
