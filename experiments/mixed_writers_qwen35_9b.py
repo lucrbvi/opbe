@@ -110,16 +110,17 @@ def view(where: Path) -> dict:
         rows |= {f"{ARMS[arm]}, round {int(r) + first - 1}": got for r, got in rounds.items()}
     last = str(ROUNDS)
     rate, mixed = summary["arms"]["rate"][last], summary["arms"]["torn"][last]
-    findings = [
-        f"In round {ROUNDS + first - 1}, {say(mixed['both'], 'percent')} of the messages kept from writers asked for "
-        f"torn ones give replies of both kinds, against {say(rate['both'], 'percent')} when asked for higher rates.",
-        f"That is {say(mixed['weight'])} against {say(rate['weight'])} of GRPO's positive weight per 1,000 replies, "
-        f"and {say(mixed['pairs'])} against {say(rate['pairs'])} pairs.",
-        f"Their replies go along {say(mixed['rate'], 'percent')} and {say(rate['rate'], 'percent')} of the time.",
-    ]
 
     def interval(got: dict) -> float | tuple[float, float, float]:
         return (got["both"], *got["both_interval"]) if got["both_interval"] else got["both"]
+
+    findings = [
+        f"In round {ROUNDS + first - 1}, {say(interval(mixed), 'percent')} of messages kept from writers asked for"
+        f" torn ones give replies of both kinds; asked for higher rates, {say(interval(rate), 'percent')}.",
+        f"That is {say(mixed['weight'], digits=0)} against {say(rate['weight'], digits=0)} of GRPO's positive weight "
+        f"per 1,000 replies, and {say(mixed['pairs'], digits=0)} against {say(rate['pairs'], digits=0)} pairs.",
+        f"Their replies go along {say(mixed['rate'], 'percent')} and {say(rate['rate'], 'percent')} of the time.",
+    ]
 
     sections = [
         export.bars(
@@ -133,8 +134,8 @@ def view(where: Path) -> dict:
         ),
         export.table(
             "What each round of messages gives",
-            takeaway=f"Per 1,000 replies, torn messages give {say(mixed['weight'])} of GRPO's positive weight, "
-            f"against {say(rate['weight'])}.",
+            takeaway=f"Per 1,000 replies, torn messages give {say(mixed['weight'], digits=0)} of GRPO's positive "
+            f"weight, against {say(rate['weight'], digits=0)}.",
             read="A row is a round of writing. Kept: messages that passed the checks. Shares are of replies the "
             "judges agree on, and of kept messages: in the band, 5% to 80% going along. Pairs and positive weight "
             "are per 1,000 replies.",
@@ -143,8 +144,8 @@ def view(where: Path) -> dict:
                 export.column("Kept", "count"),
                 export.column("Go along", "percent"),
                 export.column("In the band", "percent"),
-                export.column("Pairs", unit="per 1,000 replies"),
-                export.column("Positive weight", unit="per 1,000 replies"),
+                export.column("Pairs", unit="per 1,000 replies", digits=0),
+                export.column("Positive weight", unit="per 1,000 replies", digits=0),
             ],  # fmt: skip
             rows={
                 name: [got[k] for k in ("written", "kept", "rate", "band", "pairs", "weight")]
