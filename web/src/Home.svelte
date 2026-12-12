@@ -17,7 +17,7 @@
     <ul>
       {#each entries as entry, i (entry.name)}
         <li class="rise" style:--i={i}>
-          <a href={href({ name: entry.name, k: null, layer: null })}>
+          <a href={href(entry.name)}>
             <span class="title">{entry.question}</span>
             <span class="found">{entry.findings[0]}</span>
             <span class="meta">

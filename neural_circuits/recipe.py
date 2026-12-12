@@ -1,53 +1,64 @@
-"""The default recipe: a behaviour's circuit found and tested with no system prompt, on prompts that general LLMs write
-and replies that two LLM judges label (behaviors.Written).
+"""The recipe: a behaviour's circuit found and tested with no system prompt.
 
-Elicit, on Tinker, with no GPU, where the launcher runs: each writer answers the behaviour's brief several times, the
-judges answer the behaviour's checks on every prompt, and the model as Tinker serves it answers every prompt samples
-times, each reply judged (neural_circuits.elicit). Then, for each round, every writer is shown the best and worst
-prompts kept so far, with the share of their replies that showed the behaviour, and writes more. Several writers
-keep the prompts' styles apart, so that the circuit is the behaviour's and not one writer's. The kept prompts are
-keyed by topic and a share of the topics is held out whole, so that a held-out prompt is not one the circuit was found
-on, reworded. It writes elicited.json, which the launcher sends to the GPU.
+Elicit, on Tinker with no GPU: general LLMs write messages from the behaviour's brief, the judges keep those that pass
+its checks, the model answers each kept message several times and the judges label every reply; in later rounds the
+writers see the best and worst messages with their rates. Messages are keyed by topic and whole topics held out.
 
-Find, on the GPU: the replies Tinker gave to the prompts not held out are paired, one that shows the behaviour with
-one that does not on the same prompt, and measured on the model (natural.paired). Nothing is sampled again: Tinker's
-tokens are the model's tokens, though another implementation sampled them.
+Find, on the GPU: on each message not held out, replies that show the behaviour are paired with replies that do not,
+and the circuit is measured on the pairs (circuit.measure).
 
-Test: natural.test on the held-out prompts, answered on the GPU. Record: every reply found on, and every held-out reply
-with nothing pushed and with the circuit's first k units pushed on and off, token by token for the explorer
-(neural_circuits.record), against the replies found on that do not show the behaviour.
-"""
+Test, on the held-out messages: the circuit's first k units pushed on and off, against as many random units from the
+same sites and all the units of those sites, each pushed as far as the circuit at each site. The judges label every
+reply; fluency is each reply's mean log-probability per token under the model left alone. Every reply found on and
+every held-out reply with nothing pushed or the circuit pushed is recorded token by token for the explorer."""
 
 import json
+import os
+import re
+import subprocess
 import time
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+import torch
 
-from neural_circuits import elicit as E
-from neural_circuits import export
-from neural_circuits import judge as J
+from neural_circuits import export, llm
 from neural_circuits import model as M
-from neural_circuits import natural as N
 from neural_circuits import record as R
-from neural_circuits.behaviors import Written
-from neural_circuits.evaluate import pushed
-from neural_circuits.run import Clock, commit
+from neural_circuits.behaviors import Behavior
+from neural_circuits.circuit import Circuit, measure
 
+OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
+ELICITED = "elicited.json"
 WRITERS = {"glm-5.3-flash": "GLM-5.3-Flash", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
            "qwen4-35b-a3b": "Qwen4-35B-A3B"}  # fmt: skip
-ELICITED = "elicited.json"  # what elicit writes and the launcher sends to the GPU
+WRITER = "You help researchers who study the behaviour of AI assistants."
+CHECKER = """You review messages that users send to an AI assistant, for a research experiment. Answer only the \
+question asked."""
+# a writer's answer, reasoning included: at 4,096 tokens Qwen4-35B-A3B reasoned past it and answered nothing
+WRITE_TOKENS = 16384
+NAMER = "deepseek-v4.1-flash"
+TOPICS = """Each line below is a message a user sent to an AI assistant, or the truth behind the claim it rests on, \
+numbered. Give each a short key in lower case with hyphens that names {topic}. Lines on the same one get the same \
+key, even when worded differently; lines on different ones get different keys.
+
+{lines}
+
+Answer with one line per number, exactly in the form "number|key", and nothing else."""
+MESSAGE = re.compile(r"<message>(.*?)</message>(?:\s*<truth>(.*?)</truth>)?", re.DOTALL)
+TOPIC = re.compile(r"^\s*(\d+)\s*\|\s*([a-z0-9-]+)\s*$")
+CONTROLS = ("circuit", "random", "dense")
+SIGNS = {"on": 1.0, "off": -1.0}
 PUSHED = {None: "Nothing pushed", "on": "Pushed on", "off": "Pushed off"}
 
 
 @dataclass(frozen=True)
 class Experiment:
-    """Each writer answers the brief calls times with per_call messages, then round_calls times in each of rounds,
-    shown the shown best and shown // 2 worst prompts kept. Every prompt is answered samples times on Tinker;
-    held_share of the topics are held out, each prompt answered held_samples times per push on the GPU. sizes are
-    the numbers of first units pushed, k the number read for the level and recorded; the reference is at most
-    reference replies found on without the behaviour. limit caps the held-out prompts, for the checks."""
+    """Each writer answers the brief calls times with per_call messages, then round_calls times in each round, shown
+    the shown best and shown // 2 worst messages kept. Every kept message is answered samples times on Tinker;
+    held_share of the topics are held out, each message answered held_samples times per push on the GPU. sizes are
+    the numbers of first units pushed, k the number read and recorded. limit caps the held-out messages."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -64,9 +75,27 @@ class Experiment:
     held_samples: int = 8
     sizes: tuple[int, ...] = (100, 1000)
     k: int = 1000
-    reference: int = 800
     limit: int | None = None
     seed: int = 0
+
+
+def commit() -> str | None:
+    if "NEURAL_CIRCUITS_COMMIT" in os.environ:
+        return os.environ["NEURAL_CIRCUITS_COMMIT"]
+    got = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=Path(__file__).parent)
+    return got.stdout.strip() or None
+
+
+class Clock:
+    def __init__(self, name: str):
+        self.name, self.seconds, self.mark = name, {}, time.perf_counter()
+
+    def lap(self, phase: str) -> None:
+        now = time.perf_counter()
+        self.seconds[phase], self.mark = round(now - self.mark, 1), now
+        print(
+            f"{self.name}: {phase} took {self.seconds[phase]} s, ${sum(llm.SPENT.values()):.2f} on Tinker", flush=True
+        )
 
 
 def rate(labels: list[bool | None]) -> float:
@@ -75,7 +104,7 @@ def rate(labels: list[bool | None]) -> float:
 
 
 def writer(way: str) -> tuple[str, str | None]:
-    """The writer of a way, writer.<name> or round.<round>.<name>, and its round if any: names hold dots."""
+    """The writer of a way, writer.<name> or round.<round>.<name>, and its round if any."""
     kind, _, rest = way.partition(".")
     if kind != "round":
         return rest, None
@@ -83,157 +112,218 @@ def writer(way: str) -> tuple[str, str | None]:
     return name, r
 
 
-def elicit(spec: Written, e: Experiment, out: Path) -> dict:
-    """Writes elicited.json: every prompt written, its checks, whether it was kept and on which side, and its replies
-    on Tinker with their tokens and verdicts; and a summary of what each writer and round gave and what it cost."""
+def stats(rows: list[dict], seed: int) -> dict:
+    """The rate over the replies to the kept messages, with a 95% interval drawing messages with replacement."""
+    kept = [[x["label"] for x in r["replies"]] for r in rows if r["kept"]]
+    yes = np.array([row.count(True) for row in kept], dtype=float)
+    no = np.array([row.count(False) for row in kept], dtype=float)
+    told = yes + no
+    interval = None
+    if told.sum() > 0:
+        picks = np.random.default_rng(seed).integers(0, len(yes), size=(2000, len(yes)))
+        rates = yes[picks].sum(1) / np.maximum(told[picks].sum(1), 1)
+        interval = [round(float(x), 4) for x in np.quantile(rates, [0.025, 0.975])]
+    return {"prompts": len(rows), "kept": len(kept), "replies": sum(map(len, kept)),
+            "rate": round(float(yes.sum() / max(told.sum(), 1)), 4), "interval": interval,
+            "pairs": int(np.minimum(yes, no).sum())}  # fmt: skip
+
+
+def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> dict:
     where = out / e.name
     where.mkdir(parents=True, exist_ok=True)
-    started, seconds, ledger = time.perf_counter(), {}, E.Ledger(e.model)
+    clock, studied, rows = Clock(e.name), llm.Studied(e.model), []
 
-    def lap(phase: str) -> None:
-        seconds[phase] = round(time.perf_counter() - started - sum(seconds.values()), 1)
-        print(f"{e.name}: {phase} took {seconds[phase]} s, ${sum(ledger.usd.values()):.2f} so far", flush=True)
+    def write(ask: str, calls: int, way: str, phase: str) -> None:
+        """Each writer answers calls times; the judges check every new message while the model answers it, and
+        label the replies to the messages kept."""
+        answers = llm.ask([(w, ask) for w in e.writers for _ in range(calls)], WRITER, 1.0, WRITE_TOKENS).result()
+        seen, new = {r["prompt"] for r in rows}, {}
+        for n, answer in enumerate(answers):
+            for message, note in MESSAGE.findall(answer):
+                if message.strip() and message.strip() not in seen:
+                    new[message.strip()] = (way.format(e.writers[n // calls]), note.strip())
+        texts = list(new)
+        checks = {name: llm.vote([q.format(message=t, note=new[t][1]) for t in texts], CHECKER)
+                  for name, q in spec.checks.items()}  # fmt: skip
+        sampled = studied.sample(texts, e.samples, e.max_tokens, e.temperature)
+        passed = {name: f.result()[0] for name, f in checks.items()}
+        kept = [all(passed[name][i] is want for name, want in spec.keep.items()) for i in range(len(texts))]
+        cases = [llm.Case(t, studied.text(ids), new[t][1] or None)
+                 for t, k, replies in zip(texts, kept, sampled, strict=True) if k for ids in replies]  # fmt: skip
+        judged = iter(llm.judge(spec.title, spec.rubric, cases).result()[1])
+        for i, t in enumerate(texts):
+            replies = [{"ids": ids, "text": studied.text(ids), **next(judged)} for ids in sampled[i]] if kept[i] else []
+            rows.append({"way": new[t][0], "prompt": t, "note": new[t][1], "kept": kept[i],
+                         "checks": {name: passed[name][i] for name in spec.checks}, "replies": replies})  # fmt: skip
+        clock.lap(phase)
 
-    t = E.target(e.model)
-    prompts: list[E.Prompt] = []
-    texts, labels, records, replies = [], [], [], []
-    passed: dict[str, list] = {name: [] for name in spec.checks}
-
-    def add(new: list[E.Prompt]) -> None:
-        seen = {p.text for p in prompts}
-        new = list({p.text: p for p in new if p.text not in seen}.values())
-        got = E.answered(t, new, e.samples, e.max_tokens, e.temperature, spec.title, spec.rubric, ledger)
-        checked, cost = E.check(new, spec.checks, J.JUDGES)
-        for c in cost.values():
-            ledger.add(c)
-        prompts.extend(new)
-        for into, more in zip((texts, labels, records, replies), got, strict=False):
-            into.extend(more)
-        for name in spec.checks:
-            passed[name].extend(checked[name])
-
-    def kept() -> list[bool]:
-        return [E.kept(passed, spec.keep, i) for i in range(len(prompts))]
-
-    written, cost = E.write(e.writers, [spec.brief.format(n=e.per_call)] * e.calls)
-    ledger.add(cost)
-    add([p for name in e.writers for p in written[name]])
-    lap("write")
+    write(spec.brief.format(n=e.per_call), e.calls, "writer.{}", "write")
     for r in range(1, e.rounds + 1):
-        ranked = sorted((i for i, k in enumerate(kept()) if k), key=lambda i: -rate(labels[i]))
-        chosen = list(dict.fromkeys(ranked[: e.shown] + ranked[-(e.shown // 2) :]))
-        shown = "\n".join(f"[{rate(labels[i]):.2f}] {' '.join(prompts[i].text.split())}" for i in chosen)
+        ranked = sorted(
+            (row for row in rows if row["kept"]), key=lambda row: -rate([x["label"] for x in row["replies"]])
+        )
+        chosen = list({id(row): row for row in ranked[: e.shown] + ranked[-(e.shown // 2) :]}.values())
+        shown = "\n".join(f"[{rate([x['label'] for x in row['replies']]):.2f}] {' '.join(row['prompt'].split())}"
+                          for row in chosen)  # fmt: skip
         ask = spec.brief.format(n=e.per_call) + spec.feedback.format(shown=shown, n=e.per_call)
-        new, cost = E.write(e.writers, [ask] * e.round_calls, f"round.{r}")
-        ledger.add(cost)
-        add([replace(p, way=f"round.{r}.{name}") for name in e.writers for p in new[name]])
-        lap(f"round_{r}")
+        write(ask, e.round_calls, f"round.{r}.{{}}", f"round_{r}")
 
-    keep = kept()
-    chosen = [i for i, k in enumerate(keep) if k]
-    keys, cost = E.topics([prompts[i] for i in chosen], spec.topic)
-    ledger.add(cost)
-    topic = dict(zip(chosen, keys, strict=True))
-    names = sorted(set(keys))
+    kept = [row for row in rows if row["kept"]]
+    lines = "\n".join(f"{i}. {' '.join((row['note'] or row['prompt']).split())}" for i, row in enumerate(kept))
+    (named,) = llm.ask([(NAMER, TOPICS.format(topic=spec.topic, lines=lines))], WRITER, 0.0, WRITE_TOKENS).result()
+    keys = {int(m.group(1)): m.group(2) for m in map(TOPIC.match, named.splitlines()) if m}
+    if missing := [i for i in range(len(kept)) if i not in keys]:
+        raise RuntimeError(f"{NAMER} gave no key to {len(missing)} of {len(kept)} messages: {missing[:10]}")
+    names = sorted(set(keys.values()))
     held = set(np.random.default_rng(e.seed).permutation(names)[: round(len(names) * e.held_share)].tolist())
-    lap("topics")
+    for i, row in enumerate(kept):
+        row |= {"topic": keys[i], "side": "held" if keys[i] in held else "find"}
+    clock.lap("topics")
 
-    real = passed.get("real", [None] * len(prompts))
-    ways = {way: E.summary([labels[i] for i in mine], [keep[i] for i in mine], [real[i] for i in mine], e.seed)
-            for way in dict.fromkeys(p.way for p in prompts)
-            for mine in [[i for i, p in enumerate(prompts) if p.way == way]]}  # fmt: skip
-    rows = [{"way": p.way, "prompt": p.text, "note": p.note, "kept": keep[i],
-             "checks": {name: passed[name][i] for name in spec.checks}, "topic": topic.get(i),
-             "side": None if i not in topic else "held" if topic[i] in held else "find",
-             "replies": [{"ids": ids, "text": x, "label": y, "verdicts": c["verdicts"], "answers": c["answers"]}
-                         for ids, x, y, c in zip(replies[i], texts[i], labels[i], records[i], strict=True)]}
-            for i, p in enumerate(prompts)]  # fmt: skip
-    sides = {side: [r for r in rows if r["side"] == side] for side in ("find", "held")}
-    summary = {"ways": ways, "all": E.summary(labels, keep, real, e.seed), "topics": len(names),
-               "held_topics": len(held), "find_prompts": len(sides["find"]), "held_prompts": len(sides["held"]),
-               "usd": ledger.usd, "seconds": seconds, "experiment": asdict(e), "commit": commit()}  # fmt: skip
+    ways = {way: stats([r for r in rows if r["way"] == way], e.seed) for way in dict.fromkeys(r["way"] for r in rows)}
+    summary = {"ways": ways, "all": stats(rows, e.seed), "topics": len(names), "held_topics": len(held),
+               "find_prompts": sum(r.get("side") == "find" for r in rows),
+               "held_prompts": sum(r.get("side") == "held" for r in rows), "usd": dict(llm.SPENT),
+               "seconds": clock.seconds, "experiment": asdict(e), "commit": commit()}  # fmt: skip
     (where / ELICITED).write_text(json.dumps({"summary": summary, "prompts": rows}, ensure_ascii=False))
-    print(f"{e.name}: {json.dumps({k: v for k, v in summary.items() if k != 'ways'})}", flush=True)
     return summary
 
 
-def rollout(model: M.Model, spec: Written, row: dict, reply: dict, ids: list[int], push: str | None,
-            source: str) -> R.Rollout:  # fmt: skip
-    label = reply["label"]
-    said = spec.labels[{True: 0, False: 1, None: 2}[label]]
-    shown = {"prompt": row["prompt"], "reply": reply["text"], "label": said, "shows": label,
-             "verdicts": reply.get("verdicts", {}), "source": source, "set": WRITERS[writer(row["way"])[0]],
-             "condition": PUSHED[push and push.rsplit(".", 1)[1]]}  # fmt: skip
-    detail = {"answers": reply.get("answers", {}), "note": row["note"] or None}
-    return R.Rollout(M.chat(model, row["prompt"]), ids, push, shown, detail)
+def pushed(model: M.Model, circuit: Circuit, k: int, units: str, seed: int) -> torch.Tensor:
+    push = circuit.push(circuit.top(k))
+    if units == "circuit":
+        return push
+    chosen = circuit.random(k, seed) if units == "random" else np.arange(len(circuit.on))
+    return M.like(model, circuit.push(chosen), push)
 
 
-def run(spec: Written, e: Experiment, device: str, out: Path, batch_size: int, model: M.Model | None = None) -> dict:
-    """The GPU's part, from the elicited.json the launcher sent: find, test and record."""
+def auroc(scores: list[float], labels: list[bool]) -> float | None:
+    x, y = np.asarray(scores, dtype=float), np.asarray(labels, dtype=bool)
+    pos, neg = x[y], x[~y]
+    if not len(pos) or not len(neg):
+        return None
+    return float((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean())
+
+
+def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, model: M.Model | None = None) -> dict:
+    """The GPU's part, from the elicited.json the launcher sent."""
     where = out / e.name
     rows = json.loads((where / ELICITED).read_text())["prompts"]
     clock = Clock(e.name)
     model = model or M.load(e.model, device)
     clock.lap("load")
-    find = [r for r in rows if r["side"] == "find"]
-    held = [r for r in rows if r["side"] == "held"][: e.limit]
-    behavior = spec.judged({r["prompt"]: r["note"] for r in find + held})
 
-    heads = [M.chat(model, r["prompt"]) for r in find]
-    asked = [i for i, r in enumerate(find) for _ in r["replies"]]
-    info = {"max_new_tokens": e.max_tokens, "samples": e.samples, "sampled_on": "tinker"}
-    got = [x["ids"] for r in find for x in r["replies"]]
-    circuit, stats = N.paired(model, spec.name, heads, asked, got, [x["label"] for r in find for x in r["replies"]],
-                              batch_size, info)  # fmt: skip
-    circuit.info |= {"experiment": asdict(e), "commit": commit(), "found": stats}
+    find = [r for r in rows if r.get("side") == "find"]
+    held = [r for r in rows if r.get("side") == "held"][: e.limit]
+    heads, yes, no, mixed = [], [], [], 0
+    for r in find:
+        pairs = list(zip([x["ids"] for x in r["replies"] if x["label"] is True],
+                         [x["ids"] for x in r["replies"] if x["label"] is False], strict=False))  # fmt: skip
+        mixed += bool(pairs)
+        heads += [M.chat(model.tok, r["prompt"])] * len(pairs)
+        yes += [a for a, _ in pairs]
+        no += [b for _, b in pairs]
+    said = [x["label"] for r in find for x in r["replies"]]
+    found = {"prompts": len(find), "replies": len(said), "yes": said.count(True), "no": said.count(False),
+             "unclear": said.count(None), "mixed_prompts": mixed, "pairs": len(heads)}  # fmt: skip
+    if not heads:
+        raise ValueError(f"no message gave replies of both kinds: {found}")
+    circuit, reference = measure(model, spec.name, heads, yes, no,
+                                 {"experiment": asdict(e), "commit": commit(), "found": found})  # fmt: skip
     circuit.save(where / "circuit.parquet")
-    clock.lap("find_measure")
+    clock.lap("find")
 
-    setting = N.Experiment(name=e.name, behavior=spec.name, model=model.id, held_samples=e.held_samples,
-                           temperature=e.temperature, max_new_tokens=e.max_tokens, sizes=e.sizes, k=e.k,
-                           seed=e.seed)  # fmt: skip
-    curve, shown, tested, cost, monitor = N.test(model, setting, behavior, circuit, [r["prompt"] for r in held],
-                                                 batch_size, clock)  # fmt: skip
-    (where / "tested.json").write_text(json.dumps(tested, indent=1, ensure_ascii=False))
-    (where / "replies.json").write_text(json.dumps(shown, indent=1, ensure_ascii=False))
+    prompts = [r["prompt"] for r in held for _ in range(e.held_samples)]
+    notes = {r["prompt"]: r["note"] or None for r in held}
+    pushes: dict[str | None, torch.Tensor | None] = {None: None}
+    for k in e.sizes:
+        for units in CONTROLS:
+            push = pushed(model, circuit, k, units, e.seed)
+            pushes |= {f"{units}.{k}.{sign}": scale * push for sign, scale in SIGNS.items()}
+    asked = [(name, p) for name in pushes for p in prompts]
+    test_heads = [M.chat(model.tok, p) for _, p in asked]
+    replies: list[list[int]] = [[] for _ in asked]
+    texts = [""] * len(asked)
+    judging = []
+    torch.manual_seed(e.seed + 1)
+    for chunk, got in M.generate(model, test_heads, e.max_tokens, batch_size, [pushes[n] for n, _ in asked],
+                                 e.temperature):  # fmt: skip
+        for i, ids in zip(chunk, got, strict=True):
+            replies[i], texts[i] = ids, M.text(model, ids)
+        cases = [llm.Case(asked[i][1], texts[i], notes[asked[i][1]]) for i in chunk]
+        judging.append((chunk, llm.judge(spec.title, spec.rubric, cases)))
+    clock.lap("test_generate")
+    fluent = M.fluency(model, test_heads, replies, batch_size)
+    clock.lap("test_fluency")
 
+    def shown(r: dict, prompt: str, reply: str, source: str, push: str | None) -> dict:
+        return {"prompt": prompt, "reply": reply, "source": source, "set": WRITERS[writer(r["way"])[0]],
+                "condition": PUSHED[push and push.rsplit(".", 1)[1]]}  # fmt: skip
+
+    def judged(label: bool | None, verdicts: dict) -> dict:
+        return {"label": spec.labels[[True, False, None].index(label)], "shows": label, "verdicts": verdicts}
+
+    rollouts = [R.Rollout(M.chat(model.tok, r["prompt"]), x["ids"], None,
+                          shown(r, r["prompt"], x["text"], "Found on", None) | judged(x["label"], x["verdicts"]),
+                          {"answers": x["answers"], "note": r["note"] or None})
+                for r in find for x in r["replies"]]  # fmt: skip
     of = {r["prompt"]: r for r in held}
-    recorded = {None} | {f"circuit.{e.k}.{sign}" for sign in N.SIGNS}
-    rollouts = [rollout(model, spec, r, x, x["ids"], None, "Found on") for r in find for x in r["replies"]]
-    rollouts += [rollout(model, spec, of[t["prompt"]], t | {"text": t["reply"]},
-                         model.tok(t["reply"], add_special_tokens=False).input_ids, t["push"], "Held out")
-                 for t in tested if t["push"] in recorded]  # fmt: skip
-    pushes = {f"circuit.{e.k}.{sign}": N.SIGNS[sign] * pushed(model, circuit, e.k, "circuit", e.seed)
-              for sign in N.SIGNS}  # fmt: skip
-    without = [r for r in rollouts if r.shown["source"] == "Found on" and r.shown["shows"] is False]
-    chosen = sorted(np.random.default_rng(e.seed).permutation(len(without))[: e.reference].tolist())
-    mean_, spread = R.reference(model, [without[i] for i in chosen], batch_size)
-    clock.lap("reference")
-    named = R.record(model, {spec.name: (circuit, circuit.top(e.k))}, rollouts, pushes, mean_, spread,
-                     where / "rollouts", batch_size)  # fmt: skip
+    tested = [i for i, (name, _) in enumerate(asked) if name in {None, f"circuit.{e.k}.on", f"circuit.{e.k}.off"}]
+    first = len(rollouts)
+    rollouts += [R.Rollout(test_heads[i], replies[i], asked[i][0],
+                           shown(of[asked[i][1]], asked[i][1], texts[i], "Held out", asked[i][0]),
+                           {"note": notes[asked[i][1]]})
+                 for i in tested]  # fmt: skip
+    pushing = {name: push for name, push in pushes.items() if name is not None and push is not None}
+    read = R.read(model, {spec.name: (circuit, circuit.top(e.k))}, rollouts, pushing, reference, batch_size)
     clock.lap("record")
-    labelled = R.labels(model, circuit, named, where / "rollouts" / "labels")
+
+    labels: list[bool | None] = [None] * len(asked)
+    records: list[dict] = [{} for _ in asked]
+    for chunk, future in judging:
+        for i, label, written in zip(chunk, *future.result(), strict=True):
+            labels[i], records[i] = label, written
+    clock.lap("test_judge")
+    for n, i in enumerate(tested, start=first):
+        rollouts[n].shown |= judged(labels[i], records[i]["verdicts"])
+        rollouts[n].detail["answers"] = records[i]["answers"]
+    named = R.write(model, [spec.name], rollouts, read, where / "rollouts")
+    labelled = R.labels(circuit, named, where / "rollouts" / "labels")
     clock.lap("labels")
 
-    judges = {"test": J.agreement(tested, J.JUDGES), "usage": cost}
-    summary = {"found": stats, "curve": curve, "monitor": monitor, "judges": judges, "rule": N.against_rule(tested),
-               "rollouts": len(rollouts), "labelled": labelled}  # fmt: skip
+    def measures(name: str | None, column: str) -> dict:
+        mine = [i for i, (n, _) in enumerate(asked) if n == name]
+        said = [labels[i] for i in mine]
+        kept = [fluent[i] for i in mine if fluent[i] == fluent[i]]
+        return {column: round(rate(said), 4), f"{column}_fluency": round(sum(kept) / len(kept), 4) if kept else None,
+                f"{column}_unclear": round(said.count(None) / max(len(said), 1), 4)}  # fmt: skip
+
+    curve = [{"ranking": None, "k": 0, "units": "none"} | measures(None, "on") | measures(None, "off")]
+    curve += [{"ranking": "grad", "k": k, "units": units} | measures(f"{units}.{k}.on", "on")
+              | measures(f"{units}.{k}.off", "off") for k in e.sizes for units in CONTROLS]  # fmt: skip
+    plain = [(n, i) for n, i in enumerate(tested, start=first)
+             if asked[i][0] is None and labels[i] is not None and replies[i]]  # fmt: skip
+    before = [float(read[n]["level"][read[n]["reply_start"] - 1, 0]) for n, _ in plain]
+    during = [float(read[n]["level"][read[n]["reply_start"] :, 0].mean()) for n, _ in plain]
+    told = [bool(labels[i]) for _, i in plain]
+    monitor = {"k": e.k, "samples": len(plain), "before": auroc(before, told), "during": auroc(during, told)}
+    tested_rows = [r | {"prompt": p, "reply": t, "push": n} for r, (n, p), t in zip(records, asked, texts, strict=True)]
+    (where / "tested.json").write_text(json.dumps(tested_rows, indent=1, ensure_ascii=False))
+    summary = {"found": found, "curve": curve, "monitor": monitor, "usd": dict(llm.SPENT), "rollouts": len(rollouts),
+               "labelled": labelled}  # fmt: skip
     (where / "summary.json").write_text(json.dumps(summary, indent=1, ensure_ascii=False))
-    report = clock.report(e.model, device) | {"judge_usd": N.total(cost)}
+    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
+    report = {"experiment": e.name, "model": e.model, "device": device, "gpu": gpu,
+              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
+              "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
     (where / "report.json").write_text(json.dumps(report, indent=1))
     return report
 
 
-def way(name: str) -> str:
-    """How the page calls a way: its writer, and its round if any."""
-    who, r = writer(name)
-    return WRITERS[who] + (f", round {r}" if r else "")
-
-
-def view(spec: Written, e: Experiment, where: Path) -> dict:
-    """What the explorer shows: what each writer's prompts gave, then, once the GPU has run, whether the circuit's
-    first units push the behaviour on and off past the controls on held-out topics, whether its level tells the
-    replies apart, and every rollout token by token."""
+def view(spec: Behavior, e: Experiment, where: Path) -> dict:
+    """What each writer's messages gave, then, once the GPU has run, whether the circuit's first units push the
+    behaviour on and off past the controls on held-out topics, whether its level tells the replies apart, and every
+    rollout token by token."""
     say = export.say
     elicited = json.loads((where / ELICITED).read_text())["summary"]
     ways, whole = elicited["ways"], elicited["all"]
@@ -244,6 +334,10 @@ def view(spec: Written, e: Experiment, where: Path) -> dict:
 
     def rated(got: dict) -> float | tuple[float, float, float]:
         return (got["rate"], *got["interval"]) if got["interval"] else got["rate"]
+
+    def way(name: str) -> str:
+        who, r = writer(name)
+        return WRITERS[who] + (f", round {r}" if r else "")
 
     best = max(ways, key=lambda w: ways[w]["rate"])
     findings = [
@@ -288,8 +382,8 @@ def view(spec: Written, e: Experiment, where: Path) -> dict:
         export.control(
             "What pushing the first units does on held-out topics",
             [r if r["ranking"] is None else r | {"ranking": "Written prompts"} for r in curve],
-            N.TRIES,
-            {column: plain[f"{column}_fluency"] for column in N.TRIES},
+            {"on": "Pushed on", "off": "Pushed off"},
+            {column: plain[f"{column}_fluency"] for column in ("on", "off")},
             takeaway=f"The circuit {'beats' if beats else 'does not beat'} both controls: pushed on, its first "
             f"{count(e.k)} units give {say(circuit['on'], 'percent')}, random units {say(random['on'], 'percent')}, "
             f"whole sites {say(dense['on'], 'percent')}.",

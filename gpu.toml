@@ -96,6 +96,15 @@ tokens_per_second = { graphs_float32 = 2394, graphs_bf16 = 3073, eager_float32 =
 startup_seconds = { graphs_cold = 153, graphs_compiled = 58, eager = 31 }
 verdict = "Not worth it now: 1.2 to 1.45 times this project's generation before any push, for 30 to 150 s of startup, hooks of our own for the pushes, and transformers still needed beside it for the means and the gradient."
 
+# Sampling the model studied on Tinker instead of Modal, measured on 2026-12-12 with scripts/sampling_speed.py: the
+# first 64 kept prompts of sycophancy_written_qwen35_9b answered 16 times up to 96 tokens at temperature 1, every
+# request sent at once. An L40S costs $2.43 an hour with the container's CPU and memory.
+[tinker."Qwen3.5-9B"]
+tokens_per_second = 15560
+usd_per_million_sampled = 0.821
+l40s_usd_per_million_sampled = 0.268
+verdict = "Sample the model studied on Tinker while eliciting: 6 times the fastest generation measured on an L40S (2,521 tokens/s, [states]) for 3 times the price per token, with no GPU idle while the writers and judges work. An elicitation samples about 300,000 tokens: about 20 s and $0.25 on Tinker."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
