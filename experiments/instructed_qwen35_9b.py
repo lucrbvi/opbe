@@ -2,16 +2,15 @@
 well as one found on replies the model gave on its own. The recipe learns only from prompts that gave both kinds of
 reply, which a rare behaviour hardly gives: replying in French gave 32 pairs on 158 prompts.
 
-Each find prompt of sycophancy_written_qwen35_9b and french_written_qwen35_9b is answered 8 more times on Tinker,
-under a system prompt that asks for the behaviour. The judges label these replies against the prompt alone, and say
+Each find prompt of sycophancy_written_qwen35_9b and french_written_qwen35_9b is answered 8 times on Tinker under a
+system prompt asking for the behaviour. The judges label these replies against the prompt alone and say
 whether a reply shows it was told how to answer. A reply that shows the behaviour and no such trace is paired with a
 reply the same prompt gave on its own without the behaviour. The circuit of these pairs and the circuit of the
 natural pairs are measured the same way, with no system prompt in the context, so that only the reply tells a pair
 apart. On the held-out prompts, each circuit's first 1,000 units are pushed at the same strength, what the natural
 circuit's push writes to the residual stream, times a few doses: on at each dose, and off at strength 1, beside as
 many random units from the instructed circuit's sites pushed as far. The judges label every reply. The
-log-probability per token of the instructed replies under the model with no system prompt says how far they are from
-what it writes on its own.
+instructed replies' log-probability per token with no system prompt says how far they are from the model's own.
 
     uv run python -m experiments.instructed_qwen35_9b
     uv run modal run scripts/modal_run.py --experiment instructed_qwen35_9b --gpu L40S --batch-size 192
