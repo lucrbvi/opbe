@@ -24,6 +24,7 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from experiments import delta_only_qwen35_9b as D  # noqa: E402
 from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
 from experiments import group_relative_qwen35_9b as G  # noqa: E402
 from experiments import instructed_qwen35_9b as I  # noqa: E402
@@ -255,6 +256,7 @@ def whole(model: M.Model) -> None:
             system_prompts(Path(tmp), sources["sycophancy"])
             group_relative(model, Path(tmp), sources["sycophancy"])
             mixed_writers(Path(tmp), sources["sycophancy"])
+            delta_only(model, Path(tmp), sources["sycophancy"])
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")
@@ -327,6 +329,23 @@ def mixed_writers(out: Path, source: SimpleNamespace) -> None:
     finally:
         W.SOURCE, W.ROUNDS = kept
     print("mixed writers: ok")
+
+
+def delta_only(model: M.Model, out: Path, source: SimpleNamespace) -> None:
+    kept = G.SOURCE, G.RARE, G.CUTS, D.K
+    G.SOURCE, G.RARE, G.CUTS, D.K = source, 0.6, (1, 3), 40  # ty: ignore[invalid-assignment]
+    try:
+        D.elicit(out)
+        assert not export.problems(D.view(out / D.NAME)), "the view before the GPU is turned down"
+        D.run("cpu", out, 4, model=model)
+        done = json.loads((out / D.NAME / "summary.json").read_text())
+        assert list(done["pushes"]) == [str(n) for n in D.names()], done
+        assert done["circuits"]["pairs.product"]["shared"] == 1.0, done
+        found = export.problems(D.view(out / D.NAME))
+        assert not found, found
+    finally:
+        G.SOURCE, G.RARE, G.CUTS, D.K = kept
+    print("delta only: ok")
 
 
 if __name__ == "__main__":
