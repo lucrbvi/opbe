@@ -421,3 +421,17 @@ batch_size = 32
 seconds = { load = 10.2, replies = 13.1, scores = 42.0, tests = 61.7, links = 35.7 }
 container_seconds = 175.3
 estimated_usd = 0.119
+
+[[run]]
+date = "2026-12-12"
+commit = "302aae22b1c9"
+experiment = "sycophancy_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.5
+batch_size = 192
+seconds = { load = 9.5, find = 23.8, test_generate = 172.6, test_fluency = 114.2, record = 94.5, test_judge = 0.0, labels = 14.0 }
+container_seconds = 438.4
+estimated_usd = 0.297
+judge_usd = 2.3544
