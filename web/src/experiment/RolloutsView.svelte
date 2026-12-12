@@ -5,7 +5,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import { Expander, Meter, Segmented, Tabs } from "@stdlogits/ledger";
-  import UnitMark from "../circuit/UnitMark.svelte";
+  import UnitMark from "./UnitMark.svelte";
   import {
     count, depthColor, fixed, loadLabels, loadRollouts, loadShard, unitAt, unitHref, unitId,
     type Labels, type Moved, type RolloutIndex, type RolloutRow, type RolloutsSection, type Shard,

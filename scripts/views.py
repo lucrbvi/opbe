@@ -53,6 +53,8 @@ def index(root: Path) -> None:
     """Every view.json that holds, the newest first: by date, then by when the run wrote its results."""
     entries = []
     for path in root.glob("*/view.json"):
+        if not (ROOT / "experiments" / f"{path.parent.name}.py").exists():
+            continue
         shown = json.loads(path.read_text())
         if export.problems(shown) or "date" not in shown:
             continue

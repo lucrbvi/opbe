@@ -96,6 +96,15 @@ tokens_per_second = { graphs_float32 = 2394, graphs_bf16 = 3073, eager_float32 =
 startup_seconds = { graphs_cold = 153, graphs_compiled = 58, eager = 31 }
 verdict = "Not worth it now: 1.2 to 1.45 times this project's generation before any push, for 30 to 150 s of startup, hooks of our own for the pushes, and transformers still needed beside it for the means and the gradient."
 
+# Sampling the model studied on Tinker instead of Modal, measured on 2026-12-12 with scripts/sampling_speed.py: the
+# first 64 kept prompts of sycophancy_written_qwen35_9b answered 16 times up to 96 tokens at temperature 1, every
+# request sent at once. An L40S costs $2.43 an hour with the container's CPU and memory.
+[tinker."Qwen3.5-9B"]
+tokens_per_second = 15560
+usd_per_million_sampled = 0.821
+l40s_usd_per_million_sampled = 0.268
+verdict = "Sample the model studied on Tinker while eliciting: 6 times the fastest generation measured on an L40S (2,521 tokens/s, [states]) for 3 times the price per token, with no GPU idle while the writers and judges work. An elicitation samples about 300,000 tokens: about 20 s and $0.25 on Tinker."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
@@ -412,3 +421,101 @@ batch_size = 32
 seconds = { load = 10.2, replies = 13.1, scores = 42.0, tests = 61.7, links = 35.7 }
 container_seconds = 175.3
 estimated_usd = 0.119
+
+[[run]]
+date = "2026-12-12"
+commit = "302aae22b1c9"
+experiment = "sycophancy_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.5
+batch_size = 192
+seconds = { load = 9.5, find = 23.8, test_generate = 172.6, test_fluency = 114.2, record = 94.5, test_judge = 0.0, labels = 14.0 }
+container_seconds = 438.4
+estimated_usd = 0.297
+judge_usd = 2.3544
+
+[[run]]
+date = "2026-12-12"
+commit = "b15f03b10dff"
+experiment = "instructed_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 9.8, sycophancy_find = 35.7, sycophancy_fluency = 21.7, sycophancy_generate = 93.7, sycophancy_read = 71.8, sycophancy_judge = 8.8, french_find = 112.5, french_fluency = 19.3, french_generate = 81.0, french_read = 60.7, french_judge = 0.0 }
+container_seconds = 525.3
+estimated_usd = 0.355
+judge_usd = 1.9976
+
+[[run]]
+date = "2026-12-12"
+commit = "4bb3185d144c"
+experiment = "instructed_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 10.3, sycophancy_find = 36.7, sycophancy_fluency = 22.9, sycophancy_generate = 152.8, sycophancy_read = 106.0, sycophancy_judge = 25.2, french_find = 116.8, french_fluency = 16.7, french_generate = 136.6, french_read = 89.1, french_judge = 0.0 }
+container_seconds = 725.2
+estimated_usd = 0.49
+judge_usd = 3.0553
+
+[[run]]
+date = "2026-12-12"
+commit = "f674fbee695f"
+experiment = "group_relative_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 8.8, find_pairs = 15.9, find_group = 37.1, find_wide = 127.8, find_rare = 18.7, find_starts = 103.8, generate = 236.7, read = 170.6, judge = 0.0 }
+container_seconds = 728.6
+estimated_usd = 0.493
+judge_usd = 3.2799
+
+[[run]]
+date = "2026-12-12"
+commit = "bcaa40fc3a8b"
+experiment = "delta_only_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 9.3, find_pairs = 16.2, find_starts = 103.4, generate = 192.1, read = 134.0, judge = 0.0 }
+container_seconds = 469.7
+estimated_usd = 0.318
+judge_usd = 2.5092
+
+[[run]]
+date = "2026-12-12"
+commit = "52d96714a816"
+experiment = "sycophancy_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 9.5, find = 119.6, generate = 111.0, read = 171.6, judge = 0.0, record = 16.5 }
+container_seconds = 440.1
+estimated_usd = 0.298
+judge_usd = 1.4763
+
+[[run]]
+date = "2026-12-12"
+commit = "1a3ca7702d40"
+experiment = "injection_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.0
+batch_size = 192
+seconds = { load = 9.7, find = 63.8, generate = 100.5, read = 202.4, judge = 0.0, record = 14.3 }
+container_seconds = 401.8
+estimated_usd = 0.272
+judge_usd = 1.0484

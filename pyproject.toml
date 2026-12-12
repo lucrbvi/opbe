@@ -6,7 +6,6 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
     "huggingface-hub",
-    "lingua-language-detector",
     "neuron-lens @ git+https://github.com/stdlogits/neuron-lens@a27cc977c92524a679c7cf99f9b13c7f4b1575ce",
     "numpy",
     "pyarrow",
