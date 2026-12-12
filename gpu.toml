@@ -463,3 +463,31 @@ seconds = { load = 10.3, sycophancy_find = 36.7, sycophancy_fluency = 22.9, syco
 container_seconds = 725.2
 estimated_usd = 0.49
 judge_usd = 3.0553
+
+[[run]]
+date = "2026-12-12"
+commit = "f674fbee695f"
+experiment = "group_relative_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 8.8, find_pairs = 15.9, find_group = 37.1, find_wide = 127.8, find_rare = 18.7, find_starts = 103.8, generate = 236.7, read = 170.6, judge = 0.0 }
+container_seconds = 728.6
+estimated_usd = 0.493
+judge_usd = 3.2799
+
+[[run]]
+date = "2026-12-12"
+commit = "f674fbe"
+experiment = "group_relative_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 8.8, find_pairs = 15.9, find_group = 37.1, find_wide = 127.8, find_rare = 18.7, find_starts = 103.8, generate = 236.7, read = 170.6, judge = 0.0 }
+container_seconds = 728.6
+estimated_usd = 0.493
+judge_usd = 3.2799

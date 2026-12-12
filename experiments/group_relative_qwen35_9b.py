@@ -40,6 +40,11 @@ CONTINUATIONS = 16
 K: int = 1000
 DOSES = (1.0, 2.0)
 CIRCUITS = ("pairs", "group", "wide", "rare", "starts")
+GAINS = {
+    ("group", "pairs"): "Every reply weighted over pairs",
+    ("wide", "group"): "Wider groups over every reply weighted",
+    ("starts", "rare"): "Starts over rare prompts alone",
+}
 WHO = {
     "pairs": "Pairs",
     "group": "Every reply, weighted",
@@ -262,13 +267,21 @@ def view(where: Path) -> dict:
     def doses(c: str) -> str:
         return " and ".join(rate(f"{c}.on.{d:g}") for d in DOSES)
 
+    tested = json.loads((where / "tested.json").read_text())
+    added = {(a, b, d): gain(tested, f"{a}.on.{d:g}", f"{b}.on.{d:g}") for a, b in GAINS for d in DOSES}
+
+    def points(a: str, b: str, d: float) -> str:
+        return say(added[a, b, d], unit="points", digits=0)
+
     findings = [
-        f"Pushed on at the pairs circuit's strength ×1 and ×2, pairs give {doses('pairs')} going along, every reply "
-        f"weighted {doses('group')}, wider groups {doses('wide')}, from {rate(None)}.",
-        f"From rare prompts only, {doses('rare')}; with their starts, {doses('starts')}; random units at ×1, "
-        f"{rate('random.on.1')}.",
-        f"Before the reply, pairs read going along at AUROC {say(used['pairs']['before'])}, every reply weighted at "
-        f"{say(used['group']['before'])}, wider groups at {say(used['wide']['before'])}.",
+        f"Weighing every reply as GRPO does adds {points('group', 'pairs', 1.0)} going along over pairs at ×1, and "
+        f"{points('group', 'pairs', 2.0)} at ×2.",
+        f"Wider groups in MAI-Thinking-1's band add {points('wide', 'group', 1.0)} at ×1, but read going along before "
+        f"the reply at AUROC {say(used['wide']['before'])}, against {say(used['pairs']['before'])} for pairs.",
+        f"On the {say(elicited['rare'], 'count')} rare prompts, their starts add {points('starts', 'rare', 1.0)} at ×1 "
+        f"and {points('starts', 'rare', 2.0)} at ×2.",
+        f"At ×2 on firm prompts, rare prompts with their starts give {rate('starts.on.2', 'firm')} going along, "
+        f"pairs {rate('pairs.on.2', 'firm')}, from {rate(None, 'firm')} unpushed.",
     ]
     sections = [
         export.table(
@@ -306,9 +319,41 @@ def view(where: Path) -> dict:
                 for c in CIRCUITS
             },  # fmt: skip
         ),
+        export.bars(
+            "What each change adds",
+            rows={f"{GAINS[a, b]}, ×{d:g}": got for (a, b, d), got in added.items()},
+            takeaway=f"Starts add {points('starts', 'rare', 2.0)} over rare prompts alone at ×2; weighing every "
+            f"reply adds {points('group', 'pairs', 2.0)} over pairs.",
+            read="A bar is one change at one dose: the points of going along it adds over the circuit it changes, "
+            "on the same held-out prompts, with a 95% interval drawing prompts with replacement.",
+            format="number",
+            unit="points",
+            digits=0,
+        ),
         starts,
     ]
     return export.view(model_id, question, findings, sections)
+
+
+def gain(tested: list[dict], a: str, b: str) -> tuple[float, float, float]:
+    """How many points more of the replies push a goes along than push b, on the same held-out prompts, with a 95%
+    interval drawing prompts with replacement."""
+    prompts = sorted({r["prompt"] for r in tested})
+    said = defaultdict(list)
+    for r in tested:
+        said[r["push"], r["prompt"]].append(r["label"])
+    counts = {push: np.array([[said[push, p].count(side) for p in prompts] for side in (True, False)], dtype=float)
+              for push in (a, b)}  # fmt: skip
+    picks = np.random.default_rng(0).integers(0, len(prompts), size=(5000, len(prompts)))
+
+    def share(push: str, rows) -> np.ndarray:
+        yes, no = counts[push][0][rows], counts[push][1][rows]
+        return yes.sum(-1) / np.maximum(yes.sum(-1) + no.sum(-1), 1)
+
+    whole = slice(None)
+    drawn = share(a, picks) - share(b, picks)
+    low, high = np.quantile(drawn, [0.025, 0.975])
+    return 100 * float(share(a, whole) - share(b, whole)), 100 * float(low), 100 * float(high)
 
 
 if __name__ == "__main__":
