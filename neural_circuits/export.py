@@ -7,7 +7,6 @@ from collections.abc import Mapping, Sequence
 QUESTION_WORDS, FINDINGS, FINDING_WORDS, METHOD_WORDS = 16, 4, 32, 250
 TITLE_WORDS, TAKEAWAY_WORDS, READ_WORDS, SECTIONS, COLUMNS, ROWS = 12, 32, 45, 8, 8, 24
 FORMATS = ("percent", "count", "number", "flag")
-READ = ("table", "bars", "rollouts")
 MARKDOWN = re.compile(r"\*\*|`|\]\(|^#|^\s*[-*] ", re.MULTILINE)
 
 Cell = float | int | bool | None | tuple[float, float, float]
@@ -51,15 +50,6 @@ def say(value: Cell, format: str = "number", unit: str = "", digits: int | None 
 def cell(value: Cell) -> object:
     """A table's or a bar's value: a number, yes or no, nothing, or (value, low, high) with its interval."""
     return list(value) if isinstance(value, tuple) else value
-
-
-def control(title: str, rows: Sequence[dict], tries: Mapping[str, str],
-            reference: Mapping[str, float | None] | None = None, *, takeaway: str) -> dict:  # fmt: skip
-    """The rows of evaluate.compare: what each ranking's first units did when pushed, against the controls. tries
-    names each column; reference, if given, is the fluency of the model's own replies in the condition aimed at."""
-    reference = reference or {}
-    tried = [{"key": key, "title": t, "reference": reference.get(key)} for key, t in tries.items()]
-    return {"kind": "control", "title": title, "takeaway": takeaway, "tries": tried, "rows": list(rows)}
 
 
 def table(title: str, *, takeaway: str, read: str, columns: Sequence[dict], rows: Mapping[str, Sequence[Cell]]) -> dict:
@@ -136,7 +126,7 @@ def checked(shown: dict) -> list[str]:
         where = f"sections[{i}] ({section.get('kind')})"
         text(f"{where}.title", section.get("title"), TITLE_WORDS)
         text(f"{where}.takeaway", section.get("takeaway"), TAKEAWAY_WORDS)
-        text(f"{where}.read", section.get("read"), READ_WORDS, section.get("kind") in READ)
+        text(f"{where}.read", section.get("read"), READ_WORDS)
         if section.get("kind") == "table":
             columns, rows = section["columns"], section["rows"]
             if len(columns) > COLUMNS or len(rows) > ROWS:
@@ -149,9 +139,6 @@ def checked(shown: dict) -> list[str]:
                 out += label(f"{where} row", row["name"])
                 if len(row["cells"]) != len(columns):
                     out.append(f"{where}: row {row['name']!r} has {len(row['cells'])} cells")
-        if section.get("kind") == "control":
-            for name in {row["ranking"] for row in section["rows"] if row["ranking"]}:
-                out += [f for part in name.split(".") for f in label(f"{where} ranking", part)]
         if section.get("kind") == "rollouts":
             for name in section["circuits"].values():
                 out += label(f"{where} circuit", name)
