@@ -1,5 +1,5 @@
-"""A circuit is every unit of the model ranked by grad: its mean difference between the replies that show the
-behaviour and those that do not (to the same prompts), times the gradient of how much likelier the former are."""
+"""A circuit is every unit of the model ranked by grad: its weighted mean difference between replies that show the
+behaviour and replies that do not, times the gradient of how much likelier the former are."""
 
 import json
 from collections.abc import Callable, Generator, Sequence
@@ -70,8 +70,8 @@ class Circuit:
 
 
 def relative(labels: Sequence[bool | None]) -> list[float]:
-    """GRPO's advantage of each reply to one prompt: whether it shows the behaviour, less the mean over the replies
-    the judges agree on, over their standard deviation; 0 for the others, and for all when those all agree."""
+    """GRPO's advantage of each reply in a group: whether it shows the behaviour less the group's rate, over the
+    group's deviation, both over the replies the judges agree on; 0 for the others, and for all when those agree."""
     told = np.array([float(x) for x in labels if x is not None])
     if len(told) < 2 or told.std() == 0:
         return [0.0] * len(labels)
@@ -80,13 +80,11 @@ def relative(labels: Sequence[bool | None]) -> list[float]:
 
 def measure(model: M.Model, name: str, heads: Sequence[str | Sequence[int]], replies: Sequence[list[int]],
             weights: Sequence[float], info: dict) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
-    """The circuit of replies weighted by how much more they show the behaviour than the other replies to their
-    prompt: positive weights for those that show it, negative for those that do not, a pair being 1 and -1. on and
-    off are the weighted means of each side's mean over its reply tokens, and grad the gradient of the weighted sum
-    of the replies' log-probabilities, per unit of positive weight, with respect to a push of every unit at every
-    position. Also each unit's mean and floored deviation over the tokens of the replies with a negative weight, the
-    reference the explorer reads units against. A head is a prompt as text or as tokens."""
-    rows = [(h, r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
+    """on and off are the weighted means, over the replies of positive and of negative weight, of each unit's mean
+    over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a push of
+    every unit at every position, per unit of positive weight. Also returns each unit's mean and floored deviation
+    over the tokens of negative-weight replies: the reference the explorer reads units against."""
+    rows = [(M.tokens(model, h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
     sums = {side: torch.zeros(model.n_units, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
     square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_units), 0
 
@@ -112,7 +110,7 @@ def measure(model: M.Model, name: str, heads: Sequence[str | Sequence[int]], rep
         grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes.values()]).cpu())
         return int(without.sum())
 
-    for part in M.packed([len(M.tokens(model, h)) + len(r) for h, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
+    for part in M.packed([len(h) + len(r) for h, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
         count += one(part)
     shows = sum(w for _, _, w in rows if w > 0)
     hides = -sum(w for _, _, w in rows if w < 0)

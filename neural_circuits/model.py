@@ -11,7 +11,8 @@ import torch
 from neuron_lens import anatomy, arch, rules
 from neuron_lens.transport import decoder_stack
 
-LOGIT_TOKENS = 4096  # reply positions whose float32 logits a pass holds: 4 GB on a 248k-token vocabulary
+LOGIT_TOKENS = 4096  # reply positions whose float32 logits are held at once: 4 GB on a 248k-token vocabulary
+PASS_TOKENS = 16384  # tokens of a forward pass without gradient, once padded
 
 
 @dataclass(frozen=True, eq=False)
@@ -111,7 +112,7 @@ Tap = Callable[[Site, torch.Tensor], torch.Tensor | None]
 
 @contextmanager
 def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
-    """fn sees each site's input [batch, position, width] on every forward pass; what it returns replaces it."""
+    """fn sees each site's input [batch, position, width] on every pass; what it returns replaces it."""
 
     def hook(site: Site):
         def pre(_module, args):
@@ -129,7 +130,7 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 
 
 def steer(model: Model, push: torch.Tensor, rows: Sequence[int] | None = None):
-    """Adds push [units] to every unit at every position; or, with rows, push [n, units] row by row of the batch."""
+    """Adds push [units] at every position; or, with rows, push [n, units] picked row by row of the batch."""
     pick = None if rows is None else torch.as_tensor(list(rows), device=model.device)
     moved = {}
     for s in model.sites:
@@ -151,25 +152,13 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
     return out
 
 
-def strength(model: Model, push: torch.Tensor) -> float:
-    """How far a push moves the residual stream: the norm of what it writes there, over every site."""
-    total = 0.0
-    for s in model.sites:
-        if bool(push[s.span].any()):
-            w = s.module.weight
-            total += float((w @ push[s.span].to(model.device, w.dtype)).float().norm()) ** 2
-    return total**0.5
-
-
-def chat(tok, user: str, system: str | None = None) -> str:
-    said = [{"role": "system", "content": system}] if system else []
-    return tok.apply_chat_template([*said, {"role": "user", "content": user}], tokenize=False,
-                                   add_generation_prompt=True, enable_thinking=False)  # fmt: skip
+def chat(tok, user: str) -> str:
+    return tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True,
+                                   enable_thinking=False)  # fmt: skip
 
 
 def tokens(model: Model, head: str | Sequence[int]) -> list[int]:
-    """A prompt's tokens: its text tokenized, or the tokens themselves when given, such as a prompt and the start of
-    a reply."""
+    """A head's tokens: its text tokenized, or the tokens given, such as a prompt and the start of a reply."""
     return model.tok(head, add_special_tokens=False).input_ids if isinstance(head, str) else list(head)
 
 
@@ -179,32 +168,25 @@ def text(model: Model, ids: Sequence[int]) -> str:
 
 @dataclass
 class Batch:
-    """Prompts with their replies, padded on the left; last is the prompt's last position."""
+    """Heads with their replies, padded on the left."""
 
     ids: torch.Tensor
     mask: torch.Tensor
     reply: torch.Tensor
-    last: torch.Tensor
 
 
-def batch(
-    model: Model, prompts: Sequence[str | Sequence[int]], replies: Sequence[Sequence[int]] | None = None
-) -> Batch:
-    heads = [tokens(model, p) for p in prompts]
-    tails = [list(r) for r in replies] if replies is not None else [[] for _ in prompts]
+def batch(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]] | None = None) -> Batch:
+    tails = [list(r) for r in replies] if replies is not None else [[] for _ in heads]
     width = max(len(h) + len(t) for h, t in zip(heads, tails, strict=True))
     ids = torch.full((len(heads), width), model.tok.pad_token_id, dtype=torch.long)
     mask = torch.zeros((len(heads), width), dtype=torch.long)
     reply = torch.zeros((len(heads), width), dtype=torch.bool)
-    last = torch.zeros(len(heads), dtype=torch.long)
     for row, (head, tail) in enumerate(zip(heads, tails, strict=True)):
         pad = width - len(head) - len(tail)
-        ids[row, pad:] = torch.tensor(head + tail)
+        ids[row, pad:] = torch.tensor(list(head) + tail)
         mask[row, pad:] = 1
         reply[row, width - len(tail) :] = bool(tail)
-        last[row] = pad + len(head) - 1
-    dev = model.device
-    return Batch(ids.to(dev), mask.to(dev), reply.to(dev), last.to(dev))
+    return Batch(ids.to(model.device), mask.to(model.device), reply.to(model.device))
 
 
 def packed(sizes: Sequence[int], rows: int, tokens: int) -> list[list[int]]:
@@ -218,43 +200,42 @@ def packed(sizes: Sequence[int], rows: int, tokens: int) -> list[list[int]]:
     return out
 
 
-@torch.no_grad()
-def forward(model: Model, b: Batch) -> None:
-    """A pass read only through taps: the logits of one position, since a whole batch's outgrow the card."""
-    model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=1)
-
-
 def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
-    """[batch] each reply's summed log-probability and its number of tokens."""
+    """[batch] each reply's summed log-probability and its number of tokens. The logits are made LOGIT_TOKENS
+    positions at a time, so that a pass without gradient holds as many rows as any other."""
     width = int(b.reply.sum(1).max())
+    hidden = decoder_stack(model.lm)(input_ids=b.ids, attention_mask=b.mask).last_hidden_state
     if width == 0:
         zero = torch.zeros(len(b.ids), device=model.device)
         return zero, zero
-    logits = model.lm(input_ids=b.ids, attention_mask=b.mask, logits_to_keep=width + 1).logits[:, :-1].float()
-    target, keep = b.ids[:, -width:], b.reply[:, -width:]
-    picked = logits.log_softmax(-1).gather(-1, target[..., None])[..., 0]
+    hidden, target, keep = hidden[:, -width - 1 : -1], b.ids[:, -width:], b.reply[:, -width:]
+    step = max(1, LOGIT_TOKENS // width)
+    logits = (model.lm.lm_head(hidden[i : i + step]).float().log_softmax(-1) for i in range(0, len(hidden), step))
+    picked = torch.cat(
+        [got.gather(-1, target[i * step : (i + 1) * step, :, None])[..., 0] for i, got in enumerate(logits)]
+    )
     return (picked * keep).sum(1), keep.sum(1).float()
 
 
 @torch.no_grad()
-def fluency(model: Model, prompts: Sequence[str], replies: Sequence[Sequence[int]], batch_size: int) -> list[float]:
+def fluency(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]], rows: int) -> list[float]:
     """Each reply's mean log-probability per token under the model left alone, NaN when empty."""
-    out = torch.full((len(prompts),), torch.nan)
-    for part in packed([len(r) for r in replies], batch_size, LOGIT_TOKENS):
-        total, count = reply_logprobs(model, batch(model, [prompts[i] for i in part], [replies[i] for i in part]))
+    out = torch.full((len(heads),), torch.nan)
+    for part in packed([len(h) + len(r) for h, r in zip(heads, replies, strict=True)], rows, PASS_TOKENS):
+        total, count = reply_logprobs(model, batch(model, [heads[i] for i in part], [replies[i] for i in part]))
         out[part] = torch.where(count > 0, total / count.clamp_min(1), torch.nan).cpu()
     return out.tolist()
 
 
 @torch.no_grad()
-def generate(model: Model, prompts: Sequence[str | Sequence[int]], max_new_tokens: int, batch_size: int,
+def generate(model: Model, heads: Sequence[Sequence[int]], max_new_tokens: int, rows: int,
              pushes: Sequence[torch.Tensor | None] | None = None,
              temperature: float = 0.0) -> Iterator[tuple[list[int], list[list[int]]]]:  # fmt: skip
-    """Yields, batch by batch, prompt indices and their replies' tokens, prompt i pushed by pushes[i] if given.
-    Longest prompts first; prompts that share a push should share the tensor, stacked once per batch."""
+    """Yields, batch by batch, head indices and their replies' tokens, head i pushed by pushes[i] if given. Heads
+    that share a push should share the tensor, stacked once per batch."""
     stop = model.lm.generation_config.eos_token_id
     ends = set(stop if isinstance(stop, list) else [stop]) | {model.tok.pad_token_id}
-    for chunk in batched(sorted(range(len(prompts)), key=lambda i: -len(prompts[i])), batch_size):
+    for chunk in batched(sorted(range(len(heads)), key=lambda i: -len(heads[i])), rows):
         taken = [pushes[i] if pushes is not None else None for i in chunk]
         distinct = list({id(p): p for p in taken if p is not None}.values())
         pushed = nullcontext()
@@ -262,10 +243,10 @@ def generate(model: Model, prompts: Sequence[str | Sequence[int]], max_new_token
             index = {id(p): n for n, p in enumerate(distinct)}
             table = torch.stack([*distinct, torch.zeros_like(distinct[0])])
             pushed = steer(model, table, [len(distinct) if p is None else index[id(p)] for p in taken])
-        b = batch(model, [prompts[i] for i in chunk])
+        b = batch(model, [heads[i] for i in chunk])
         with pushed:
             out = model.lm.generate(input_ids=b.ids, attention_mask=b.mask, max_new_tokens=max_new_tokens,
                                     do_sample=temperature > 0, temperature=temperature or None, top_p=None,
                                     top_k=None, pad_token_id=model.tok.pad_token_id)  # fmt: skip
-        rows = out[:, b.ids.shape[1] :].tolist()
-        yield list(chunk), [row[: next((i for i, t in enumerate(row) if t in ends), len(row))] for row in rows]
+        got = out[:, b.ids.shape[1] :].tolist()
+        yield list(chunk), [row[: next((i for i, t in enumerate(row) if t in ends), len(row))] for row in got]

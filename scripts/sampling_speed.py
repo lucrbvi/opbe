@@ -16,8 +16,7 @@ from neural_circuits import llm, recipe  # noqa: E402
 
 name, count = sys.argv[1], int(sys.argv[2])
 e = recipe.Experiment(name=name)
-rows = json.loads((recipe.OUT / name / recipe.ELICITED).read_text())["prompts"]
-prompts = [r["prompt"] for r in rows if r["kept"]][:count]
+prompts = [m["prompt"] for m in recipe.load(recipe.OUT / name / "elicit")[0] if m["kept"]][:count]
 studied = llm.Studied(e.model)
 started = time.perf_counter()
 sampled = sum(len(r) for rows in studied.sample(prompts, e.samples, e.max_tokens, e.temperature) for r in rows)

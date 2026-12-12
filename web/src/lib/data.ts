@@ -11,21 +11,8 @@ export interface Site { layer: number; kind: Kind; width: number; start: number 
 
 export interface Run { date: string; commit: string; gpu: string; batch_size: number; container_seconds: number; estimated_usd: number }
 
-/** What every section has: its title, the one sentence of what to see in it, and for a table or bars how to read
- * them. The other kinds read the same way every time, so the page says how (ExperimentPage's READ). */
-interface Said { title: string; takeaway: string; read?: string }
-
-export type Control = "none" | "circuit" | "random" | "dense";
-
-/** A row of the control curve: for each try, its rate, and its fluency and unclear share under `<try>_fluency`
- * and `<try>_unclear`. */
-export interface ControlRow { ranking: string | null; k: number; units: Control; [column: string]: number | string | null }
-
-export interface ControlSection extends Said {
-  kind: "control";
-  tries: { key: string; title: string; reference: number | null }[];
-  rows: ControlRow[];
-}
+/** What every section has: its title, the one sentence of what to see in it, and how to read its figure. */
+interface Said { title: string; takeaway: string; read: string }
 
 export type Format = "percent" | "count" | "number" | "flag";
 /** A number, yes or no, nothing, or a value with its interval: [value, low, high]. */
@@ -55,7 +42,7 @@ export interface RolloutsSection extends Said {
   circuits: Record<string, string>;
 }
 
-export type Section = ControlSection | TableSection | BarsSection | RolloutsSection;
+export type Section = TableSection | BarsSection | RolloutsSection;
 
 // The rollouts of a run token by token, as neural_circuits/record.py writes them under <experiment>/rollouts.
 
@@ -196,8 +183,6 @@ export const unitHref = (slug: string, unit: { layer: number; kind: Kind; neuron
 export const percent = (share: number) => `${Math.round(share * 100)}%`;
 export const fixed = (value: number | null | undefined, digits = 2) =>
   value === null || value === undefined || Number.isNaN(value) ? "–" : value.toFixed(digits).replace("-", "−");
-/** A ranking's name as it reads: "instructed.reply.grad" becomes "instructed · reply · grad". */
-export const spaced = (name: string) => name.replaceAll(".", " · ");
 export const count = (n: number) => n.toLocaleString("en-US");
 
 /** A number as its column or bars write it, and as export.say writes it in a sentence: a share as 27%, a count

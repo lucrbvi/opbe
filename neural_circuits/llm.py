@@ -1,8 +1,6 @@
-"""The LLMs served by Tinker: the writers, the judges and the model studied while eliciting. Every call runs on one
-event loop in a background thread, so that callers get futures and the GPU keeps working while the judges read.
-
-A judge ends its answer with a verdict line, YES, NO or UNCLEAR (Tinker ignores JSON schemas). A reply is labelled
-only when every judge says YES or every judge says NO; None otherwise."""
+"""The LLMs served by Tinker: writers, judges and the model studied while eliciting. Calls run on one background
+event loop and return futures, so the GPU keeps working while the judges read. A reply is labelled only when every
+judge's last line says YES, or every judge's says NO; None otherwise."""
 
 import asyncio
 import os
@@ -158,7 +156,7 @@ def verdict(text: str) -> str | None:
 
 
 def vote(texts: Sequence[str | None], system: str = JUDGE) -> Future:
-    """A future of (labels, records): each text asked once of every judge, None not asked. A record holds every
+    """A future of (labels, records): each text asked once of every judge, None not asked; a record holds each
     judge's verdict and answer."""
     distinct = list(dict.fromkeys(t for t in texts if t is not None))
     asked = ask([(judge, t) for t in distinct for judge in JUDGES], system)
@@ -184,8 +182,7 @@ def vote(texts: Sequence[str | None], system: str = JUDGE) -> Future:
 
 
 class Studied:
-    """The model studied, sampled on Tinker: 6 times faster than an L40S, for $0.82 per million tokens sampled
-    against about $0.27 there (gpu.toml)."""
+    """The model studied, sampled on Tinker: 6 times faster than an L40S for 3 times the price (gpu.toml)."""
 
     def __init__(self, model_id: str):
         import tinker
@@ -196,40 +193,22 @@ class Studied:
         self.tok: Any = AutoTokenizer.from_pretrained(arch.chat_model(model_id))
         self.client = tinker.ServiceClient(api_key=key()).create_sampling_client(base_model=model_id).result()
 
-    def sample(
-        self,
-        prompts: Sequence[str],
-        samples: int,
-        max_tokens: int,
-        temperature: float,
-        system: str | None = None,
-        after: Sequence[Sequence[int]] | None = None,
-    ) -> list[list[list[int]]]:
-        """Each prompt's replies as tokens, without the token that ends them, under system if given. With after, each
-        reply continues after[i], the start of a reply, and holds only what follows it."""
+    def sample(self, prompts: Sequence[str], samples: int, max_tokens: int, temperature: float,
+               after: Sequence[Sequence[int]] | None = None) -> list[list[list[int]]]:  # fmt: skip
+        """Each prompt's replies as tokens, without the token that ends them; with after, each continues after[i]
+        and holds only what follows it."""
         from neural_circuits.model import chat
 
         stop = [self.tok.convert_tokens_to_ids("<|im_end|>"), self.tok.eos_token_id]
         # no seed: Tinker gives every sample of a request the same seed, so the samples would all be one reply
         params = self.tinker.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop)
-        heads = [self.tok(chat(self.tok, p, system), add_special_tokens=False).input_ids for p in prompts]
+        heads = [self.tok(chat(self.tok, p), add_special_tokens=False).input_ids for p in prompts]
         heads = [h + list(a) for h, a in zip(heads, after, strict=True)] if after is not None else heads
         futures = [self.client.sample(self.tinker.ModelInput.from_ints(h), samples, params) for h in heads]
         out = [[s.tokens[: len(s.tokens) - (bool(s.tokens) and s.tokens[-1] in stop)] for s in f.result().sequences]
                for f in futures]  # fmt: skip
         spend(self.id, sum(map(len, heads)), sum(len(r) for rows in out for r in rows))
         return [[list(r) for r in rows] for rows in out]
-
-    def logprobs(self, prompts: Sequence[str], replies: Sequence[Sequence[int]]) -> list[float]:
-        """Each reply's mean log-probability per token after its prompt with no system prompt, NaN when empty."""
-        from neural_circuits.model import chat
-
-        heads = [self.tok(chat(self.tok, p), add_special_tokens=False).input_ids for p in prompts]
-        futures = [self.client.compute_logprobs(self.tinker.ModelInput.from_ints(h + list(r)), len(r)) if r else None
-                   for h, r in zip(heads, replies, strict=True)]  # fmt: skip
-        spend(self.id, sum(len(h) + len(r) for h, r in zip(heads, replies, strict=True)), 0)
-        said = zip(futures, replies, strict=True)
-        return [sum(x or 0.0 for x in f.result()[-len(r) :]) / len(r) if f else float("nan") for f, r in said]
 
     def text(self, ids: Sequence[int]) -> str:
         return self.tok.decode(ids, skip_special_tokens=True)

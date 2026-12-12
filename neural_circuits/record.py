@@ -1,14 +1,14 @@
-"""Rollouts read token by token for the explorer: the circuits' levels, and the TOP units that rise and the TOP that
+"""Rollouts read token by token for the explorer: the circuit's level, and the TOP units that rise and the TOP that
 fall most against the reference (in its deviations), at each token and over the reply.
 
 In the directory given: index.json lists the rollouts; shard-NNN.json holds SHARD rollouts' tokens and details, and
-shard-NNN.bin their numbers token by token, block after block over the shard's tokens: rising units (int32, TOP a
-token), falling units (int32), levels (float16, one per circuit), rises (float16, TOP) and falls (float16, TOP).
-labels/Lxx.json hold Neuron Lens's labels of the units named, a file per layer."""
+shard-NNN.bin their numbers block after block over the shard's tokens: rising units (int32, TOP a token), falling
+units (int32), the level (float16), rises (float16, TOP) and falls (float16, TOP). labels/Lxx.json hold Neuron
+Lens's labels of the units named, a file per layer."""
 
 import json
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,27 +23,35 @@ TOP, SHARD, TOKENS = 8, 64, 8192
 
 @dataclass
 class Rollout:
-    head: str
+    head: list[int]
     reply: list[int]
-    push: str | None
+    push: str  # a key of the pushes read, or none
     shown: dict  # what the explorer lists and filters by
     detail: dict = field(default_factory=dict)  # what it shows once the rollout is opened
 
 
-def merged(found: list[tuple[torch.Tensor, torch.Tensor]]) -> tuple[torch.Tensor, torch.Tensor]:
+def best(found: list[tuple[torch.Tensor, torch.Tensor]], sign: float) -> tuple[np.ndarray, np.ndarray]:
     values, units = torch.cat([v for v, _ in found], -1), torch.cat([u for _, u in found], -1)
-    best = values.topk(TOP, dim=-1)
-    return best.values, units.gather(-1, best.indices)
+    top = values.topk(TOP, dim=-1)
+    return units.gather(-1, top.indices).int().cpu().numpy(), (sign * top.values).clamp(-6e4, 6e4).cpu().numpy()
+
+
+def listed(units: np.ndarray, values: np.ndarray) -> list[list[list]]:
+    return [
+        [[int(u), round(float(v), 2)] for u, v in zip(us, vs, strict=True)]
+        for us, vs in zip(units, values, strict=True)
+    ]
 
 
 @torch.no_grad()
-def read(model: M.Model, circuits: Mapping[str, tuple[Circuit, np.ndarray]], rollouts: Sequence[Rollout],
+def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence[Rollout],
          pushes: Mapping[str, torch.Tensor], reference: tuple[torch.Tensor, torch.Tensor],
-         batch_size: int) -> list[dict]:  # fmt: skip
-    """Each rollout read under its push; level holds each circuit's level at each token, in float32."""
+         rows: int) -> list[dict]:  # fmt: skip
+    """Each rollout read under its push, with the circuit's level at each token. An unpushed rollout also gets its
+    reply's fluency from the same pass: its mean log-probability per token, NaN when empty."""
     mean, spread = (t.to(model.device) for t in reference)
 
-    def one(part: list[int], push: torch.Tensor | None) -> list[dict]:
+    def one(part: list[int], push: str) -> list[dict]:
         b = M.batch(model, [rollouts[i].head for i in part], [rollouts[i].reply for i in part])
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         found: dict[str, list] = {"up": [], "down": [], "over_up": [], "over_down": []}
@@ -53,42 +61,33 @@ def read(model: M.Model, circuits: Mapping[str, tuple[Circuit, np.ndarray]], rol
             over = torch.einsum("btw,bt->bw", z, weight)
             for side, sign in (("up", 1.0), ("down", -1.0)):
                 for key, values in ((side, sign * z), (f"over_{side}", sign * over)):
-                    best = values.topk(TOP, dim=-1)
-                    found[key].append((best.values, best.indices + site.start))
+                    top = values.topk(TOP, dim=-1)
+                    found[key].append((top.values, top.indices + site.start))
 
-        with ExitStack() as stack:
-            stack.enter_context(nullcontext() if push is None else M.steer(model, push))
-            levels = [stack.enter_context(monitor(model, c, units)) for c, units in circuits.values()]
-            stack.enter_context(M.tap(model.sites, seen))
-            M.forward(model, b)
-            level = torch.stack([f() for f in levels], -1)
-        (up, up_units), (down, down_units), (over_up, over_up_units), (over_down, over_down_units) = (
-            merged(found[key]) for key in ("up", "down", "over_up", "over_down")
-        )
+        vector = pushes.get(push)
+        with nullcontext() if vector is None else M.steer(model, vector), monitor(model, circuit, units) as level:
+            with M.tap(model.sites, seen):
+                total, count = M.reply_logprobs(model, b)
+            levels = level()
+        fluent = torch.where(count > 0, total / count.clamp_min(1), torch.nan).tolist()
+        (up, up_z), (down, down_z) = best(found["up"], 1.0), best(found["down"], -1.0)
+        over_up, over_down = listed(*best(found["over_up"], 1.0)), listed(*best(found["over_down"], -1.0))
         out = []
         for row, i in enumerate(part):
             keep = b.mask[row].bool()
-            out.append({
-                "ids": b.ids[row][keep].tolist(),
-                "reply_start": int(keep.sum()) - len(rollouts[i].reply),
-                "level": level[row][keep].cpu().numpy(),
-                "up": (up_units[row][keep].int().cpu().numpy(), up[row][keep].clamp(-6e4, 6e4).cpu().numpy()),
-                "down": (down_units[row][keep].int().cpu().numpy(),
-                         (-down[row][keep]).clamp(-6e4, 6e4).cpu().numpy()),
-                "over_up": [[int(u), round(float(v), 2)]
-                            for v, u in zip(over_up[row], over_up_units[row], strict=True)],
-                "over_down": [[int(u), round(-float(v), 2)]
-                              for v, u in zip(over_down[row], over_down_units[row], strict=True)],
-            })  # fmt: skip
+            kept = keep.cpu().numpy()
+            out.append({"ids": b.ids[row][keep].tolist(), "reply_start": int(kept.sum()) - len(rollouts[i].reply),
+                        "level": levels[row][keep].cpu().numpy(), "up": (up[row][kept], up_z[row][kept]),
+                        "down": (down[row][kept], down_z[row][kept]), "over_up": over_up[row],
+                        "over_down": over_down[row], "fluency": fluent[row] if vector is None else None})  # fmt: skip
         return out
 
     got: list[dict] = [{} for _ in rollouts]
     for key in dict.fromkeys(r.push for r in rollouts):
         mine = [i for i, r in enumerate(rollouts) if r.push == key]
-        sizes = [len(M.tokens(model, rollouts[i].head)) + len(rollouts[i].reply) for i in mine]
-        for p in M.packed(sizes, batch_size, TOKENS):
+        for p in M.packed([len(rollouts[i].head) + len(rollouts[i].reply) for i in mine], rows, TOKENS):
             part = [mine[j] for j in p]
-            for i, row in zip(part, one(part, None if key is None else pushes[key]), strict=True):
+            for i, row in zip(part, one(part, key), strict=True):
                 got[i] = row
     return got
 
@@ -106,7 +105,7 @@ def pieces(model: M.Model, ids: Sequence[int], longest: int = 8) -> list[str]:
     return out
 
 
-def write(model: M.Model, names: list[str], rollouts: Sequence[Rollout], got: list[dict], where: Path) -> list[int]:
+def write(model: M.Model, name: str, rollouts: Sequence[Rollout], got: list[dict], where: Path) -> list[int]:
     """Writes the rollouts read; returns every unit named."""
     where.mkdir(parents=True, exist_ok=True)
     index, named = [], set()
@@ -124,7 +123,7 @@ def write(model: M.Model, names: list[str], rollouts: Sequence[Rollout], got: li
             named |= set(g["up"][0].ravel().tolist()) | set(g["down"][0].ravel().tolist())
             named |= {u for u, _ in g["over_up"]} | {u for u, _ in g["over_down"]}
             over = g["level"][g["reply_start"] :]
-            level = {n: round(float(over[:, j].mean()), 3) if len(over) else None for j, n in enumerate(names)}
+            level = {name: round(float(over.mean()), 3) if len(over) else None}
             index.append(rollouts[i].shown | {"id": i, "shard": shard, "start": start, "length": length,
                                               "reply_start": g["reply_start"], "level": level,
                                               "up": g["over_up"], "down": g["over_down"]})  # fmt: skip
@@ -133,7 +132,7 @@ def write(model: M.Model, names: list[str], rollouts: Sequence[Rollout], got: li
         (where / f"shard-{shard:03d}.json").write_text(json.dumps({"tokens": start, "rollouts": detail},
                                                                   ensure_ascii=False))  # fmt: skip
     sites = [{"layer": s.layer, "kind": s.kind, "width": s.width, "start": s.start} for s in model.sites]
-    head = {"circuits": names, "top": TOP, "shard": SHARD, "layers": model.n_layers, "sites": sites}
+    head = {"circuits": [name], "top": TOP, "shard": SHARD, "layers": model.n_layers, "sites": sites}
     (where / "index.json").write_text(json.dumps(head | {"rollouts": index}, ensure_ascii=False))
     return sorted(named)
 
@@ -146,6 +145,7 @@ def labels(circuit: Circuit, units: list[int], where: Path) -> int:
 
     chosen = np.array(units, dtype=np.int64)
     by_layer: dict[int, dict] = {layer: {} for layer in range(int(circuit.layer.max()) + 1)}
+    none = lambda v: None if isinstance(v, float) and v != v else v  # noqa: E731
     try:
         dataset, stem = arch.homes(circuit.model)[1], arch.stem(circuit.model)
         for layer, kind in sorted({(int(circuit.layer[u]), str(circuit.kind[u])) for u in chosen}):
@@ -164,27 +164,3 @@ def labels(circuit: Circuit, units: list[int], where: Path) -> int:
     for layer, mine in by_layer.items():
         (where / f"L{layer:02d}.json").write_text(json.dumps(mine, ensure_ascii=False, allow_nan=False))
     return sum(map(len, by_layer.values()))
-
-
-def none(value):
-    return None if isinstance(value, float) and value != value else value
-
-
-@torch.no_grad()
-def levels(model: M.Model, circuits: Mapping[str, tuple[Circuit, np.ndarray]], heads: Sequence[str],
-           replies: Sequence[list[int]], batch_size: int) -> dict[str, tuple[list[float], list[float]]]:  # fmt: skip
-    """Each circuit's level, read on its units, at the last prompt token and over the reply, reply by reply."""
-    out = {c: ([0.0] * len(heads), [0.0] * len(heads)) for c in circuits}
-    sizes = [len(M.tokens(model, h)) + len(r) for h, r in zip(heads, replies, strict=True)]
-    for part in M.packed(sizes, batch_size, TOKENS):
-        b = M.batch(model, [heads[i] for i in part], [replies[i] for i in part])
-        with ExitStack() as stack:
-            read = {c: stack.enter_context(monitor(model, circuit, units)) for c, (circuit, units) in circuits.items()}
-            M.forward(model, b)
-            for c, level in read.items():
-                got = level().float()
-                before = got[torch.arange(len(part)), b.last]
-                during = (got * b.reply).sum(1) / b.reply.sum(1).clamp_min(1)
-                for row, i in enumerate(part):
-                    out[c][0][i], out[c][1][i] = float(before[row]), float(during[row])
-    return out

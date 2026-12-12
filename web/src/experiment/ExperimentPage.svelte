@@ -3,9 +3,8 @@
      component of its kind, and beneath it how to read the figure. -->
 <script lang="ts">
   import { Expander } from "@stdlogits/ledger";
-  import { loadView, type Section, type View } from "../lib/data";
+  import { loadView, type View } from "../lib/data";
   import BarsView from "./BarsView.svelte";
-  import ControlView from "./ControlView.svelte";
   import RolloutsView from "./RolloutsView.svelte";
   import TableView from "./TableView.svelte";
 
@@ -15,10 +14,6 @@
   let failed = $state(false);
   $effect(() => { loadView(name).then((found) => { view = found; }, () => { failed = true; }); });
 
-  /** How to read the kinds that read the same way in every experiment; a table or bars say it themselves. */
-  const READ: Partial<Record<Section["kind"], string>> = {
-    control: "A row per ranking; each column pairs a size with what is pushed: the ranking's first units (tinted) or a control. A cell is the share of replies that show the behaviour, and beneath it their fluency (mean log-probability per token, nearer 0 is more fluent).",
-  };
   const minutes = (seconds: number) => (seconds < 90 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`);
 </script>
 
@@ -50,16 +45,14 @@
           <h2>{section.title}</h2>
           <p class="takeaway">{section.takeaway}</p>
         </div>
-        {#if section.kind === "control"}
-          <ControlView {section} />
-        {:else if section.kind === "table"}
+        {#if section.kind === "table"}
           <TableView {section} />
         {:else if section.kind === "bars"}
           <BarsView {section} />
         {:else if section.kind === "rollouts"}
           <RolloutsView {section} {name} slug={view.slug ?? ""} />
         {/if}
-        {#if section.read ?? READ[section.kind]}<p class="read">{section.read ?? READ[section.kind]}</p>{/if}
+        <p class="read">{section.read}</p>
       </section>
     {/each}
   </article>

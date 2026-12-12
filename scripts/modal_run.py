@@ -66,9 +66,8 @@ def main(experiment: str, gpu: str, batch_size: int):
     if git("status", "--porcelain").strip():
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
-    elicited = ROOT / "data" / "circuits" / experiment / "elicited.json"
     with results.batch_upload(force=True) as batch:
-        batch.put_file(str(elicited), f"circuits/{experiment}/elicited.json")
+        batch.put_directory(str(ROOT / "data" / "circuits" / experiment / "elicit"), f"circuits/{experiment}/elicit")
     sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
     report = sized().run.remote(experiment, commit, batch_size)
     hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]
