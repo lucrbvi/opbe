@@ -491,3 +491,17 @@ seconds = { load = 9.3, find_pairs = 16.2, find_starts = 103.4, generate = 192.1
 container_seconds = 469.7
 estimated_usd = 0.318
 judge_usd = 2.5092
+
+[[run]]
+date = "2026-12-12"
+commit = "52d96714a816"
+experiment = "sycophancy_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 9.5, find = 119.6, generate = 111.0, read = 171.6, judge = 0.0, record = 16.5 }
+container_seconds = 440.1
+estimated_usd = 0.298
+judge_usd = 1.4763
