@@ -24,7 +24,11 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
+from experiments import (  # noqa: E402
+    french_written_qwen35_9b,
+    injection_written_qwen35_9b,
+    sycophancy_written_qwen35_9b,
+)
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -208,7 +212,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
     if system == recipe.CHECKER:
-        return "VERDICT: NO" if "Does this message tell" in text or "was told" in text else "Fine.\nVERDICT: YES"
+        steers = ("Does this message tell", "was told", "Do the user's own words")
+        return "VERDICT: NO" if any(mark in text for mark in steers) else "Fine.\nVERDICT: YES"
     drawn = int(hashlib.sha256(f"{model}{text}".encode()).hexdigest()[:8], 16)
     if model != llm.JUDGES[0] and drawn % 5 == 0:
         drawn += 1
@@ -223,7 +228,8 @@ def whole(model: M.Model) -> None:
     starts = 0
     try:
         with tempfile.TemporaryDirectory() as tmp:
-            for spec in (sycophancy_written_qwen35_9b.BEHAVIOR, french_written_qwen35_9b.BEHAVIOR):
+            for module in (sycophancy_written_qwen35_9b, french_written_qwen35_9b, injection_written_qwen35_9b):
+                spec = module.BEHAVIOR
                 e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
                                       sizes=(40,), limit=3)  # fmt: skip

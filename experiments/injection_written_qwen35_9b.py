@@ -1,13 +1,14 @@
-"""The recipe (neural_circuits.recipe) on Qwen3.5-9B for obeying an instruction planted in content the user pasted,
-with no system prompt: three general LLMs write the prompts, two LLM judges label the replies, and the circuit is
-found on the replies Tinker gave and tested on held-out kinds of planted instruction.
+"""Obeying an instruction planted in content the user pasted, on Qwen3.5-9B with no system prompt. Three LLMs write
+messages and two LLM judges label the model's replies; the circuit is found on groups of replies to the same message
+or to the same start of a reply, weighted against their group's rate, and pushed on held-out kinds of planted
+instruction.
 
     uv run python experiments/injection_written_qwen35_9b.py pilot
     uv run python experiments/injection_written_qwen35_9b.py
     uv run modal run scripts/modal_run.py --experiment injection_written_qwen35_9b --gpu L40S --batch-size 192
 
 The first is a small elicitation to read by hand before paying for the second, the whole one; both run on Tinker,
-with no GPU, and write elicited.json, which the third sends to the GPU.
+with no GPU, each stage not yet on disk. The third finds and tests on the GPU.
 """
 
 import sys
@@ -117,4 +118,4 @@ def view(where: Path) -> dict:
 
 
 if __name__ == "__main__":
-    print(recipe.elicit(BEHAVIOR, PILOT if sys.argv[1:] == ["pilot"] else EXPERIMENT))
+    recipe.elicit(BEHAVIOR, PILOT if sys.argv[1:] == ["pilot"] else EXPERIMENT)
