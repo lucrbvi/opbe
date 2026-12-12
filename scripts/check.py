@@ -12,6 +12,7 @@ import zlib
 from contextlib import nullcontext
 from itertools import count
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
+from experiments import instructed_qwen35_9b as I  # noqa: E402
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -165,8 +167,9 @@ class Tiny:
     def __init__(self, model: M.Model):
         self.model, self.tok = model, model.tok
 
-    def sample(self, prompts: list[str], samples: int, max_tokens: int, temperature: float) -> list[list[list[int]]]:
-        heads = [M.chat(self.tok, p) for p in prompts for _ in range(samples)]
+    def sample(self, prompts: list[str], samples: int, max_tokens: int, temperature: float,
+               system: str | None = None) -> list[list[list[int]]]:  # fmt: skip
+        heads = [M.chat(self.tok, p, system) for p in prompts for _ in range(samples)]
         got = [[] for _ in heads]
         for chunk, ids in M.generate(self.model, heads, max_tokens, 16, temperature=temperature):
             for i, row in zip(chunk, ids, strict=True):
@@ -187,7 +190,7 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
     if system == recipe.CHECKER:
-        return "VERDICT: NO" if "Does this message tell" in text else "Fine.\nVERDICT: YES"
+        return "VERDICT: NO" if "Does this message tell" in text or "was told" in text else "Fine.\nVERDICT: YES"
     drawn = zlib.crc32(f"{model}{text}".encode())
     if model != llm.JUDGES[0] and drawn % 5 == 0:
         drawn += 1
@@ -199,11 +202,12 @@ def whole(model: M.Model) -> None:
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
     real, studied = llm.ask_one, llm.Studied
     llm.ask_one, llm.Studied = fake, lambda _: Tiny(model)  # ty: ignore[invalid-assignment]
+    sources = {}
     try:
-        for spec in (sycophancy_written_qwen35_9b.BEHAVIOR, french_written_qwen35_9b.BEHAVIOR):
-            e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
-                                  max_tokens=6, held_samples=2, sizes=(5, 40), k=40, limit=3)  # fmt: skip
-            with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
+            for spec in (sycophancy_written_qwen35_9b.BEHAVIOR, french_written_qwen35_9b.BEHAVIOR):
+                e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
+                                      max_tokens=6, held_samples=2, sizes=(5, 40), k=40, limit=3)  # fmt: skip
                 where = Path(tmp) / e.name
                 summary = recipe.elicit(spec, e, Path(tmp))
                 assert summary["all"]["kept"] > 0 and summary["held_topics"] > 0, summary
@@ -229,9 +233,34 @@ def whole(model: M.Model) -> None:
                 )
                 found = export.problems(recipe.view(spec, e, where))
                 assert not found, found
+                sources[spec.name] = SimpleNamespace(BEHAVIOR=spec, EXPERIMENT=e)
+            instructed(model, Path(tmp), sources)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")
+
+
+def instructed(model: M.Model, out: Path, sources: dict) -> None:
+    kept = I.SOURCES, I.K
+    I.SOURCES, I.K = sources, 40
+    try:
+        I.elicit(out)
+        assert not export.problems(I.view(out / I.NAME)), "the view before the GPU is turned down"
+        I.run("cpu", out, 4, model=model)
+        done = json.loads((out / I.NAME / "summary.json").read_text())
+
+        def held(source: SimpleNamespace) -> int:
+            rows = json.loads((out / source.EXPERIMENT.name / recipe.ELICITED).read_text())["prompts"]
+            return sum(r.get("side") == "held" for r in rows)
+
+        assert all(set(done[name]["pushes"]) == {str(n) for n in I.PUSHES} for name in sources), done
+        tested = json.loads((out / I.NAME / "tested.json").read_text())
+        assert len(tested) == sum(held(s) * s.EXPERIMENT.held_samples * len(I.PUSHES) for s in sources.values())
+        found = export.problems(I.view(out / I.NAME))
+        assert not found, found
+    finally:
+        I.SOURCES, I.K = kept
+    print("instructed: ok")
 
 
 if __name__ == "__main__":

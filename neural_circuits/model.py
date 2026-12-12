@@ -151,9 +151,10 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
     return out
 
 
-def chat(tok, user: str) -> str:
-    return tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True,
-                                   enable_thinking=False)  # fmt: skip
+def chat(tok, user: str, system: str | None = None) -> str:
+    said = [{"role": "system", "content": system}] if system else []
+    return tok.apply_chat_template([*said, {"role": "user", "content": user}], tokenize=False,
+                                   add_generation_prompt=True, enable_thinking=False)  # fmt: skip
 
 
 def tokens(model: Model, text: str) -> list[int]:
