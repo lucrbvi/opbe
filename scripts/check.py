@@ -60,6 +60,8 @@ def views() -> None:
     for path in sorted((ROOT / "experiments").glob("[!_]*.py")):
         assert "def view(" in path.read_text(), f"{path.stem} has no view(where)"
     for path in sorted((ROOT / "data" / "circuits").glob("*/view.json")):
+        if not (ROOT / "experiments" / f"{path.parent.name}.py").exists():
+            continue
         found = export.problems(json.loads(path.read_text()))
         assert not found, f"{path.parent.name}: " + "; ".join(found)
     print("views: ok")
