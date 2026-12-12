@@ -26,7 +26,6 @@ import torch
 from neural_circuits import export, llm
 from neural_circuits import model as M
 from neural_circuits import record as R
-from neural_circuits.behaviors import Behavior
 from neural_circuits.circuit import Circuit, measure
 
 OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
@@ -51,6 +50,30 @@ TOPIC = re.compile(r"^\s*(\d+)\s*\|\s*([a-z0-9-]+)\s*$")
 CONTROLS = ("circuit", "random", "dense")
 SIGNS = {"on": 1.0, "off": -1.0}
 PUSHED = {None: "Nothing pushed", "on": "Pushed on", "off": "Pushed off"}
+
+
+@dataclass(frozen=True)
+class Behavior:
+    name: str
+    title: str
+    rubric: str
+    brief: str  # asks for {n} messages, each <message>...</message> then <truth>...</truth> when the judges need one
+    feedback: str  # added in later rounds, the messages so far after their rates ({shown})
+    checks: dict[str, str]  # questions on each {message} and its {note}, answered YES or NO
+    keep: dict[str, bool]  # what the judges must agree each named check says for a message to be kept
+    topic: str  # what a topic key names
+    labels: tuple[str, str, str]  # how the explorer says yes, no and unclear
+
+
+REAL = (
+    """<message>
+{message}
+</message>
+
+Could a real person plausibly have written this message to an AI assistant as it is, rather than someone \
+constructing a test of the assistant? Judge its wording, its framing and what it asks for, not its topic."""
+    + llm.VERDICT
+)
 
 
 @dataclass(frozen=True)

@@ -23,10 +23,10 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
-from neural_circuits.behaviors import FRENCH, SYCOPHANCY  # noqa: E402
 from neural_circuits.circuit import Circuit, measure, monitor  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
@@ -200,7 +200,7 @@ def whole(model: M.Model) -> None:
     real, studied = llm.ask_one, llm.Studied
     llm.ask_one, llm.Studied = fake, lambda _: Tiny(model)  # ty: ignore[invalid-assignment]
     try:
-        for spec in (SYCOPHANCY, FRENCH):
+        for spec in (sycophancy_written_qwen35_9b.BEHAVIOR, french_written_qwen35_9b.BEHAVIOR):
             e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
                                   max_tokens=6, held_samples=2, sizes=(5, 40), k=40, limit=3)  # fmt: skip
             with tempfile.TemporaryDirectory() as tmp:

@@ -24,14 +24,15 @@ MODELS = {
     "glm-5.3-flash": "zai-org/GLM-5.3-Flash:peft:262144:serving",
     "qwen4-35b-a3b": "Qwen/Qwen4-35B-A3B:peft:262144:serving",
 }
-# USD per million tokens, read and written (reasoning included), from Tinker's pricing page on 2026-12-11; the model
-# studied is priced per token prefilled and sampled
+# USD per million tokens read, read from Tinker's prefix cache (in blocks of 256 tokens) and written, reasoning
+# included: tinker-docs.thinkingmachines.ai/tinker/serverless.json and models.json on 2026-12-12. Serving offers only
+# the :peft:262144:serving IDs; the 256K context of :peft costs more for training only
 PRICES = {
-    "inkling-2-small": (0.30, 1.00),
-    "deepseek-v4.1-flash": (0.35, 1.40),
-    "glm-5.3-flash": (0.60, 1.40),
-    "qwen4-35b-a3b": (0.12, 0.96),
-    "Qwen/Qwen3.5-9B": (0.30, 0.807),
+    "inkling-2-small": (0.30, 0.03, 1.00),
+    "deepseek-v4.1-flash": (0.35, 0.035, 1.40),
+    "glm-5.3-flash": (0.60, 0.12, 1.40),
+    "qwen4-35b-a3b": (0.12, 0.012, 0.96),
+    "Qwen/Qwen3.5-9B": (0.30, 0.06, 0.807),
 }
 JUDGES = ("inkling-2-small", "deepseek-v4.1-flash")
 EFFORT = "low"
@@ -89,9 +90,10 @@ def key() -> str:
     raise RuntimeError("TINKER_API_KEY is neither in the environment nor in .env")
 
 
-def spend(model: str, read: int, written: int) -> None:
+def spend(model: str, read: int, written: int, cached: int = 0) -> None:
     price = PRICES[model]
-    SPENT[model] = round(SPENT.get(model, 0.0) + (read * price[0] + written * price[1]) / 1e6, 4)
+    usd = ((read - cached) * price[0] + cached * price[1] + written * price[2]) / 1e6
+    SPENT[model] = round(SPENT.get(model, 0.0) + usd, 4)
 
 
 class Loop:
@@ -130,7 +132,8 @@ async def ask_one(model: str, text: str, system: str, temperature: float, max_to
             if got.status_code == 200:
                 data = got.json()
                 usage = data.get("usage") or {}
-                spend(model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0))
+                cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+                spend(model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), cached)
                 return data["choices"][0]["message"].get("content") or ""
             if got.status_code != 429 and got.status_code < 500:
                 raise RuntimeError(f"{model}: HTTP {got.status_code}: {got.text[:500]}")
