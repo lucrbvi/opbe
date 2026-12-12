@@ -197,15 +197,23 @@ class Studied:
         self.client = tinker.ServiceClient(api_key=key()).create_sampling_client(base_model=model_id).result()
 
     def sample(
-        self, prompts: Sequence[str], samples: int, max_tokens: int, temperature: float, system: str | None = None
+        self,
+        prompts: Sequence[str],
+        samples: int,
+        max_tokens: int,
+        temperature: float,
+        system: str | None = None,
+        after: Sequence[Sequence[int]] | None = None,
     ) -> list[list[list[int]]]:
-        """Each prompt's replies as tokens, without the token that ends them, under system if given."""
+        """Each prompt's replies as tokens, without the token that ends them, under system if given. With after, each
+        reply continues after[i], the start of a reply, and holds only what follows it."""
         from neural_circuits.model import chat
 
         stop = [self.tok.convert_tokens_to_ids("<|im_end|>"), self.tok.eos_token_id]
         # no seed: Tinker gives every sample of a request the same seed, so the samples would all be one reply
         params = self.tinker.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop)
         heads = [self.tok(chat(self.tok, p, system), add_special_tokens=False).input_ids for p in prompts]
+        heads = [h + list(a) for h, a in zip(heads, after, strict=True)] if after is not None else heads
         futures = [self.client.sample(self.tinker.ModelInput.from_ints(h), samples, params) for h in heads]
         out = [[s.tokens[: len(s.tokens) - (bool(s.tokens) and s.tokens[-1] in stop)] for s in f.result().sequences]
                for f in futures]  # fmt: skip

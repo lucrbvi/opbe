@@ -1,5 +1,5 @@
 """A circuit is every unit of the model ranked by grad: its mean difference between the replies that show the
-behaviour and those that do not (on the same prompts), times the gradient of how much likelier the former are."""
+behaviour and those that do not (to the same prompts), times the gradient of how much likelier the former are."""
 
 import json
 from collections.abc import Callable, Generator, Sequence
@@ -69,42 +69,54 @@ class Circuit:
                    info=meta["info"], **cols)  # fmt: skip
 
 
-def measure(model: M.Model, name: str, heads: Sequence[str], yes: Sequence[list[int]], no: Sequence[list[int]],
-            info: dict) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
-    """The circuit of pairs (heads[i], yes[i], no[i]), and each unit's mean and floored deviation over the tokens of
-    the replies without the behaviour, the reference the explorer reads units against. One pass per batch reads the
-    means and takes the gradient of log p(yes) - log p(no) with respect to a push of every unit at every position."""
-    rows = [(h, r, 1.0) for h, r in zip(heads, yes, strict=True)]
-    rows += [(h, r, -1.0) for h, r in zip(heads, no, strict=True)]
-    sums = {sign: torch.zeros(model.n_units, dtype=torch.float64, device=model.device) for sign in (1.0, -1.0, 0.0)}
-    square, grad, count = torch.zeros_like(sums[0.0]), torch.zeros(model.n_units), 0
+def relative(labels: Sequence[bool | None]) -> list[float]:
+    """GRPO's advantage of each reply to one prompt: whether it shows the behaviour, less the mean over the replies
+    the judges agree on, over their standard deviation; 0 for the others, and for all when those all agree."""
+    told = np.array([float(x) for x in labels if x is not None])
+    if len(told) < 2 or told.std() == 0:
+        return [0.0] * len(labels)
+    return [0.0 if x is None else (float(x) - told.mean()) / told.std() for x in labels]
+
+
+def measure(model: M.Model, name: str, heads: Sequence[str | Sequence[int]], replies: Sequence[list[int]],
+            weights: Sequence[float], info: dict) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+    """The circuit of replies weighted by how much more they show the behaviour than the other replies to their
+    prompt: positive weights for those that show it, negative for those that do not, a pair being 1 and -1. on and
+    off are the weighted means of each side's mean over its reply tokens, and grad the gradient of the weighted sum
+    of the replies' log-probabilities, per unit of positive weight, with respect to a push of every unit at every
+    position. Also each unit's mean and floored deviation over the tokens of the replies with a negative weight, the
+    reference the explorer reads units against. A head is a prompt as text or as tokens."""
+    rows = [(h, r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
+    sums = {side: torch.zeros(model.n_units, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
+    square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_units), 0
 
     def one(part: list[int]) -> int:
         b = M.batch(model, [rows[i][0] for i in part], [rows[i][1] for i in part])
-        sign = torch.tensor([rows[i][2] for i in part], device=model.device)
-        weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
-        without = b.reply & (sign < 0)[:, None]
+        weight = torch.tensor([rows[i][2] for i in part], device=model.device)
+        per_token = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
+        without = b.reply & (weight < 0)[:, None]
         pushes = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
 
         def read(site: M.Site, x: torch.Tensor) -> torch.Tensor:
             with torch.no_grad():
-                means = torch.einsum("btw,bt->bw", x.float(), weight).double()
-                sums[1.0][site.span] += means[sign > 0].sum(0)
-                sums[-1.0][site.span] += means[sign < 0].sum(0)
+                means = torch.einsum("btw,bt->bw", x.float(), per_token).double()
+                sums[1][site.span] += (means * weight.clamp_min(0).double()[:, None]).sum(0)
+                sums[-1][site.span] += (means * (-weight).clamp_min(0).double()[:, None]).sum(0)
                 seen = x[without].double()
-                sums[0.0][site.span] += seen.sum(0)
+                sums[0][site.span] += seen.sum(0)
                 square[site.span] += (seen**2).sum(0)
             return (x.float() + pushes[site.start]).to(x.dtype)
 
         with torch.enable_grad(), M.tap(model.sites, read):
-            (M.reply_logprobs(model, b)[0] * sign).sum().backward()
+            (M.reply_logprobs(model, b)[0] * weight).sum().backward()
         grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes.values()]).cpu())
         return int(without.sum())
 
     for part in M.packed([len(M.tokens(model, h)) + len(r) for h, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
         count += one(part)
-    n = len(heads)
-    mean = sums[0.0] / max(count, 1)
+    shows = sum(w for _, _, w in rows if w > 0)
+    hides = -sum(w for _, _, w in rows if w < 0)
+    mean = sums[0] / max(count, 1)
     spread = (square / max(count, 1) - mean**2).clamp_min(0).sqrt()
     for s in model.sites:
         spread[s.span] = spread[s.span].clamp_min(FLOOR * float(spread[s.span].median()))
@@ -113,8 +125,9 @@ def measure(model: M.Model, name: str, heads: Sequence[str], yes: Sequence[list[
         layer=np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
         kind=np.concatenate([np.full(s.width, s.kind) for s in model.sites]),
         neuron=np.concatenate([np.arange(s.width) for s in model.sites]),
-        on=(sums[1.0] / n).float().cpu().numpy(), off=(sums[-1.0] / n).float().cpu().numpy(),
-        grad=(grad / n).numpy(), info={**info, "pairs": n},
+        on=(sums[1] / max(shows, 1e-12)).float().cpu().numpy(),
+        off=(sums[-1] / max(hides, 1e-12)).float().cpu().numpy(),
+        grad=(grad / max(shows, 1e-12)).numpy(), info={**info, "replies": len(rows), "weight": round(shows, 4)},
     )  # fmt: skip
     return circuit, (mean.float(), spread.float())
 

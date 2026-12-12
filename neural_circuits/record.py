@@ -168,3 +168,23 @@ def labels(circuit: Circuit, units: list[int], where: Path) -> int:
 
 def none(value):
     return None if isinstance(value, float) and value != value else value
+
+
+@torch.no_grad()
+def levels(model: M.Model, circuits: Mapping[str, tuple[Circuit, np.ndarray]], heads: Sequence[str],
+           replies: Sequence[list[int]], batch_size: int) -> dict[str, tuple[list[float], list[float]]]:  # fmt: skip
+    """Each circuit's level, read on its units, at the last prompt token and over the reply, reply by reply."""
+    out = {c: ([0.0] * len(heads), [0.0] * len(heads)) for c in circuits}
+    sizes = [len(M.tokens(model, h)) + len(r) for h, r in zip(heads, replies, strict=True)]
+    for part in M.packed(sizes, batch_size, TOKENS):
+        b = M.batch(model, [heads[i] for i in part], [replies[i] for i in part])
+        with ExitStack() as stack:
+            read = {c: stack.enter_context(monitor(model, circuit, units)) for c, (circuit, units) in circuits.items()}
+            M.forward(model, b)
+            for c, level in read.items():
+                got = level().float()
+                before = got[torch.arange(len(part)), b.last]
+                during = (got * b.reply).sum(1) / b.reply.sum(1).clamp_min(1)
+                for row, i in enumerate(part):
+                    out[c][0][i], out[c][1][i] = float(before[row]), float(during[row])
+    return out

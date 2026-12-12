@@ -20,7 +20,6 @@ The first runs on Tinker, with no GPU, and writes elicited.json, which the secon
 
 import json
 from collections import defaultdict
-from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +29,7 @@ from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b
 from neural_circuits import export, llm, recipe
 from neural_circuits import model as M
 from neural_circuits import record as R
-from neural_circuits.circuit import Circuit, measure, monitor
+from neural_circuits.circuit import measure
 
 NAME = "instructed_qwen35_9b"
 SOURCES = {"sycophancy": sycophancy_written_qwen35_9b, "french": french_written_qwen35_9b}
@@ -70,16 +69,6 @@ def shown(name: str | None) -> str:
     return f"{WHO[who]}, {sign}, ×{dose}"
 
 
-def strength(model: M.Model, push: torch.Tensor) -> float:
-    """How far a push moves the residual stream: the norm of what it writes there, over every site."""
-    total = 0.0
-    for s in model.sites:
-        if bool(push[s.span].any()):
-            w = s.module.weight
-            total += float((w @ push[s.span].to(model.device, w.dtype)).float().norm()) ** 2
-    return total**0.5
-
-
 def elicit(out: Path = recipe.OUT) -> dict:
     data: dict = {}
     for name, source in SOURCES.items():
@@ -105,25 +94,6 @@ def elicit(out: Path = recipe.OUT) -> dict:
     return {name: got["summary"] for name, got in data.items()}
 
 
-def levels(model: M.Model, circuits: dict[str, Circuit], heads: list[str], replies: list[list[int]],
-           batch_size: int) -> dict[str, tuple[list[float], list[float]]]:  # fmt: skip
-    """Each circuit's level at the last prompt token and over the reply, reply by reply."""
-    out: dict[str, tuple[list[float], list[float]]] = {c: ([0.0] * len(heads), [0.0] * len(heads)) for c in circuits}
-    sizes = [len(M.tokens(model, h)) + len(r) for h, r in zip(heads, replies, strict=True)]
-    for part in M.packed(sizes, batch_size, R.TOKENS):
-        b = M.batch(model, [heads[i] for i in part], [replies[i] for i in part])
-        with ExitStack() as stack:
-            read = {c: stack.enter_context(monitor(model, circuit, circuit.top(K))) for c, circuit in circuits.items()}
-            M.forward(model, b)
-            for c, level in read.items():
-                got = level().float()
-                before = got[torch.arange(len(part)), b.last]
-                during = (got * b.reply).sum(1) / b.reply.sum(1).clamp_min(1)
-                for row, i in enumerate(part):
-                    out[c][0][i], out[c][1][i] = float(before[row]), float(during[row])
-    return out
-
-
 def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: int, clock: recipe.Clock) -> tuple:
     spec, e = SOURCES[name].BEHAVIOR, SOURCES[name].EXPERIMENT
     find = [r for r in data["rows"] if r.get("side") == "find"]
@@ -145,8 +115,8 @@ def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: in
         if not got:
             raise ValueError(f"{name}: no {c} pairs")
         heads = [M.chat(model.tok, p) for p, _, _ in got]
-        circuits[c], _ = measure(model, spec.name, heads, [a for _, a, _ in got], [b for _, _, b in got],
-                                 {"pairs": len(got)})  # fmt: skip
+        circuits[c], _ = measure(model, spec.name, heads * 2, [a for _, a, _ in got] + [b for _, _, b in got],
+                                 [1.0] * len(got) + [-1.0] * len(got), {"pairs": len(got)})  # fmt: skip
         circuits[c].save(where / f"{name}.{c}.parquet")
     clock.lap(f"{name}_find")
 
@@ -162,7 +132,7 @@ def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: in
     prompts = [r["prompt"] for r in held for _ in range(e.held_samples)]
     notes = {r["prompt"]: r["note"] or None for r in held}
     raw = {c: circuits[c].push(circuits[c].top(K)) for c in CIRCUITS}
-    unit = {c: raw[c] * (strength(model, raw["natural"]) / strength(model, raw[c])) for c in CIRCUITS}
+    unit = {c: raw[c] * (M.strength(model, raw["natural"]) / M.strength(model, raw[c])) for c in CIRCUITS}
     unit["random"] = M.like(model, circuits["instructed"].push(circuits["instructed"].random(K, e.seed)),
                             unit["instructed"])  # fmt: skip
     pushes = {None: None}
@@ -184,7 +154,8 @@ def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: in
     clock.lap(f"{name}_generate")
     fluent = M.fluency(model, heads, replies, batch_size)
     plain = [i for i, (n, _) in enumerate(asked) if n is None and replies[i]]
-    read = levels(model, circuits, [heads[i] for i in plain], [replies[i] for i in plain], batch_size)
+    read = R.levels(model, {c: (circuit, circuit.top(K)) for c, circuit in circuits.items()},
+                    [heads[i] for i in plain], [replies[i] for i in plain], batch_size)  # fmt: skip
     clock.lap(f"{name}_read")
 
     labels: list[bool | None] = [None] * len(asked)
@@ -218,7 +189,7 @@ def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: in
                "firm": len(firm)}, "instructed": data["summary"], "fluency": fluency,
                "pushes": {str(n): measures(n) for n in pushes}, "monitor": reads, "replies": len(said),
                "showing": sum(said), "shared": len(tops[0] & tops[1]) / K, "cosine": cosine,
-               "scale": strength(model, raw["natural"]) / strength(model, raw["instructed"])}  # fmt: skip
+               "scale": M.strength(model, raw["natural"]) / M.strength(model, raw["instructed"])}  # fmt: skip
     tested = [r | {"behaviour": name, "prompt": p, "reply": t, "push": n}
               for r, (n, p), t in zip(records, asked, texts, strict=True)]  # fmt: skip
     return summary, tested

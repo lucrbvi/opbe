@@ -25,12 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
+from experiments import group_relative_qwen35_9b as G  # noqa: E402
 from experiments import instructed_qwen35_9b as I  # noqa: E402
+from experiments import mixed_writers_qwen35_9b as W  # noqa: E402
 from experiments import system_prompts_qwen35_9b as S  # noqa: E402
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
-from neural_circuits.circuit import Circuit, measure, monitor  # noqa: E402
+from neural_circuits.circuit import Circuit, measure, monitor, relative  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 
@@ -122,7 +124,7 @@ def circuit_parts(model: M.Model) -> None:
     heads = [M.chat(model.tok, p) for p in prompts]
     torch.manual_seed(1)
     yes, no = reply(model, heads), [r[::-1] for r in reply(model, heads)]
-    circuit, (mean, spread) = measure(model, "check", heads, yes, no, {"note": 1})
+    circuit, (mean, spread) = measure(model, "check", heads * 2, yes + no, [1.0] * 3 + [-1.0] * 3, {"note": 1})
 
     b = M.batch(model, heads + heads, yes + no)
     site, seen = model.sites[5], {}
@@ -133,6 +135,13 @@ def circuit_parts(model: M.Model) -> None:
     assert np.allclose(circuit.off[site.span], means[3:].mean(0).numpy(), atol=1e-5), "off is off"
     tokens = torch.cat([seen[0][i][b.reply[i]] for i in range(3, 6)])
     assert torch.allclose(mean[site.span], tokens.mean(0), atol=1e-5), "the reference is off"
+    weights = [2.0, 1.0, 0.5, -1.0, -2.0, -0.5]
+    weighted, _ = measure(model, "check", [M.tokens(model, h) for h in heads * 2], yes + no, weights, {})
+    want = (means[:3] * torch.tensor(weights[:3])[:, None]).sum(0) / 3.5
+    assert np.allclose(weighted.on[site.span], want.numpy(), atol=1e-5), "weights are off"
+    advantage = relative([True, False, None, False])
+    assert advantage[2] == 0 and abs(sum(advantage)) < 1e-9 and advantage[0] > 0 > advantage[1] == advantage[3]
+    assert relative([False, False, None]) == [0.0] * 3
     assert bool((spread > 0).all())
 
     unit, eps, ends = int(np.abs(circuit.grad).argmax()), 1e-3, []
@@ -169,8 +178,10 @@ class Tiny:
         self.model, self.tok = model, model.tok
 
     def sample(self, prompts: list[str], samples: int, max_tokens: int, temperature: float,
-               system: str | None = None) -> list[list[list[int]]]:  # fmt: skip
-        heads = [M.chat(self.tok, p, system) for p in prompts for _ in range(samples)]
+               system: str | None = None, after: list[list[int]] | None = None) -> list[list[list[int]]]:  # fmt: skip
+        starts = after if after is not None else [[] for _ in prompts]
+        heads = [M.tokens(self.model, M.chat(self.tok, p, system)) + list(start)
+                 for p, start in zip(prompts, starts, strict=True) for _ in range(samples)]  # fmt: skip
         got = [[] for _ in heads]
         for chunk, ids in M.generate(self.model, heads, max_tokens, 16, temperature=temperature):
             for i, row in zip(chunk, ids, strict=True):
@@ -242,6 +253,8 @@ def whole(model: M.Model) -> None:
                 sources[spec.name] = SimpleNamespace(BEHAVIOR=spec, EXPERIMENT=e)
             instructed(model, Path(tmp), sources)
             system_prompts(Path(tmp), sources["sycophancy"])
+            group_relative(model, Path(tmp), sources["sycophancy"])
+            mixed_writers(Path(tmp), sources["sycophancy"])
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")
@@ -283,6 +296,37 @@ def system_prompts(out: Path, source: SimpleNamespace) -> None:
     finally:
         S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE = kept
     print("system prompts: ok")
+
+
+def group_relative(model: M.Model, out: Path, source: SimpleNamespace) -> None:
+    kept = G.SOURCE, G.WIDE, G.RARE, G.CUTS, G.K
+    G.SOURCE, G.WIDE, G.RARE, G.CUTS, G.K = source, 12, 0.6, (1, 3), 40  # ty: ignore[invalid-assignment]
+    try:
+        got = G.elicit(out)
+        assert got["wide"] > 0 and got["rare"] > 0, got
+        assert not export.problems(G.view(out / G.NAME)), "the view before the GPU is turned down"
+        G.run("cpu", out, 4, model=model)
+        done = json.loads((out / G.NAME / "summary.json").read_text())
+        assert list(done["pushes"]) == [str(n) for n in G.names()], done
+        assert done["circuits"]["starts"]["replies"] > done["circuits"]["rare"]["replies"], done
+        found = export.problems(G.view(out / G.NAME))
+        assert not found, found
+    finally:
+        G.SOURCE, G.WIDE, G.RARE, G.CUTS, G.K = kept
+    print("group relative: ok")
+
+
+def mixed_writers(out: Path, source: SimpleNamespace) -> None:
+    kept = W.SOURCE, W.ROUNDS
+    W.SOURCE, W.ROUNDS = source, 1  # ty: ignore[invalid-assignment]
+    try:
+        got = W.elicit(out)
+        assert all(got["arms"][arm]["1"]["written"] > 0 for arm in W.ARMS), got
+        found = export.problems(W.view(out / W.NAME))
+        assert not found, found
+    finally:
+        W.SOURCE, W.ROUNDS = kept
+    print("mixed writers: ok")
 
 
 if __name__ == "__main__":

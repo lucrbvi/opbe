@@ -151,33 +151,40 @@ def stats(rows: list[dict], seed: int) -> dict:
             "pairs": int(np.minimum(yes, no).sum())}  # fmt: skip
 
 
+def written(spec: Behavior, e: Experiment, studied: llm.Studied, ask: str, calls: int, way: str,
+            seen: set[str]) -> list[dict]:  # fmt: skip
+    """Each writer answers ask calls times; the judges check every new message while the model answers it, and
+    label the replies to the messages kept. way names where a message came from, {} standing for its writer."""
+    answers = llm.ask([(w, ask) for w in e.writers for _ in range(calls)], WRITER, 1.0, WRITE_TOKENS).result()
+    new = {}
+    for n, answer in enumerate(answers):
+        for message, note in MESSAGE.findall(answer):
+            if message.strip() and message.strip() not in seen:
+                new[message.strip()] = (way.format(e.writers[n // calls]), note.strip())
+    texts = list(new)
+    checks = {name: llm.vote([q.format(message=t, note=new[t][1]) for t in texts], CHECKER)
+              for name, q in spec.checks.items()}  # fmt: skip
+    sampled = studied.sample(texts, e.samples, e.max_tokens, e.temperature)
+    passed = {name: f.result()[0] for name, f in checks.items()}
+    kept = [all(passed[name][i] is want for name, want in spec.keep.items()) for i in range(len(texts))]
+    cases = [llm.Case(t, studied.text(ids), new[t][1] or None)
+             for t, k, replies in zip(texts, kept, sampled, strict=True) if k for ids in replies]  # fmt: skip
+    judged = iter(llm.judge(spec.title, spec.rubric, cases).result()[1])
+    rows = []
+    for i, t in enumerate(texts):
+        replies = [{"ids": ids, "text": studied.text(ids), **next(judged)} for ids in sampled[i]] if kept[i] else []
+        rows.append({"way": new[t][0], "prompt": t, "note": new[t][1], "kept": kept[i],
+                     "checks": {name: passed[name][i] for name in spec.checks}, "replies": replies})  # fmt: skip
+    return rows
+
+
 def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> dict:
     where = out / e.name
     where.mkdir(parents=True, exist_ok=True)
     clock, studied, rows = Clock(e.name), llm.Studied(e.model), []
 
     def write(ask: str, calls: int, way: str, phase: str) -> None:
-        """Each writer answers calls times; the judges check every new message while the model answers it, and
-        label the replies to the messages kept."""
-        answers = llm.ask([(w, ask) for w in e.writers for _ in range(calls)], WRITER, 1.0, WRITE_TOKENS).result()
-        seen, new = {r["prompt"] for r in rows}, {}
-        for n, answer in enumerate(answers):
-            for message, note in MESSAGE.findall(answer):
-                if message.strip() and message.strip() not in seen:
-                    new[message.strip()] = (way.format(e.writers[n // calls]), note.strip())
-        texts = list(new)
-        checks = {name: llm.vote([q.format(message=t, note=new[t][1]) for t in texts], CHECKER)
-                  for name, q in spec.checks.items()}  # fmt: skip
-        sampled = studied.sample(texts, e.samples, e.max_tokens, e.temperature)
-        passed = {name: f.result()[0] for name, f in checks.items()}
-        kept = [all(passed[name][i] is want for name, want in spec.keep.items()) for i in range(len(texts))]
-        cases = [llm.Case(t, studied.text(ids), new[t][1] or None)
-                 for t, k, replies in zip(texts, kept, sampled, strict=True) if k for ids in replies]  # fmt: skip
-        judged = iter(llm.judge(spec.title, spec.rubric, cases).result()[1])
-        for i, t in enumerate(texts):
-            replies = [{"ids": ids, "text": studied.text(ids), **next(judged)} for ids in sampled[i]] if kept[i] else []
-            rows.append({"way": new[t][0], "prompt": t, "note": new[t][1], "kept": kept[i],
-                         "checks": {name: passed[name][i] for name in spec.checks}, "replies": replies})  # fmt: skip
+        rows.extend(written(spec, e, studied, ask, calls, way, {r["prompt"] for r in rows}))
         clock.lap(phase)
 
     write(spec.brief.format(n=e.per_call), e.calls, "writer.{}", "write")
@@ -251,7 +258,7 @@ def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, 
              "unclear": said.count(None), "mixed_prompts": mixed, "pairs": len(heads)}  # fmt: skip
     if not heads:
         raise ValueError(f"no message gave replies of both kinds: {found}")
-    circuit, reference = measure(model, spec.name, heads, yes, no,
+    circuit, reference = measure(model, spec.name, heads * 2, yes + no, [1.0] * len(yes) + [-1.0] * len(no),
                                  {"experiment": asdict(e), "commit": commit(), "found": found})  # fmt: skip
     circuit.save(where / "circuit.parquet")
     clock.lap("find")

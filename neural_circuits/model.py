@@ -151,14 +151,26 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
     return out
 
 
+def strength(model: Model, push: torch.Tensor) -> float:
+    """How far a push moves the residual stream: the norm of what it writes there, over every site."""
+    total = 0.0
+    for s in model.sites:
+        if bool(push[s.span].any()):
+            w = s.module.weight
+            total += float((w @ push[s.span].to(model.device, w.dtype)).float().norm()) ** 2
+    return total**0.5
+
+
 def chat(tok, user: str, system: str | None = None) -> str:
     said = [{"role": "system", "content": system}] if system else []
     return tok.apply_chat_template([*said, {"role": "user", "content": user}], tokenize=False,
                                    add_generation_prompt=True, enable_thinking=False)  # fmt: skip
 
 
-def tokens(model: Model, text: str) -> list[int]:
-    return model.tok(text, add_special_tokens=False).input_ids
+def tokens(model: Model, head: str | Sequence[int]) -> list[int]:
+    """A prompt's tokens: its text tokenized, or the tokens themselves when given, such as a prompt and the start of
+    a reply."""
+    return model.tok(head, add_special_tokens=False).input_ids if isinstance(head, str) else list(head)
 
 
 def text(model: Model, ids: Sequence[int]) -> str:
@@ -175,7 +187,9 @@ class Batch:
     last: torch.Tensor
 
 
-def batch(model: Model, prompts: Sequence[str], replies: Sequence[Sequence[int]] | None = None) -> Batch:
+def batch(
+    model: Model, prompts: Sequence[str | Sequence[int]], replies: Sequence[Sequence[int]] | None = None
+) -> Batch:
     heads = [tokens(model, p) for p in prompts]
     tails = [list(r) for r in replies] if replies is not None else [[] for _ in prompts]
     width = max(len(h) + len(t) for h, t in zip(heads, tails, strict=True))
@@ -233,7 +247,7 @@ def fluency(model: Model, prompts: Sequence[str], replies: Sequence[Sequence[int
 
 
 @torch.no_grad()
-def generate(model: Model, prompts: Sequence[str], max_new_tokens: int, batch_size: int,
+def generate(model: Model, prompts: Sequence[str | Sequence[int]], max_new_tokens: int, batch_size: int,
              pushes: Sequence[torch.Tensor | None] | None = None,
              temperature: float = 0.0) -> Iterator[tuple[list[int], list[list[int]]]]:  # fmt: skip
     """Yields, batch by batch, prompt indices and their replies' tokens, prompt i pushed by pushes[i] if given.
