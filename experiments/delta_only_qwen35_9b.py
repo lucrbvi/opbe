@@ -83,7 +83,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None) -
         circuit, (_, spread) = measure(model, spec.name, heads, list(replies), weights, {"circuit": d})
         circuit.save(where / f"{d}.parquet")
         for r in RANKS:
-            chosen[f"{d}.{r}"] = (circuit, ranked(circuit, spread.numpy(), r))
+            chosen[f"{d}.{r}"] = (circuit, ranked(circuit, spread.cpu().numpy(), r))
         clock.lap(f"find_{d}")
 
     raw = {c: circuit.push(units) for c, (circuit, units) in chosen.items()}
