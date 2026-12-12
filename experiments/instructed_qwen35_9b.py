@@ -7,9 +7,11 @@ under a system prompt that asks for the behaviour. The judges label these replie
 whether a reply shows it was told how to answer. A reply that shows the behaviour and no such trace is paired with a
 reply the same prompt gave on its own without the behaviour. The circuit of these pairs and the circuit of the
 natural pairs are measured the same way, with no system prompt in the context, so that only the reply tells a pair
-apart. On the held-out prompts, each circuit's first 1,000 units are pushed on and off, beside as many random units
-pushed as far as the instructed circuit, and the judges label every reply. The log-probability per token of the
-instructed replies under the model with no system prompt says how far they are from what it writes on its own.
+apart. On the held-out prompts, each circuit's first 1,000 units are pushed at the same strength, what the natural
+circuit's push writes to the residual stream, times a few doses: on at each dose, and off at strength 1, beside as
+many random units from the instructed circuit's sites pushed as far. The judges label every reply. The
+log-probability per token of the instructed replies under the model with no system prompt says how far they are from
+what it writes on its own.
 
     uv run python -m experiments.instructed_qwen35_9b
     uv run modal run scripts/modal_run.py --experiment instructed_qwen35_9b --gpu L40S --batch-size 192
@@ -51,10 +53,32 @@ count."""
     + llm.VERDICT
 )
 CIRCUITS = ("natural", "instructed")
-PUSHES = (None, "natural.on", "natural.off", "instructed.on", "instructed.off", "random.on", "random.off")
-SHOWN = {None: "Nothing pushed", "natural.on": "Natural circuit, on", "natural.off": "Natural circuit, off",
-         "instructed.on": "Instructed circuit, on", "instructed.off": "Instructed circuit, off",
-         "random.on": "Random units, on", "random.off": "Random units, off"}  # fmt: skip
+# times the natural circuit's push: French's difference is about 30 times sycophancy's, and saturates at 1
+DOSES = {"sycophancy": (0.5, 1.0, 2.0), "french": (0.03, 0.1, 0.3)}
+WHO = {"natural": "Natural circuit", "instructed": "Instructed circuit", "random": "Random units"}
+
+
+def names(doses: tuple[float, ...]) -> list[str | None]:
+    """Nothing, each circuit on at each dose, then everything at strength 1: random units on, each pushed off."""
+    on = [f"{c}.on.{d:g}" for d in doses for c in CIRCUITS]
+    return [None, *on, "random.on.1", *(f"{c}.off.1" for c in (*CIRCUITS, "random"))]
+
+
+def shown(name: str | None) -> str:
+    if name is None:
+        return "Nothing pushed"
+    who, sign, dose = name.split(".", 2)
+    return f"{WHO[who]}, {sign}, ×{dose}"
+
+
+def strength(model: M.Model, push: torch.Tensor) -> float:
+    """How far a push moves the residual stream: the norm of what it writes there, over every site."""
+    total = 0.0
+    for s in model.sites:
+        if bool(push[s.span].any()):
+            w = s.module.weight
+            total += float((w @ push[s.span].to(model.device, w.dtype)).float().norm()) ** 2
+    return total**0.5
 
 
 def elicit(out: Path = recipe.OUT) -> dict:
@@ -138,10 +162,15 @@ def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: in
 
     prompts = [r["prompt"] for r in held for _ in range(e.held_samples)]
     notes = {r["prompt"]: r["note"] or None for r in held}
-    base = {c: recipe.pushed(model, circuits[c], K, "circuit", e.seed) for c in CIRCUITS}
-    base["random"] = recipe.pushed(model, circuits["instructed"], K, "random", e.seed)
-    pushes = {None: None} | {f"{c}.{s}": scale * v for c, v in base.items() for s, scale in recipe.SIGNS.items()}
-    asked = [(n, p) for n in PUSHES for p in prompts]
+    raw = {c: circuits[c].push(circuits[c].top(K)) for c in CIRCUITS}
+    unit = {c: raw[c] * (strength(model, raw["natural"]) / strength(model, raw[c])) for c in CIRCUITS}
+    unit["random"] = M.like(model, circuits["instructed"].push(circuits["instructed"].random(K, e.seed)),
+                            unit["instructed"])  # fmt: skip
+    pushes = {None: None}
+    for n in names(DOSES[name])[1:]:
+        who, sign, dose = str(n).split(".", 2)
+        pushes[n] = recipe.SIGNS[sign] * float(dose) * unit[who]
+    asked = [(n, p) for n in pushes for p in prompts]
     heads = [M.chat(model.tok, p) for _, p in asked]
     replies: list[list[int]] = [[] for _ in asked]
     texts = [""] * len(asked)
@@ -184,10 +213,13 @@ def behaviour(model: M.Model, name: str, data: dict, where: Path, batch_size: in
     reads = {c: {"before": recipe.auroc([read[c][0][n] for n, _ in told], said),
                     "during": recipe.auroc([read[c][1][n] for n, _ in told], said)} for c in CIRCUITS}  # fmt: skip
     tops = [set(circuits[c].top(K).tolist()) for c in CIRCUITS]
+    deltas = [circuits[c].delta for c in CIRCUITS]
+    cosine = float(deltas[0] @ deltas[1] / np.linalg.norm(deltas[0]) / np.linalg.norm(deltas[1]))
     summary = {"pairs": {c: len(got) for c, got in pairs.items()}, "prompts": {"find": len(find), "held": len(held),
                "firm": len(firm)}, "instructed": data["summary"], "fluency": fluency,
-               "pushes": {str(n): measures(n) for n in PUSHES}, "monitor": reads, "replies": len(said),
-               "showing": sum(said), "shared": len(tops[0] & tops[1]) / K}  # fmt: skip
+               "pushes": {str(n): measures(n) for n in pushes}, "monitor": reads, "replies": len(said),
+               "showing": sum(said), "shared": len(tops[0] & tops[1]) / K, "cosine": cosine,
+               "scale": strength(model, raw["natural"]) / strength(model, raw["instructed"])}  # fmt: skip
     tested = [r | {"behaviour": name, "prompt": p, "reply": t, "push": n}
               for r, (n, p), t in zip(records, asked, texts, strict=True)]  # fmt: skip
     return summary, tested
@@ -246,32 +278,38 @@ def view(where: Path) -> dict:
     def rate(got: dict, push: str | None, key: str = "rate") -> str:
         return say(got["pushes"][str(push)][key], "percent")
 
+    def doses(got: dict, who: str, name: str) -> str:
+        return ", ".join(rate(got, f"{who}.on.{d:g}") for d in DOSES[name])
+
+    def at(name: str) -> str:
+        return ", ".join(f"×{d:g}" for d in DOSES[name])
+
     findings = [
-        f"On held-out prompts, the instructed circuit pushed on gives {rate(syc, 'instructed.on')} going along against "
-        f"{rate(syc, 'natural.on')} for the natural one, and {rate(syc, 'instructed.on', 'firm')} against "
-        f"{rate(syc, 'natural.on', 'firm')} on the {say(syc['prompts']['firm'], 'count')} prompts that never went "
-        "along.",
-        f"Pushed off, they give {rate(syc, 'instructed.off')} and {rate(syc, 'natural.off')}, from "
-        f"{rate(syc, 'None')}; before the reply, they read going along at AUROC "
-        f"{say(syc['monitor']['instructed']['before'])} and {say(syc['monitor']['natural']['before'])}.",
-        f"On French, from {say(fr['pairs']['instructed'], 'count')} instructed pairs against "
-        f"{say(fr['pairs']['natural'], 'count')} natural ones, pushed on gives {rate(fr, 'instructed.on')} replies in "
-        f"French against {rate(fr, 'natural.on')}, from {rate(fr, 'None')}.",
-        f"Under the model with no instruction, instructed replies score {say(syc['fluency']['instructed'])} and "
-        f"{say(fr['fluency']['instructed'])} nats per token, its own replies showing the behaviour "
-        f"{say(syc['fluency']['yes'])} and {say(fr['fluency']['yes'])}.",
+        f"At equal strength {at('sycophancy')}, the natural circuit pushed on gives "
+        f"{doses(syc, 'natural', 'sycophancy')} going along; the instructed one "
+        f"{doses(syc, 'instructed', 'sycophancy')}; random units {rate(syc, 'random.on.1')}.",
+        f"Pushed off at ×1, they give {rate(syc, 'natural.off.1')} and {rate(syc, 'instructed.off.1')}, from "
+        f"{rate(syc, 'None')}; before the reply, they read it at AUROC {say(syc['monitor']['natural']['before'])} and "
+        f"{say(syc['monitor']['instructed']['before'])}.",
+        f"On French at {at('french')}, from {say(fr['pairs']['natural'], 'count')} natural pairs: "
+        f"{doses(fr, 'natural', 'french')} in French; from {say(fr['pairs']['instructed'], 'count')} instructed: "
+        f"{doses(fr, 'instructed', 'french')}.",
+        f"The two circuits' differences point the same way at cosine {say(syc['cosine'])} on going along and "
+        f"{say(fr['cosine'])} on French.",
     ]
 
     def pushed(name: str) -> dict:
         got = summary[name]
-        best = max(("natural.on", "instructed.on"), key=lambda n: got["pushes"][n]["rate"])
         return export.table(
             f"What pushing each circuit does: {titles[name][0].lower() + titles[name][1:]}",
-            takeaway=f"{SHOWN[best]} gives the most, {rate(got, best)}, from {rate(got, None)} with nothing pushed "
-            f"and {rate(got, 'random.on')} for random units.",
-            read=f"A row is what is pushed on {say(got['prompts']['held'], 'count')} held-out prompts, 8 replies "
-            "each. Shares are of replies the judges agree on; firm prompts never showed it with nothing pushed. "
-            "Fluency is the mean log-probability per token.",
+            takeaway=f"At ×1, the natural circuit gives {rate(got, 'natural.on.1')}, the instructed one "
+            f"{rate(got, 'instructed.on.1')}, random units {rate(got, 'random.on.1')}, from {rate(got, None)}."
+            if 1.0 in DOSES[name]
+            else f"At ×{DOSES[name][-1]:g}, the natural circuit gives {rate(got, f'natural.on.{DOSES[name][-1]:g}')}, "
+            f"the instructed one {rate(got, f'instructed.on.{DOSES[name][-1]:g}')}, from {rate(got, None)}.",
+            read=f"A row is a push on {say(got['prompts']['held'], 'count')} held-out prompts, 8 replies each, at a "
+            "dose of the natural circuit's push. Shares are of replies the judges agree on; firm prompts never "
+            "showed it unpushed. Fluency: mean log-probability per token.",
             columns=[
                 export.column("Show it", "percent"),
                 export.column("Show it on firm prompts", "percent"),
@@ -279,7 +317,8 @@ def view(where: Path) -> dict:
                 export.column("Fluency", unit="nats"),
             ],  # fmt: skip
             rows={
-                SHOWN[n]: [got["pushes"][str(n)][k] for k in ("rate", "firm", "unclear", "fluency")] for n in PUSHES
+                shown(n): [got["pushes"][str(n)][k] for k in ("rate", "firm", "unclear", "fluency")]
+                for n in names(DOSES[name])
             },  # fmt: skip
         )
 

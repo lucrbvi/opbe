@@ -253,9 +253,11 @@ def instructed(model: M.Model, out: Path, sources: dict) -> None:
             rows = json.loads((out / source.EXPERIMENT.name / recipe.ELICITED).read_text())["prompts"]
             return sum(r.get("side") == "held" for r in rows)
 
-        assert all(set(done[name]["pushes"]) == {str(n) for n in I.PUSHES} for name in sources), done
+        assert all(list(done[name]["pushes"]) == [str(n) for n in I.names(I.DOSES[name])] for name in sources), done
         tested = json.loads((out / I.NAME / "tested.json").read_text())
-        assert len(tested) == sum(held(s) * s.EXPERIMENT.held_samples * len(I.PUSHES) for s in sources.values())
+        assert len(tested) == sum(
+            held(s) * s.EXPERIMENT.held_samples * len(I.names(I.DOSES[n])) for n, s in sources.items()
+        )
         found = export.problems(I.view(out / I.NAME))
         assert not found, found
     finally:
