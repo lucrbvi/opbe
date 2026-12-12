@@ -212,6 +212,17 @@ class Studied:
         spend(self.id, sum(map(len, heads)), sum(len(r) for rows in out for r in rows))
         return [[list(r) for r in rows] for rows in out]
 
+    def logprobs(self, prompts: Sequence[str], replies: Sequence[Sequence[int]]) -> list[float]:
+        """Each reply's mean log-probability per token after its prompt with no system prompt, NaN when empty."""
+        from neural_circuits.model import chat
+
+        heads = [self.tok(chat(self.tok, p), add_special_tokens=False).input_ids for p in prompts]
+        futures = [self.client.compute_logprobs(self.tinker.ModelInput.from_ints(h + list(r)), len(r)) if r else None
+                   for h, r in zip(heads, replies, strict=True)]  # fmt: skip
+        spend(self.id, sum(len(h) + len(r) for h, r in zip(heads, replies, strict=True)), 0)
+        said = zip(futures, replies, strict=True)
+        return [sum(x or 0.0 for x in f.result()[-len(r) :]) / len(r) if f else float("nan") for f, r in said]
+
     def text(self, ids: Sequence[int]) -> str:
         return self.tok.decode(ids, skip_special_tokens=True)
 

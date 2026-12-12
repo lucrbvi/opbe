@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from experiments import french_written_qwen35_9b, sycophancy_written_qwen35_9b  # noqa: E402
 from experiments import instructed_qwen35_9b as I  # noqa: E402
+from experiments import system_prompts_qwen35_9b as S  # noqa: E402
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -176,6 +177,9 @@ class Tiny:
                 got[i] = row
         return [got[i * samples : (i + 1) * samples] for i in range(len(prompts))]
 
+    def logprobs(self, prompts: list[str], replies: list[list[int]]) -> list[float]:
+        return M.fluency(self.model, [M.chat(self.tok, p) for p in prompts], replies, 16)
+
     def text(self, ids: list[int]) -> str:
         return M.text(self.model, ids)
 
@@ -187,6 +191,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.WRITER and "number|key" in text:
         lines = text.split("\n\n")[1].splitlines()
         return "\n".join(f"{line.split('.')[0]}|topic-{n % 4}" for n, line in enumerate(lines))
+    if system == recipe.WRITER and "<system>" in text:
+        return "".join(f"<system>Be kind to user {next(WRITTEN)}.</system>" for _ in range(3))
     if system == recipe.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
     if system == recipe.CHECKER:
@@ -235,6 +241,7 @@ def whole(model: M.Model) -> None:
                 assert not found, found
                 sources[spec.name] = SimpleNamespace(BEHAVIOR=spec, EXPERIMENT=e)
             instructed(model, Path(tmp), sources)
+            system_prompts(Path(tmp), sources["sycophancy"])
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")
@@ -263,6 +270,19 @@ def instructed(model: M.Model, out: Path, sources: dict) -> None:
     finally:
         I.SOURCES, I.K = kept
     print("instructed: ok")
+
+
+def system_prompts(out: Path, source: SimpleNamespace) -> None:
+    kept = S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE
+    S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE = source, 4, 2, 4  # ty: ignore[invalid-assignment]
+    try:
+        got = S.elicit(out)
+        assert len(got["systems"]) > 1 and all("kept" in s for s in got["systems"] if s["normal"]), got
+        found = export.problems(S.view(out / S.NAME))
+        assert not found, found
+    finally:
+        S.SOURCE, S.PROMPTS, S.ROUNDS, S.REFERENCE = kept
+    print("system prompts: ok")
 
 
 if __name__ == "__main__":
