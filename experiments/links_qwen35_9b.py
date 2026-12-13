@@ -55,8 +55,8 @@ def links(model: M.Model, known: P.Known, sizes: tuple[int, ...], replies: int, 
     most = circuit.top(max(sizes))
     plain = P.read(model, rows, batch_size, units=most)
     base, column = P.contrast(plain.logp, rows), {int(u): n for n, u in enumerate(most)}
-    shows = torch.tensor([r.weight > 0 for r in rows])
-    lacks = torch.tensor([r.weight < 0 for r in rows])
+    shows = torch.tensor([r.weight > 0 for r in rows], dtype=torch.bool)
+    lacks = torch.tensor([r.weight < 0 for r in rows], dtype=torch.bool)
 
     def moved(push: torch.Tensor, still: np.ndarray | None = None) -> float:
         return P.contrast(P.read(model, rows, batch_size, push=push, still=still).logp, rows) - base
@@ -87,7 +87,7 @@ def links(model: M.Model, known: P.Known, sizes: tuple[int, ...], replies: int, 
                       "second_moved": pushed(push, second) - unpushed(second),
                       "second_moved_random": pushed(random_first, second) - unpushed(second),
                       "second_natural": unpushed(second, shows) - unpushed(second, lacks)}  # fmt: skip
-        clock.lap(f"{known.spec.name} {k}")
+        clock.lap(f"{known.spec.name}_{k}")
 
     k = sizes[len(sizes) // 2]
     units = circuit.top(k)
@@ -99,7 +99,7 @@ def links(model: M.Model, known: P.Known, sizes: tuple[int, ...], replies: int, 
         for b in range(a + 1, PARTS):
             after = level(got[:, [where[int(u)] for u in parts[b]]], circuit, parts[b])
             chain[a][b] = after - unpushed(parts[b])
-    clock.lap(f"{known.spec.name} chain")
+    clock.lap(f"{known.spec.name}_chain")
     spans = [[int(circuit.layer[p].min()), int(circuit.layer[p].max())] for p in parts]
     return {"replies": len(rows), "groups": len({r.group for r in rows}), "sizes": by_size,
             "chain": {"k": k, "layers": spans, "moved": chain}}  # fmt: skip
@@ -146,7 +146,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
         known = P.known(model, module, out)
         found[known.spec.name] = links(model, known, sizes, replies, batch_size, clock)
         found[known.spec.name]["graph"] = graph(model, known, nodes, node_replies, batch_size)
-        clock.lap(f"{known.spec.name} graph")
+        clock.lap(f"{known.spec.name}_graph")
         units = [x["unit"] for x in found[known.spec.name]["graph"]["nodes"]]
         R.labels(known.circuit, units, out / "links_qwen35_9b" / "labels" / known.spec.name)
     (out / "links_qwen35_9b").mkdir(parents=True, exist_ok=True)

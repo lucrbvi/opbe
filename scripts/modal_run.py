@@ -3,9 +3,10 @@
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
 
 The GPU and the batch size are named on every launch (AGENTS.md, principle 5). The launcher refuses uncommitted
-code, so that every result names its commit; it sends the elicitation to the volume first, appends what the run took
-and cost to gpu.toml, then rewrites the explorer's views. Weights and Triton's tuned kernels stay in the volume
-neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the Modal secret tinker.
+code, so that every result names its commit; it sends the experiment's elicitation and those its NEEDS name to
+the volume first, appends what the run took and cost to gpu.toml, then rewrites the explorer's views. Weights and
+Triton's tuned kernels stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key
+comes from the Modal secret tinker.
 """
 
 import importlib
@@ -66,10 +67,11 @@ def main(experiment: str, gpu: str, batch_size: int):
     if git("status", "--porcelain").strip():
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
-    elicited = ROOT / "data" / "circuits" / experiment / "elicit"
-    if elicited.exists():
-        with results.batch_upload(force=True) as batch:
-            batch.put_directory(str(elicited), f"circuits/{experiment}/elicit")
+    sent = [experiment, *getattr(importlib.import_module(f"experiments.{experiment}"), "NEEDS", ())]
+    with results.batch_upload(force=True) as batch:
+        for name in sent:
+            if (ROOT / "data" / "circuits" / name / "elicit").exists():
+                batch.put_directory(str(ROOT / "data" / "circuits" / name / "elicit"), f"circuits/{name}/elicit")
     sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
     report = sized().run.remote(experiment, commit, batch_size)
     hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]

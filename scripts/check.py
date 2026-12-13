@@ -11,6 +11,7 @@ import sys
 import tempfile
 from collections import Counter
 from contextlib import nullcontext
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -26,10 +27,13 @@ sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
     french_written_qwen35_9b,
+    frontier_sycophancy_qwen35_9b,
     injection_written_qwen35_9b,
+    links_qwen35_9b,
+    monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import export, llm, recipe  # noqa: E402
+from neural_circuits import export, frontier, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
 from neural_circuits.circuit import Circuit, measure, monitor, relative  # noqa: E402
@@ -220,6 +224,25 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     return ["Reasons.\nVERDICT: YES", "It does not.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR", "no verdict"][drawn % 4]
 
 
+def on_top(model: M.Model, out: Path) -> None:
+    """The experiments that start from the recipe's runs, each small and through its view."""
+    links_qwen35_9b.run("cpu", out, 4, model=model, sizes=(60, 200), replies=24, nodes=6, node_replies=12)
+    monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
+    for module in (links_qwen35_9b, monitor_qwen35_9b):
+        found = export.problems(module.view(out / module.__name__.split(".")[-1]))
+        assert not found, found
+    wrapper = frontier_sycophancy_qwen35_9b
+    small = replace(wrapper.SETUP, model=model.id, sizes=(5, 20), strong=(20,), gone=(20, 60), reference=20,
+                    held_samples=2, max_tokens=6, replies=24, ordinary=16, costed=16, fitted=40, tuned=24)  # fmt: skip
+    wrapper.run("cpu", out, 4, setup=small, model=model)
+    summary = json.loads((out / small.name / "summary.json").read_text())
+    assert len(recipe.lines(out / small.name / "tested.jsonl")) == 2 * (
+        len(summary["conditions"]) * summary["held"] - 2 * summary["held"] + 2 * summary["crossed"]
+    )
+    found = export.problems(frontier.view(wrapper.mine, wrapper.other, small, out / small.name))
+    assert not found, found
+
+
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
@@ -230,7 +253,7 @@ def whole(model: M.Model) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for module in (sycophancy_written_qwen35_9b, french_written_qwen35_9b, injection_written_qwen35_9b):
                 spec = module.BEHAVIOR
-                e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
+                e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
                                       sizes=(40,), limit=3)  # fmt: skip
                 where = Path(tmp) / e.name
@@ -266,7 +289,8 @@ def whole(model: M.Model) -> None:
                 assert all(x["fluency"] is not None or not x["ids"] for x in tested)
                 found = export.problems(recipe.view(spec, e, where))
                 assert not found, found
-        assert starts > 0, "no start group was used"
+            assert starts > 0, "no start group was used"
+            on_top(model, Path(tmp))
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

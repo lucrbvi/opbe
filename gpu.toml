@@ -519,3 +519,17 @@ seconds = { load = 9.7, find = 63.8, generate = 100.5, read = 202.4, judge = 0.0
 container_seconds = 401.8
 estimated_usd = 0.272
 judge_usd = 1.0484
+
+[[run]]
+date = "2026-12-13"
+commit = "dc0806c496a4"
+experiment = "links_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 28.2
+batch_size = 192
+seconds = { load = 9.7, sycophancy_100 = 62.3, sycophancy_1000 = 53.1, sycophancy_10000 = 53.9, sycophancy_chain = 18.7, sycophancy_graph = 169.9, injection_100 = 72.1, injection_1000 = 60.0, injection_10000 = 60.4, injection_chain = 20.9, injection_graph = 175.5 }
+container_seconds = 768.0
+estimated_usd = 0.519
+judge_usd = 0.0

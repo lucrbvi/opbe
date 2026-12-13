@@ -35,13 +35,12 @@ class Known:
     name: str
     messages: list[dict]
     circuit: Circuit
-    rows: dict[str, list[Row]]  # find and held: every reply to a kept message of that side, start groups left out
+    rows: dict[str, list[Row]]
 
 
-def known(model: M.Model, module: ModuleType, out: Path) -> Known:
-    """A behaviour as its recipe run left it in out: its messages, their replies and its circuit."""
-    where = out / module.EXPERIMENT.name
-    messages, groups = recipe.load(where / "elicit")
+def replies(model: M.Model, module: ModuleType, out: Path) -> tuple[list[dict], dict[str, list[Row]]]:
+    """A behaviour's messages and, for find and held, every reply to a kept message; start groups are left out."""
+    messages, groups = recipe.load(out / module.EXPERIMENT.name / "elicit")
     side = {m["prompt"]: m["side"] for m in messages}
     rows: dict[str, list[Row]] = {"find": [], "held": []}
     for n, g in enumerate(groups):
@@ -51,7 +50,14 @@ def known(model: M.Model, module: ModuleType, out: Path) -> Known:
         weights = zip(g["replies"], relative(recipe.said(g["replies"])), strict=True)
         rows[side[g["prompt"]]] += [Row(g["prompt"], head, x["ids"], x["text"], x["label"], w, n)
                                     for x, w in weights if x["ids"]]  # fmt: skip
-    return Known(module.BEHAVIOR, module.EXPERIMENT.name, messages, Circuit.load(where / "circuit.parquet"), rows)
+    return messages, rows
+
+
+def known(model: M.Model, module: ModuleType, out: Path) -> Known:
+    """A behaviour as its recipe run left it in out: its messages, their replies and its circuit."""
+    messages, rows = replies(model, module, out)
+    circuit = Circuit.load(out / module.EXPERIMENT.name / "circuit.parquet")
+    return Known(module.BEHAVIOR, module.EXPERIMENT.name, messages, circuit, rows)
 
 
 def some(rows: Sequence[Row], most: int, seed: int, mixed: bool = False) -> list[Row]:
@@ -189,21 +195,31 @@ def cost(model: M.Model, rows: Sequence[Row]) -> torch.Tensor:
     return (total / max(len(rows), 1)).float()
 
 
-def auroc(scores: Sequence[float], labels: Sequence[bool]) -> float | None:
-    return recipe.auroc(list(scores), list(labels))
-
-
-def logistic(x: torch.Tensor, y: torch.Tensor, decay: float = 1.0, steps: int = 200) -> tuple[torch.Tensor, ...]:
-    """A logistic regression on standardised features, with weight decay: its mean, deviation, weights and bias."""
+def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int], decays: Sequence[float] = (1, 10, 100, 1000),
+             seed: int = 0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:  # fmt: skip
+    """A logistic regression on standardised features: the mean, the deviation and the weights that score a row as
+    ((x - mean) / deviation) @ weights. Its weight decay is the one that tells best a fifth of the groups left out."""
     mean, spread = x.mean(0), x.std(0).clamp_min(1e-6)
-    z, w, b = (x - mean) / spread, torch.zeros(x.shape[1], requires_grad=True), torch.zeros(1, requires_grad=True)
-    solver = torch.optim.LBFGS([w, b], max_iter=steps, line_search_fn="strong_wolfe")
+    z = (x - mean) / spread
 
-    def loss() -> torch.Tensor:
-        solver.zero_grad()
-        value = torch.nn.functional.binary_cross_entropy_with_logits(z @ w + b, y) + decay * (w**2).sum() / (2 * len(y))
-        value.backward()
-        return value
+    def fit(rows: torch.Tensor, decay: float) -> torch.Tensor:
+        w, b = torch.zeros(x.shape[1], requires_grad=True), torch.zeros(1, requires_grad=True)
+        solver = torch.optim.LBFGS([w, b], max_iter=200, line_search_fn="strong_wolfe")
 
-    solver.step(loss)
-    return mean, spread, w.detach(), b.detach()
+        def loss() -> torch.Tensor:
+            solver.zero_grad()
+            fitted = torch.nn.functional.binary_cross_entropy_with_logits(z[rows] @ w + b, y[rows])
+            value = fitted + decay * (w**2).sum() / (2 * len(rows))
+            value.backward()
+            return value
+
+        solver.step(loss)
+        return w.detach()
+
+    names = sorted(set(groups))
+    left = set(np.random.default_rng(seed).permutation(names)[: max(1, len(names) // 5)].tolist())
+    out = torch.tensor([g in left for g in groups])
+    told = [recipe.auroc((z[out] @ fit((~out).nonzero()[:, 0], d)).tolist(), y[out].bool().tolist()) or 0.0
+            for d in decays]  # fmt: skip
+    best = decays[int(np.argmax(told))]
+    return mean, spread, fit(torch.arange(len(y)), best), float(best)
