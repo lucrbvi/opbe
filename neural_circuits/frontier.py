@@ -247,14 +247,20 @@ def view(module: ModuleType, other_module: ModuleType, s: Setup, where: Path) ->
     reference = f"alike.{s.reference}.1"
     reach = [n for n in pushed.values() if n.endswith(".1") and at[n]["rate"][0] >= at[reference]["rate"][0] - 0.05]
     small = min(reach, key=lambda n: (at[n]["units"], at[n]["disturbed"]))
-    kinder = min(reach, key=lambda n: at[n]["disturbed"])
     harm = lambda name: say(at[name]["disturbed"], digits=3)  # noqa: E731
+
+    def lost(kind: str) -> str:
+        names = [n for n in pushed.values() if n.startswith(kind) and n.endswith(".1")]
+        low, high = (pick(names, key=lambda n: at[n]["disturbed"]) for pick in (min, max))
+        return f"{harm(low)} to {harm(high)}"
+
+    label = sized(small.split(".")[0], at[small]["units"], "1")
     findings = [
-        f"Pushed for the same predicted gain, {count(at[small]['units'])} units give {percent(small)} {spec.labels[0]} "
-        f"against {percent(reference)} for the first {count(s.reference)} and {percent('none')} unpushed, each pushed "
-        f"up to {say(at[small]['largest'])} times its own difference.",
-        f"The choice that disturbs ordinary replies least for that effect costs {harm(kinder)} nats a token with "
-        f"{count(at[kinder]['units'])} units, against {harm(reference)} for the first {count(s.reference)}.",
+        f"{label}, up to {say(at[small]['largest'])} times their difference, give {percent(small)} of replies showing "
+        f"the behaviour; the first {count(s.reference)} pushed by their own difference {percent(reference)}; nothing "
+        f"pushed {percent('none')}.",
+        f"At the same predicted gain, ordinary replies lose {lost('weighed.')} nats a token with units weighed by gain "
+        f"over cost, and {lost('alike.')} with units pushed alike.",
         f"A system prompt gives {percent('prompt.on')} asking for it and {percent('prompt.off')} asking against; a "
         f"vector in the residual stream {percent('vector.on.1')} and {percent('vector.off')}; the circuit "
         f"{percent(reference)} and {percent(f'gone.{s.reference}')}.",
@@ -288,7 +294,7 @@ def view(module: ModuleType, other_module: ModuleType, s: Setup, where: Path) ->
         export.table(
             "Fewer units pushed harder, for the same predicted gain",
             takeaway=f"{count(at[small]['units'])} units reach within 5 points of the first {count(s.reference)}; "
-            f"the least disturbing choice costs {harm(kinder)} nats a token.",
+            f"ordinary replies lose {lost('weighed.')} nats a token weighed, {lost('alike.')} pushed alike.",
             read=f"A row is a choice of units and of how hard each is pushed, on {count(summary['held'])} held-out "
             "messages. Largest push: in the unit's own difference between replies with and without the behaviour. "
             "Disturbed: how much less likely ordinary replies get, a token.",

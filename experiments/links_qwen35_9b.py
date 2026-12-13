@@ -163,7 +163,8 @@ def view(where: Path) -> dict:
     say, count = export.say, lambda n: export.say(n, "count")
     found = json.loads((where / "links.json").read_text())
     titles = {m.BEHAVIOR.name: m.BEHAVIOR.title for m in BEHAVIOURS}
-    middle = str(SIZES[len(SIZES) // 2])
+    sizes = sorted(next(iter(found.values()))["sizes"], key=int)
+    middle = sizes[len(sizes) // 2]
     findings, through, moved = [], {}, {}
     for name, got in found.items():
         for k, at in got["sizes"].items():
