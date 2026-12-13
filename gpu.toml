@@ -547,3 +547,17 @@ seconds = { load = 9.2, sycophancy = 80.6, injection = 79.0 }
 container_seconds = 177.5
 estimated_usd = 0.12
 judge_usd = 0.0
+
+[[run]]
+date = "2026-12-13"
+commit = "ba1a8e1fe5ae"
+experiment = "frontier_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.1
+batch_size = 192
+seconds = { load = 10.0, conditions = 187.3, read = 226.2, generate = 332.6, fluency = 254.1, judge = 234.2 }
+container_seconds = 1253.1
+estimated_usd = 0.848
+judge_usd = 5.0318
