@@ -234,14 +234,6 @@ def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int]) -> Probe:
     return Probe(mean, spread, fit(torch.arange(len(y)), best), None, float(best))
 
 
-def difference(resid: torch.Tensor, shows: torch.Tensor) -> tuple[int, torch.Tensor]:
-    """A probe of the residual stream [rows, layers, width]: each layer's difference of means between rows that show
-    the behaviour and rows that do not, and the layer where scoring rows by it tells them apart best."""
-    gaps = resid[shows].mean(0) - resid[~shows].mean(0)
-    apart = [auroc((resid[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0 for n in range(resid.shape[1])]
-    return int(np.argmax(apart)), gaps
-
-
 @contextmanager
 def monitor(model: M.Model, circuit: Circuit, units: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
     """The circuit's level [batch, position] after a pass: 0 where its units sit at their means without the

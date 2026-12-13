@@ -107,7 +107,7 @@ def vectors(model: M.Model, known: P.Known, batch_size: int,
     replies with the behaviour most, at the dose that lowers them as the group does, or the largest of DOSES."""
     fit = P.some(known.rows["find"], FITTED, SEED, mixed=True)
     after = tuple(range(2, model.n_layers, 4))
-    seen = P.read(model, fit, batch_size, after=after).resid[0]
+    seen = P.read(model, fit, batch_size, after=after).resid
     weight = torch.tensor([r.weight for r in fit])
     shows, lacks = weight.clamp_min(0), (-weight).clamp_min(0)
     gaps = (seen * shows[:, None, None]).sum(0) / shows.sum() - (seen * lacks[:, None, None]).sum(0) / lacks.sum()

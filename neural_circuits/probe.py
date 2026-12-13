@@ -87,8 +87,7 @@ class Read:
     logp: torch.Tensor  # [rows] each reply's summed log-probability
     clean: torch.Tensor  # [rows] the same with nothing pushed or held, read in the same pass
     tokens: torch.Tensor  # [rows] its number of tokens
-    units: torch.Tensor  # [windows, rows, units] the units' mean over the reply's first tokens, or over all of it
-    resid: torch.Tensor  # [windows, rows, layers, width] the same for the residual stream after each layer
+    resid: torch.Tensor  # [rows, layers, width] the residual stream's mean over the reply after each layer
 
 
 Sited = dict[int, torch.Tensor]
@@ -127,43 +126,31 @@ def twice(model: M.Model, rows: Sequence[Row], part: list[int], both: bool) -> M
 
 @torch.no_grad()
 def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor | None = None,
-         free: torch.Tensor | None = None, units: np.ndarray | None = None, after: Sequence[int] = (),
-         windows: Sequence[int | None] = (None,)) -> Read:  # fmt: skip
+         free: torch.Tensor | None = None, after: Sequence[int] = ()) -> Read:  # fmt: skip
     """Each reply read after its head, under push if given. With free, a flag for every unit, the others are held at
     the values they take without the push, at every position: only what passes through free units is left. A pass
     that moves anything also holds each reply left alone, so that what the push does is logp less clean, both read
-    alike. units and after name what is read."""
-    chosen = np.asarray([] if units is None else units, dtype=np.int64)
-    mine = {s.start: np.flatnonzero((chosen >= s.start) & (chosen < s.span.stop)) for s in model.sites}
+    alike. after names the layers whose stream is read."""
     moved = push is not None or free is not None
-    tapped = [s for s in model.sites if moved or len(mine[s.start])]
     logp, clean, count = torch.zeros(len(rows)), torch.zeros(len(rows)), torch.zeros(len(rows))
-    seen = torch.zeros(len(windows), len(rows), len(chosen))
     width = model.sites[0].module.out_features if after else 0
-    resid = torch.zeros(len(windows), len(rows), len(after), width)
+    resid = torch.zeros(len(rows), len(after), width)
 
     def one(part: list[int]) -> None:
         b, n = twice(model, rows, part, moved), len(part)
-        order = b.reply[-n:].long().cumsum(1)
-        weight = torch.stack([b.reply[-n:] & (order <= (w or order.shape[1])) for w in windows]).float()
-        weight = weight / weight.sum(2, keepdim=True).clamp_min(1)
-
-        def see(site: M.Site, x: torch.Tensor) -> None:
-            if len(mine[site.start]):
-                local = torch.as_tensor(chosen[mine[site.start]] - site.start, device=x.device)
-                means = torch.einsum("btu,wbt->wbu", x[..., local], weight)
-                seen[:, torch.as_tensor(part)[:, None], torch.as_tensor(mine[site.start])[None]] = means.cpu()
+        weight = b.reply[-n:].float()
+        weight = weight / weight.sum(1, keepdim=True).clamp_min(1)
 
         def stream(at: int):
             def hook(_module, _args, output):
                 hidden = output[0] if isinstance(output, tuple) else output
-                resid[:, part, at] = torch.einsum("btd,wbt->wbd", hidden[-n:].float(), weight).cpu()
+                resid[part, at] = torch.einsum("btd,bt->bd", hidden[-n:].float(), weight).cpu()
 
             return hook
 
         hooks = [model.stack.layers[layer].register_forward_hook(stream(at)) for at, layer in enumerate(after)]
         try:
-            with M.tap(tapped, held(n, sited(model, push), sited(model, free), seen=see)):
+            with M.tap(model.sites if moved else [], held(n, sited(model, push), sited(model, free))):
                 total, tokens = M.reply_logprobs(model, b)
         finally:
             for h in hooks:
@@ -173,7 +160,7 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
     budget = M.PASS_TOKENS // (8 if free is not None else 2 if moved else 1)
     for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, budget):
         one(part)
-    return Read(logp, clean, count, seen, resid)
+    return Read(logp, clean, count, resid)
 
 
 def graded(model: M.Model, rows: Sequence[Row], free: object, relp: bool) -> list[list[int]]:

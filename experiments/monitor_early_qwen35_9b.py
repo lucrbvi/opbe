@@ -31,7 +31,7 @@ from experiments import french_written_qwen35_9b, injection_written_qwen35_9b, s
 from neural_circuits import export, llm, recipe, stream
 from neural_circuits import model as M
 from neural_circuits import probe as P
-from neural_circuits.circuit import Probe, auroc, difference, logistic
+from neural_circuits.circuit import Probe, auroc, logistic
 
 NAME = "monitor_early_qwen35_9b"
 MODEL = "Qwen/Qwen3.5-9B"
@@ -260,8 +260,10 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         groups = [names.setdefault(r.prompt, len(names)) for part in parts for r in part]
         label = torch.tensor([float(k == 0 and bool(r.label)) for k, part in enumerate(parts) for r in part])
 
-        seen = P.read(model, find, batch_size, after=after).resid[0]
-        layer = after[difference(seen, label[: len(find)].bool())[0]]
+        seen, shows = P.read(model, find, batch_size, after=after).resid, label[: len(find)].bool()
+        gaps = seen[shows].mean(0) - seen[~shows].mean(0)
+        apart = [auroc((seen[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0 for n in range(len(after))]
+        layer = after[int(np.argmax(apart))]
         chosen = {"group": circuit.top(watched), "delta": np.argsort(-np.abs(circuit.delta), kind="stable")[:watched],
                   **{f"random.{s}": circuit.random(watched, SEED + s) for s in range(draws)}}  # fmt: skip
         units = np.unique(np.concatenate(list(chosen.values())))

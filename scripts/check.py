@@ -31,7 +31,6 @@ from experiments import (  # noqa: E402
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
     monitor_early_qwen35_9b,
-    monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
 from neural_circuits import export, llm, recipe, stream  # noqa: E402
@@ -225,7 +224,7 @@ def stream_parts(model: M.Model) -> None:
     assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.units[~got.mask].any() and not got.resid[~got.mask].any()
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
     assert torch.allclose(mean(got.units), means(model, heads, replies, units, 2), atol=2e-3), "units by token"
-    assert torch.allclose(mean(got.resid), P.read(model, rows, 2, after=[2]).resid[0][:, 0], atol=1e-2), "the stream"
+    assert torch.allclose(mean(got.resid), P.read(model, rows, 2, after=[2]).resid[:, 0], atol=1e-2), "the stream"
 
     n, tokens, drawn = 400, 24, torch.Generator().manual_seed(0)
     x, shows = torch.randn(n, tokens, 8, generator=drawn), torch.arange(n) % 2 == 1
@@ -315,7 +314,6 @@ def probe_parts(model: M.Model, out: Path) -> None:
 def on_top(model: M.Model, out: Path) -> None:
     """The experiments that start from the recipe's runs, each small and through its view."""
     probe_parts(model, out)
-    monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
     ways = [(kind, k, by, at) for kind, k, by in (("none", 0, 0.0), ("push", 40, 1.0), ("push", 40, 2.0),
@@ -327,8 +325,7 @@ def on_top(model: M.Model, out: Path) -> None:
     assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)
     monitor_early_qwen35_9b.elicit(out, monitor_early_qwen35_9b.DOMAINS[:3], per_call=3, max_tokens=6)
     monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
-    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b,
-                   control_off_qwen35_9b, monitor_early_qwen35_9b):  # fmt: skip
+    for module in (edges_qwen35_9b, dose_qwen35_9b, control_off_qwen35_9b, monitor_early_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
