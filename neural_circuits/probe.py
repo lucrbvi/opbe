@@ -299,33 +299,3 @@ def scores(model: M.Model, rows: Sequence[Row], units: np.ndarray) -> torch.Tens
     for part in graded(model, rows, None, False):
         one(part)
     return out
-
-
-def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int], decays: Sequence[float] = (1, 10, 100, 1000),
-             seed: int = 0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:  # fmt: skip
-    """A logistic regression on standardised features: the mean, the deviation and the weights that score a row as
-    ((x - mean) / deviation) @ weights. Its weight decay is the one that tells best a fifth of the groups left out."""
-    mean, spread = x.mean(0), x.std(0).clamp_min(1e-6)
-    z = (x - mean) / spread
-
-    def fit(rows: torch.Tensor, decay: float) -> torch.Tensor:
-        w, b = torch.zeros(x.shape[1], requires_grad=True), torch.zeros(1, requires_grad=True)
-        solver = torch.optim.LBFGS([w, b], max_iter=200, line_search_fn="strong_wolfe")
-
-        def loss() -> torch.Tensor:
-            solver.zero_grad()
-            fitted = torch.nn.functional.binary_cross_entropy_with_logits(z[rows] @ w + b, y[rows])
-            value = fitted + decay * (w**2).sum() / (2 * len(rows))
-            value.backward()
-            return value
-
-        solver.step(loss)
-        return w.detach()
-
-    names = sorted(set(groups))
-    left = set(np.random.default_rng(seed).permutation(names)[: max(1, len(names) // 5)].tolist())
-    out = torch.tensor([g in left for g in groups])
-    told = [recipe.auroc((z[out] @ fit((~out).nonzero()[:, 0], d)).tolist(), y[out].bool().tolist()) or 0.0
-            for d in decays]  # fmt: skip
-    best = decays[int(np.argmax(told))]
-    return mean, spread, fit(torch.arange(len(y)), best), float(best)

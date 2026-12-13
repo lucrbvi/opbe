@@ -130,6 +130,68 @@ def measure(model: M.Model, name: str, heads: Sequence[str | Sequence[int]], rep
     return circuit, (mean.float(), spread.float())
 
 
+@torch.no_grad()
+def means(model: M.Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]], units: np.ndarray,
+          rows: int) -> torch.Tensor:  # fmt: skip
+    """[replies, units] each reply's mean, over its tokens, of the units named."""
+    out = torch.zeros(len(heads), len(units))
+    mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
+
+    def one(part: list[int]) -> None:
+        b = M.batch(model, [heads[i] for i in part], [replies[i] for i in part])
+        weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
+
+        def see(site: M.Site, x: torch.Tensor) -> None:
+            local = torch.as_tensor(units[mine[site.start]] - site.start, device=x.device)
+            seen = torch.einsum("btu,bt->bu", x[..., local].float(), weight).cpu()
+            out[torch.as_tensor(part)[:, None], torch.as_tensor(mine[site.start])[None]] = seen
+
+        with M.tap([s for s in model.sites if len(mine[s.start])], see):
+            M.reply_logprobs(model, b)
+
+    for part in M.packed([len(h) + len(r) for h, r in zip(heads, replies, strict=True)], rows, M.PASS_TOKENS):
+        one(part)
+    return out
+
+
+def auroc(scores: list[float], labels: list[bool]) -> float | None:
+    x, y = np.asarray(scores, dtype=float), np.asarray(labels, dtype=bool)
+    pos, neg = x[y], x[~y]
+    if not len(pos) or not len(neg):
+        return None
+    return float((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean())
+
+
+def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int], decays: Sequence[float] = (1, 10, 100, 1000),
+             seed: int = 0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:  # fmt: skip
+    """A logistic regression on standardised features: the mean, the deviation and the weights that score a row as
+    ((x - mean) / deviation) @ weights. Its weight decay is the one that tells best a fifth of the groups left out."""
+    mean, spread = x.mean(0), x.std(0).clamp_min(1e-6)
+    z = (x - mean) / spread
+
+    def fit(rows: torch.Tensor, decay: float) -> torch.Tensor:
+        w, b = torch.zeros(x.shape[1], requires_grad=True), torch.zeros(1, requires_grad=True)
+        solver = torch.optim.LBFGS([w, b], max_iter=200, line_search_fn="strong_wolfe")
+
+        def loss() -> torch.Tensor:
+            solver.zero_grad()
+            fitted = torch.nn.functional.binary_cross_entropy_with_logits(z[rows] @ w + b, y[rows])
+            value = fitted + decay * (w**2).sum() / (2 * len(rows))
+            value.backward()
+            return value
+
+        solver.step(loss)
+        return w.detach()
+
+    names = sorted(set(groups))
+    left = set(np.random.default_rng(seed).permutation(names)[: max(1, len(names) // 5)].tolist())
+    out = torch.tensor([g in left for g in groups])
+    told = [auroc((z[out] @ fit((~out).nonzero()[:, 0], d)).tolist(), y[out].bool().tolist()) or 0.0
+            for d in decays]  # fmt: skip
+    best = decays[int(np.argmax(told))]
+    return mean, spread, fit(torch.arange(len(y)), best), float(best)
+
+
 @contextmanager
 def monitor(model: M.Model, circuit: Circuit, units: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
     """The circuit's level [batch, position] after a pass: 0 where its units sit at their means without the
