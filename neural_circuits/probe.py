@@ -1,16 +1,13 @@
-"""What the experiments on a circuit already found share: a behaviour's run loaded again, replies read under a push
-with the units outside a set held still, the gradient such a read has, and the paths that gradient takes between
-units."""
+"""What the experiments on a circuit already found share: a behaviour's run loaded again, replies read under a push,
+and the gradient such a read has."""
 
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 
 import numpy as np
 import torch
-from neuron_lens import anatomy, rules
 
 from neural_circuits import model as M
 from neural_circuits import recipe
@@ -98,46 +95,31 @@ def sited(model: M.Model, vector: torch.Tensor | None) -> Sited | None:
     return None if vector is None else {s.start: vector[s.span].to(model.device) for s in model.sites}
 
 
-def held(n: int, push: Sited | None = None, free: Sited | None = None, leaves: Sited | None = None,
-         seen: Callable[[M.Site, torch.Tensor], None] | None = None) -> M.Tap:  # fmt: skip
-    """A tap for a pass whose last n rows are the ones moved: it adds push and leaves to them and, with free, holds
-    every unit outside it at its value in the pass's first n rows, the same replies left alone. seen is given what
-    the units become."""
+def held(n: int, push: Sited | None = None, leaves: Sited | None = None) -> M.Tap:
+    """A tap for a pass whose last n rows are the ones moved: it adds push and leaves to them."""
 
     def tap(site: M.Site, x: torch.Tensor) -> torch.Tensor:
         new = x[-n:].float()
         for added in (push, leaves):
             if added is not None:
                 new = new + added[site.start]
-        if free is not None:
-            new = torch.where(free[site.start], new, x[:n].float())
-        if seen is not None:
-            seen(site, new)
         return torch.cat([x[:-n], new.to(x.dtype)])
 
     return tap
 
 
-def twice(model: M.Model, rows: Sequence[Row], part: list[int], both: bool) -> M.Batch:
-    """The replies of a pass, with both a second time before themselves: the copy that is left alone."""
-    times = 2 if both else 1
-    return M.batch(model, [rows[i].head for i in part] * times, [rows[i].ids for i in part] * times)
-
-
 @torch.no_grad()
 def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor | None = None,
-         free: torch.Tensor | None = None, after: Sequence[int] = ()) -> Read:  # fmt: skip
-    """Each reply read after its head, under push if given. With free, a flag for every unit, the others are held at
-    the values they take without the push, at every position: only what passes through free units is left. A pass
-    that moves anything also holds each reply left alone, so that what the push does is logp less clean, both read
-    alike. after names the layers whose stream is read."""
-    moved = push is not None or free is not None
+         after: Sequence[int] = ()) -> Read:  # fmt: skip
+    """Each reply read after its head, under push if given. A pass that pushes also holds each reply left alone, so
+    that what the push does is logp less clean, both read alike. after names the layers whose stream is read."""
+    times = 1 if push is None else 2
     logp, clean, count = torch.zeros(len(rows)), torch.zeros(len(rows)), torch.zeros(len(rows))
     width = model.sites[0].module.out_features if after else 0
     resid = torch.zeros(len(rows), len(after), width)
 
     def one(part: list[int]) -> None:
-        b, n = twice(model, rows, part, moved), len(part)
+        b, n = M.batch(model, [rows[i].head for i in part] * times, [rows[i].ids for i in part] * times), len(part)
         weight = b.reply[-n:].float()
         weight = weight / weight.sum(1, keepdim=True).clamp_min(1)
 
@@ -150,112 +132,41 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
 
         hooks = [model.stack.layers[layer].register_forward_hook(stream(at)) for at, layer in enumerate(after)]
         try:
-            with M.tap(model.sites if moved else [], held(n, sited(model, push), sited(model, free))):
+            with M.tap(model.sites if push is not None else [], held(n, sited(model, push))):
                 total, tokens = M.reply_logprobs(model, b)
         finally:
             for h in hooks:
                 h.remove()
         logp[part], clean[part], count[part] = total[-n:].float().cpu(), total[:n].float().cpu(), tokens[-n:].cpu()
 
-    budget = M.PASS_TOKENS // (8 if free is not None else 2 if moved else 1)
-    for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, budget):
+    for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, M.PASS_TOKENS // times):
         one(part)
     return Read(logp, clean, count, resid)
 
 
-def graded(model: M.Model, rows: Sequence[Row], free: object, relp: bool) -> list[list[int]]:
-    """The passes of a gradient over rows: half as many tokens a pass when it holds the replies twice or runs RelP."""
-    budget = GRAD_TOKENS // (1 if free is None and not relp else 2)
-    return M.packed([len(r.head) + len(r.ids) for r in rows], GRAD_ROWS, budget)
-
-
-def slope(model: M.Model, rows: Sequence[Row], *, push: torch.Tensor | None = None,
-          free: torch.Tensor | None = None, relp: bool = False) -> torch.Tensor:  # fmt: skip
+def slope(model: M.Model, rows: Sequence[Row], push: torch.Tensor | None = None) -> torch.Tensor:
     """[units] the gradient of contrast(rows) with respect to a push of each unit at every position, taken where push
-    leaves the model. With free, the other units are held as read holds them, so that the gradient counts only the
-    paths through free units and is zero outside them. With relp, by Neuron Lens's RelP rules instead of the model's
-    own derivatives."""
-    total, at, kept = torch.zeros(model.n_units, dtype=torch.float64), sited(model, push), sited(model, free)
+    leaves the model."""
+    total, at = torch.zeros(model.n_units, dtype=torch.float64), sited(model, push)
 
     def one(part: list[int]) -> None:
-        b, n = twice(model, rows, part, free is not None), len(part)
+        b, n = M.batch(model, [rows[i].head for i in part], [rows[i].ids for i in part]), len(part)
         weight = torch.tensor([rows[i].weight for i in part], device=model.device)
         leaves = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
-        with (
-            torch.enable_grad(),
-            M.relp(model) if relp else nullcontext(),
-            M.tap(model.sites, held(n, at, kept, leaves)),
-        ):
+        with torch.enable_grad(), M.tap(model.sites, held(n, at, leaves)):
             (M.reply_logprobs(model, b)[0][-n:] * weight).sum().backward()
         grads = [x.grad if x.grad is not None else torch.zeros_like(x) for x in leaves.values()]
         total.add_(torch.cat(grads).double().cpu())
 
-    for part in graded(model, rows, free, relp):
+    for part in M.packed([len(r.head) + len(r.ids) for r in rows], GRAD_ROWS, GRAD_TOKENS):
         one(part)
     return (total / sum(max(r.weight, 0.0) for r in rows)).float()
 
 
-def averaged(model: M.Model, rows: Sequence[Row], path: torch.Tensor, steps: int,
-             free: torch.Tensor | None = None) -> torch.Tensor:  # fmt: skip
+def averaged(model: M.Model, rows: Sequence[Row], path: torch.Tensor, steps: int) -> torch.Tensor:
     """slope's gradient averaged at steps points along path, from nothing pushed to all of it: times a unit's part
     of path, the unit's integrated gradient."""
-    return torch.stack([slope(model, rows, push=(t + 0.5) / steps * path, free=free) for t in range(steps)]).mean(0)
-
-
-def paths(model: M.Model, rows: Sequence[Row], nodes: np.ndarray, *, push: torch.Tensor | None = None,
-          relp: bool = False) -> tuple[torch.Tensor, torch.Tensor]:  # fmt: skip
-    """How slope's gradient, with only nodes free, splits by the first step it takes. link[i, j] is the part of node
-    i's gradient that reaches node j straight through the residual stream and goes on from there; out[i] the part
-    that reaches the output straight. A node's gradient is out plus its row of link."""
-    stack, sites = model.stack, model.sites
-    free = torch.zeros(model.n_units, dtype=torch.bool)
-    free[torch.as_tensor(nodes)] = True
-    at, kept = sited(model, push), sited(model, free)
-    at_site = np.searchsorted([s.start for s in sites], nodes, side="right") - 1
-    norms = {s.start: anatomy.module(stack.layers[s.layer], getattr(anatomy.parts(stack.layers[s.layer]),
-                                                                    "n1" if s.kind == "attn" else "n2"))
-             for s in sites}  # fmt: skip
-    reads = torch.zeros(len(nodes), sites[0].module.out_features, dtype=torch.float64, device=model.device)
-    last = torch.zeros_like(reads[0])
-
-    def one(part: list[int]) -> None:
-        b, n = twice(model, rows, part, free is not None), len(part)
-        weight = torch.tensor([rows[i].weight for i in part], device=model.device)
-        leaves = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in sites}
-        units: Sited = {}
-        ins: dict[int, torch.Tensor] = {}
-        hooks = [norm.register_forward_pre_hook(lambda _m, args, key=key: ins.__setitem__(key, args[0]))
-                 for key, norm in [*norms.items(), (-1, rules.final_norm(stack))]]  # fmt: skip
-        try:
-            with torch.enable_grad(), M.relp(model) if relp else nullcontext():
-                with M.tap(sites, held(n, at, kept, leaves, seen=lambda s, x: units.__setitem__(s.start, x))):
-                    loss = (M.reply_logprobs(model, b)[0][-n:] * weight).sum()
-                reached = sorted({int(k) for k in at_site})
-                grads = torch.autograd.grad(loss, [ins[-1], *(units[sites[k].start] for k in reached)],
-                                            retain_graph=True)  # fmt: skip
-                last.add_(grads[0].double().sum((0, 1)))
-                for k, grad in zip(reached, grads[1:], strict=True):
-                    start = sites[k].start
-                    if not ins[start].requires_grad:
-                        continue
-                    for column in np.flatnonzero(at_site == k):
-                        unit = int(nodes[column]) - start
-                        onward = (grad[..., unit] * units[start][..., unit]).sum()
-                        (step,) = torch.autograd.grad(onward, ins[start], retain_graph=True)
-                        reads[column].add_(step.double().sum((0, 1)))
-        finally:
-            for h in hooks:
-                h.remove()
-
-    for part in graded(model, rows, free, relp):
-        one(part)
-    writes = torch.stack(
-        [sites[k].module.weight[:, int(u) - sites[k].start] for k, u in zip(at_site, nodes, strict=True)]
-    )
-    order = torch.as_tensor(at_site, device=model.device)
-    link = (writes.double() @ reads.T) * (order[:, None] < order[None, :])
-    weight = sum(max(r.weight, 0.0) for r in rows)
-    return (link / weight).float().cpu(), (writes.double() @ last / weight).float().cpu()
+    return torch.stack([slope(model, rows, (t + 0.5) / steps * path) for t in range(steps)]).mean(0)
 
 
 def scores(model: M.Model, rows: Sequence[Row], units: np.ndarray) -> torch.Tensor:
@@ -278,6 +189,6 @@ def scores(model: M.Model, rows: Sequence[Row], units: np.ndarray) -> torch.Tens
                     :, 0, units[mine] - s.start
                 ].cpu()
 
-    for part in graded(model, rows, None, False):
+    for part in M.packed([len(r.head) + len(r.ids) for r in rows], GRAD_ROWS, GRAD_TOKENS):
         one(part)
     return out
