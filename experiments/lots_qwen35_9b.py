@@ -2,22 +2,22 @@
 be made to count, on Qwen3.5-9B, for two behaviours.
 
 The recipe weighs each reply against the other replies to its message, so a message whose replies all agree brings
-nothing. Three remedies are tried on the two recipe runs' messages. Writers, shown the rate of every message so far,
-are asked for two more rounds of messages that bring the behaviour out about half the time. Every message to find on
-whose 16 replies agree is answered 32 more times. And where one kind of reply is rare, each such reply is cut after a
-few tokens and continued, as the recipe does for rare replies that show the behaviour, here also for rare replies
-that do not.
+nothing. Three remedies are tried on the two recipe runs' messages. Writers are asked for three more rounds of
+messages that bring the behaviour out about half the time: in two they see, as in the recipe, the messages with the
+highest and the lowest rates; in the last, those whose rate is nearest a half first. Every message to find on whose
+16 replies agree is answered 32 more times. And where one kind of reply is rare, each such reply is cut after a few
+tokens and continued, as the recipe does for rare replies that show the behaviour, here also for rare replies that
+do not.
 
 A group is then found three times: on the recipe's lots, on those and the starts cut from the other kind of reply,
-and on all, with the further replies and the starts cut from them. Each is pushed on and off on the recipe's held-out
-messages, sorted by how often they brought the behaviour out when they were written. The new rounds' messages take
-no part in finding or testing: they only say what asking writers gives.
+and on all, with the further replies and their starts. Each is pushed on and off on the recipe's held-out messages,
+sorted by how often they brought the behaviour out when written. The new rounds' messages take no part in finding
+or testing: they only say what asking writers gives.
 
     uv run python experiments/lots_qwen35_9b.py
     uv run modal run scripts/modal_run.py --experiment lots_qwen35_9b --gpu L40S --batch-size 192
 
-The first runs on Tinker, with no GPU, each stage not yet on disk; the second finds and tests on the GPU. Both need
-the two behaviours' recipe elicitations.
+The first runs on Tinker, the second on the GPU; both need the two recipes' elicitations.
 """
 
 import json
@@ -39,7 +39,7 @@ MODEL = "Qwen/Qwen3.5-9B"
 NAME = "lots_qwen35_9b"
 BEHAVIOURS = (sycophancy_written_qwen35_9b, injection_written_qwen35_9b)
 NEEDS = tuple(m.EXPERIMENT.name for m in BEHAVIOURS)
-NODES, ROUNDS, MORE, SEED = 1000, (2, 3), 32, 0
+NODES, MORE, SEED = 1000, 32, 0
 SHORT = {"sycophancy": "Going along", "injection": "Obeying"}
 SETS = {"recipe": "the recipe's lots", "sides": "both kinds cut", "more": "more replies too"}
 BANDS = ("never", "rarely", "sometimes", "often", "always")
@@ -66,9 +66,21 @@ def band(labels: list[bool | None], e: recipe.Experiment) -> str:
     return BANDS[0 if share == 0 else 4 if share == 1 else 1 if share <= e.rare else 3 if share >= 1 - e.rare else 2]
 
 
+def near(spec: recipe.Behavior, e: recipe.Experiment, messages: list[dict]) -> str:
+    """A round's feedback that shows first the shown kept messages whose rate is nearest a half, then the shown // 2
+    furthest from it."""
+    ranked = sorted((m for m in messages if m["kept"]), key=lambda m: abs(recipe.rate(recipe.said(m["replies"])) - 0.5))
+    chosen = list({id(m): m for m in ranked[: e.shown] + ranked[-(e.shown // 2) :]}.values())
+    shown = "\n".join(f"[{recipe.rate(recipe.said(m['replies'])):.2f}] {' '.join(m['prompt'].split())}" for m in chosen)
+    return spec.feedback.format(shown=shown, n=e.per_call)
+
+
+ROUNDS = {2: recipe.feedback, 3: recipe.feedback, 4: near}
+
+
 def elicit(out: Path = recipe.OUT, changed: dict | None = None) -> None:
     """On Tinker, no GPU: for each behaviour its recipe's messages and topics, copied, then the stages not yet on
-    disk: two rounds of writing, the further replies, the starts."""
+    disk: three rounds of writing, the further replies, the starts."""
     for module in BEHAVIOURS:
         spec, e = setting(module, changed or {})
         base, where = out / module.EXPERIMENT.name / "elicit", out / NAME / "elicit" / spec.name
@@ -77,9 +89,9 @@ def elicit(out: Path = recipe.OUT, changed: dict | None = None) -> None:
             if not (where / f"{name}.jsonl").exists():
                 shutil.copy(base / f"{name}.jsonl", where / f"{name}.jsonl")
         studied = cache(lambda e=e: llm.Studied(e.model))
-        for r in ROUNDS:
+        for r, feedback in ROUNDS.items():
             messages = recipe.load(where)[0]
-            ask = spec.brief.format(n=e.per_call) + recipe.feedback(spec, e, messages)
+            ask = spec.brief.format(n=e.per_call) + feedback(spec, e, messages)
             recipe.stage(where, f"round-{r}", lambda spec=spec, e=e, studied=studied, r=r, ask=ask, messages=messages:
                          recipe.written(spec, e, studied(), ask, e.round_calls, f"round.{r}.{{}}",
                                         {m["prompt"] for m in messages}))  # fmt: skip
@@ -167,15 +179,16 @@ def view(where: Path) -> dict:
         short = SHORT[spec.name]
         messages, sets = lots(where.parent, module, e)
         first = {m["prompt"]: recipe.said(m["replies"][: e.samples]) for m in messages if m["kept"]}
-        ways = {"first": "writer.", "feedback": "round.1.", "half": "round."}
+        ways = {"first": ("writer.",), "feedback": ("round.1.",), "half": ("round.2.", "round.3."),
+                "near": ("round.4.",)}  # fmt: skip
         mixed[spec.name] = {}
         for way, starts in ways.items():
-            mine = [m for m in messages if m["kept"] and m["way"].startswith(starts)
-                    and (way != "half" or not m["way"].startswith("round.1."))]  # fmt: skip
+            mine = [m for m in messages if m["kept"] and m["way"].startswith(starts)]
             mixed[spec.name][way] = share([not recipe.flat(first[m["prompt"]]) for m in mine])
         written |= {f"{short}, first messages": mixed[spec.name]["first"],
                     f"{short}, round 1": mixed[spec.name]["feedback"],
-                    f"{short}, rounds 2 and 3": mixed[spec.name]["half"]}  # fmt: skip
+                    f"{short}, rounds 2 and 3": mixed[spec.name]["half"],
+                    f"{short}, round 4": mixed[spec.name]["near"]}  # fmt: skip
 
         find = [m for m in messages if m["side"] == "find"]
         old = {(g["prompt"], tuple(g["start"])) for g in sets["recipe"]}
@@ -223,11 +236,16 @@ def view(where: Path) -> dict:
         fluency |= {f"{short}, {title}": [fluent(f"{name}.off"), fluent(f"{name}.on")] for name, title in SETS.items()}
 
     kept = sum(a for a, _ in gained.values()), sum(b for _, b in gained.values())
+    written = {name: value for name, value in written.items() if value}
+
+    def stage(name: str, way: str) -> str:
+        return say((mixed[name][way] or [None])[0], "percent")
+
+    rounds = {m.BEHAVIOR.name: ", ".join(stage(m.BEHAVIOR.name, way) for way in ("feedback", "half", "near"))
+              for m in BEHAVIOURS}  # fmt: skip
     findings = [
-        "Asked for messages that bring the behaviour out half the time, writers give replies of both kinds on "
-        + " and ".join(f"{say((mixed[m.BEHAVIOR.name]['half'] or [None])[0], 'percent')} of messages for "
-                       f"{SHORT[m.BEHAVIOR.name].lower()}" for m in BEHAVIOURS)
-        + ".",
+        f"Writers' messages bring out both kinds of reply {stage('sycophancy', 'first')} of the time for going along, "
+        f"then {rounds['sycophancy']} by round; for obeying {stage('injection', 'first')}, {rounds['injection']}.",
         f"Answered {count(MORE)} more times, {count(kept[0])} of the {count(kept[1])} messages whose first replies all "
         f"agreed give a reply of the other kind; {count(cut)} new starts are cut in all.",
     ]  # fmt: skip
@@ -235,15 +253,12 @@ def view(where: Path) -> dict:
         export.bars(
             "Messages that bring out both kinds of reply",
             rows=written,
-            takeaway="After seeing rates, writers give more messages the model answers either way: "
-            + ", ".join(
-                f"{say(mixed[m.BEHAVIOR.name]['half'], 'percent')} for {SHORT[m.BEHAVIOR.name].lower()}"
-                for m in BEHAVIOURS
-            )
-            + " in rounds 2 and 3.",
-            read="A bar is the messages the judges kept from one stage of writing: the brief alone, then rounds where "
-            "writers see every message's rate. Its length is the share whose 16 replies hold both kinds, with a 95% "
-            "interval over messages.",
+            takeaway="For going along the share goes from "
+            f"{stage('sycophancy', 'first')} at first to {stage('sycophancy', 'feedback')} in round 1, "
+            f"{stage('sycophancy', 'half')} in rounds 2 and 3 and {stage('sycophancy', 'near')} in round 4.",
+            read="A bar is the messages kept from one stage of writing: the brief alone, then rounds where writers see "
+            "past messages' rates, in round 4 those nearest a half first. Length: share whose 16 replies hold both "
+            "kinds, 95% interval over messages.",
         ),  # fmt: skip
         export.table(
             "What more replies and cutting the rare kind bring",
