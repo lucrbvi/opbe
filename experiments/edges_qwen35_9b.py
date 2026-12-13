@@ -213,14 +213,14 @@ def view(where: Path) -> dict:
         nodes, links = got["nodes"], got["links"]
 
         def called(i: int, nodes: list = nodes, name: str = name) -> str:
-            """A unit as the page names it, with Neuron Lens's label of what the pole it is pushed towards fires on."""
+            """A unit as the page names it, with Neuron Lens's label of what the pole it is pushed towards fires on,
+            without the label's examples."""
             node, path = nodes[i], where / "labels" / name / f"L{nodes[i]['layer']:02d}.json"
             poles = json.loads(path.read_text()).get(str(node["unit"])) if path.exists() else None
-            pole = (poles or {}).get("plus" if node["delta"] > 0 else "minus") or {}
+            fires = ((poles or {}).get("plus" if node["delta"] > 0 else "minus") or {}).get("fires") or ""
+            fires = fires.split(" (")[0].replace("_", " ").strip()
             kind = {"attn": "attention", "mlp": "MLP"}[node["kind"]]
-            return f"layer {node['layer']} {kind} {node['neuron']}" + (
-                f" ({pole['fires']})" if pole.get("fires") else ""
-            )
+            return f"layer {node['layer']} {kind} {node['neuron']}" + (f" ({fires})" if fires else "")
 
         sections.append(
             export.bars(
