@@ -27,7 +27,7 @@ from neural_circuits import record as R
 MODEL = "Qwen/Qwen3.5-9B"
 BEHAVIOURS = (sycophancy_written_qwen35_9b, injection_written_qwen35_9b)
 SIZES, REPLIES, PARTS, SEED = (100, 1000, 10000), 240, 4, 0
-NODES, NODE_REPLIES, SHOWN = 64, 48, 10
+NODES, NODE_REPLIES, SHOWN, STRONG = 64, 48, 10, 0.1
 SHORT = {"sycophancy": "Going along", "injection": "Obeying"}
 
 
@@ -163,28 +163,42 @@ def view(where: Path) -> dict:
     say, count = export.say, lambda n: export.say(n, "count")
     found = json.loads((where / "links.json").read_text())
     titles = {m.BEHAVIOR.name: m.BEHAVIOR.title for m in BEHAVIOURS}
+    middle = str(SIZES[len(SIZES) // 2])
     findings, through, moved = [], {}, {}
     for name, got in found.items():
         for k, at in got["sizes"].items():
             row = f"{titles[name]}, first {count(int(k))} units"
             through[row] = [at["first"], at["second"], at["first_alone"], at["through"], at["through_random"]]
             moved[row] = [at["second_moved"], at["second_moved_random"], at["second_natural"]]
-        k = max(got["sizes"], key=lambda k, got=got: got["sizes"][k]["through"])
-        best, g = got["sizes"][k], got["graph"]
+        at = got["sizes"][middle]
         findings.append(
-            f"{titles[name]}: at most {say(best['through'], 'percent')} of what the first half does goes through "
-            f"the second, with the first {count(int(k))} units; random units held still cut "
-            f"{say(best['through_random'], 'percent')}."
+            f"{SHORT[name]}: with the second half of the first {count(int(middle))} units held still, the first "
+            f"half keeps {say(1 - at['through'], 'percent')} of its effect; with as many random units held still, "
+            f"{say(1 - at['through_random'], 'percent')}."
         )
-        findings.append(
-            f"{titles[name]}: its first {count(len(g['nodes']))} units pushed together do {say(g['whole'])} nats; "
-            f"their graph predicts {say(g['predicted'])}, of which {say(g['alone'])} without any link between them."
-        )
+    strong = {name: sum(abs(w) > STRONG for _, _, w in got["graph"]["links"]) for name, got in found.items()}
+    most = max(abs(w) for got in found.values() for _, _, w in got["graph"]["links"])
+    graphs = [got["graph"] for got in found.values()]
+    findings.append(
+        f"Between the first {count(NODES)} units, {' and '.join(count(n) for n in strong.values())} links of about "
+        f"{count(len(graphs[0]['links']))} pass more than {say(STRONG, digits=1)} of a unit's difference; the "
+        f"strongest passes {say(most)}."
+    )
+    findings.append(
+        "One unit pushed alone is too weak to measure: the graphs built from it predict "
+        f"{' and '.join(say(g['predicted']) for g in graphs)} nats for the {count(NODES)} together, where pushing "
+        f"them gives {' and '.join(say(g['whole']) for g in graphs)}."
+    )
+    halves = " and ".join(
+        f"{say(got['sizes'][middle]['through'], 'percent')} in {SHORT[name].lower()}" for name, got in found.items()
+    )
+    levels = " and ".join(
+        f"{say(got['sizes'][middle]['second_moved'])} in {SHORT[name].lower()}" for name, got in found.items()
+    )
     sections = [
         export.table(
             "What share of the first half's effect goes through the second half",
-            takeaway="A chain would pass most of it through; the share that does not is carried by units outside "
-            "the circuit.",
+            takeaway=f"At {count(int(middle))} units the second half carries {halves} of what the first half does.",
             read="A row is a circuit cut at its middle layer. Effect: how much likelier replies that show the "
             "behaviour get than the others to the same message. Shares: what is lost of it when the second half, "
             "or as many random units, is held still.",
@@ -199,8 +213,8 @@ def view(where: Path) -> dict:
         ),
         export.table(
             "How far pushing the first half moves the second half",
-            takeaway="Units that feed one another move together: the second half should move well past what random "
-            "units pushed as far give.",
+            takeaway=f"At {count(int(middle))} units the first half moves the second by {levels} of its level; "
+            "random units pushed as far barely move it.",
             read="A row is a circuit cut at its middle layer. The level of the second half is 0 at its units' means "
             "in replies without the behaviour and 1 at their means with it. Last column: its gap between held-out "
             "replies of the two kinds.",
@@ -216,10 +230,12 @@ def view(where: Path) -> dict:
         spans, chain = got["chain"]["layers"], got["chain"]["moved"]
         names = [f"Layers {a} to {b}" for a, b in spans]
         names = [f"Part {n + 1}, {x[0].lower()}{x[1:]}" for n, x in enumerate(names)]
+        cells = [x for row in chain for x in row if x is not None]
         sections.append(
             export.table(
                 f"{SHORT[name]}: how each part of the circuit moves later ones",
-                takeaway="Each cell is how far a later part moves, of its own level, when an earlier part is pushed.",
+                takeaway=f"Pushing an earlier part moves a later one by {say(min(cells))} to {say(max(cells))} of "
+                "its level.",
                 read=f"The first {count(got['chain']['k'])} units sorted by layer and cut in {count(PARTS)} equal "
                 "parts. A row is the part pushed, a column the part read; 1 would bring it to its level in replies "
                 "that show the behaviour.",
@@ -237,26 +253,15 @@ def view(where: Path) -> dict:
 
         strongest = sorted(g["links"], key=lambda link: -abs(link[2]))[:SHOWN]
         sections.append(
-            export.table(
+            export.bars(
                 f"{SHORT[name]}: strongest links between its first {count(len(g['nodes']))} units",
-                takeaway=f"Pushed together they do {say(g['whole'])} nats; the graph predicts {say(g['predicted'])}, "
-                f"and {say(g['alone'])} if no unit passed anything to another.",
-                read="A row is a link from an earlier unit to a later one, the others held still. Passed: how far "
-                "the later unit would move, in its own difference between replies with and without the behaviour. "
-                "Own effect: what pushing a unit alone does.",
-                columns=[
-                    export.column("Passed", digits=3),
-                    export.column("Earlier unit's own effect", unit="nats", digits=3),
-                    export.column("Later unit's own effect", unit="nats", digits=3),
-                ],
-                rows={
-                    f"{called(i)[0].upper()}{called(i)[1:]} to {called(j)}": [
-                        w,
-                        g["nodes"][i]["own"],
-                        g["nodes"][j]["own"],
-                    ]
-                    for i, j, w in strongest
-                },  # fmt: skip
+                takeaway=f"{count(strong[name])} of {count(len(g['links']))} links pass more than "
+                f"{say(STRONG, digits=1)}; the strongest passes {say(max(abs(w) for _, _, w in g['links']))}.",
+                read="A bar is a link from an earlier unit to a later one: how far the later unit moves when the "
+                "earlier is pushed alone and the others held still, in its own difference between replies with and "
+                "without the behaviour.",
+                rows={f"{called(i)[0].upper()}{called(i)[1:]} to {called(j)}": w for i, j, w in strongest},
+                format="number",
             )
         )
     return export.view(MODEL, "Do a circuit's units pass the behaviour to one another?", findings, sections)

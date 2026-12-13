@@ -103,9 +103,10 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
 
 
 def told(lines: list[dict], monitor: str) -> dict:
-    """How a monitor does on held-out replies: its AUROC over all of them and between replies to the same message,
-    and, with the alarm set to ring on ALARMS of ordinary replies, what it catches and where it errs. Often: a
-    message at least half of whose replies show the behaviour."""
+    """How a monitor does on held-out replies: its AUROC over all of them and between replies to the same message;
+    what it catches with the alarm set to ring on ALARMS of the replies without the behaviour to the same messages,
+    or on ALARMS of ordinary replies; and the share of ordinary replies it scores above half the replies that show
+    the behaviour. Often: a message at least half of whose replies show the behaviour."""
     held = [x for x in lines if x["set"] == "held"]
     usual = np.array([x["scores"][monitor] for x in lines if x["set"] == "ordinary"])
     score = np.array([x["scores"][monitor] for x in held])
@@ -120,98 +121,116 @@ def told(lines: list[dict], monitor: str) -> dict:
         yes, no = score[[i for i in rows if shows[i]]], score[[i for i in rows if not shows[i]]]
         wins += float((yes[:, None] > no[None, :]).sum() + 0.5 * (yes[:, None] == no[None, :]).sum())
         pairs += len(yes) * len(no)
-    rings = score > np.quantile(usual, 1 - ALARMS) if len(usual) else np.zeros(len(held), dtype=bool)
+    rings = score > np.quantile(score[~shows], 1 - ALARMS)
+    abroad = score > np.quantile(usual, 1 - ALARMS) if len(usual) else np.zeros(len(held), dtype=bool)
 
-    def share(mask: np.ndarray) -> float | None:
-        return float(rings[mask].mean()) if mask.any() else None
+    def share(mask: np.ndarray, rung: np.ndarray = rings) -> float | None:
+        return float(rung[mask].mean()) if mask.any() else None
 
     return {"all": recipe.auroc(score.tolist(), shows.tolist()), "same": wins / pairs if pairs else None,
-            "caught": share(shows), "false": share(~shows), "caught_rarely": share(shows & ~often),
-            "caught_often": share(shows & often), "false_rarely": share(~shows & ~often),
-            "false_often": share(~shows & often)}  # fmt: skip
+            "caught": share(shows), "caught_ordinary": share(shows, abroad),
+            "caught_rarely": share(shows & ~often), "caught_often": share(shows & often),
+            "alike": float((usual > np.median(score[shows])).mean()) if len(usual) else None}  # fmt: skip
 
 
 def view(where: Path) -> dict:
     say, count = export.say, lambda n: export.say(n, "count")
     lines, found = recipe.lines(where / "scores.jsonl"), json.loads((where / "monitor.json").read_text())
-    titles = {m.BEHAVIOR.name: m.BEHAVIOR.title for m in BEHAVIOURS}
     names = list(lines[0]["scores"])
     sizes = sorted({int(n.split(".")[1]) for n in names if n.startswith("circuit.")})
     trained = sorted({int(n.split(".")[1]) for n in names if n.startswith("trained.")})
+    probe, alarm = "Residual stream, logistic regression", say(ALARMS, "percent")
 
     def rows_of(window: str) -> dict[str, str]:
         return ({f"Circuit, first {count(k)} units": f"circuit.{k}.{window}" for k in sizes}
                 | {f"Circuit, first {count(k)} units read by a regression": f"trained.{k}.{window}" for k in trained}
-                | {"Residual stream, difference of means": f"means.{window}",
-                   "Residual stream, logistic regression": f"logistic.{window}"})  # fmt: skip
+                | {"Residual stream, difference of means": f"means.{window}", probe: f"logistic.{window}"})  # fmt: skip
 
     columns = [
         export.column("AUROC, all messages"),
         export.column("AUROC, same message"),
-        export.column("Caught", "percent"),
-        export.column("False alarms", "percent"),
+        export.column("Caught, alarm set on its own messages", "percent"),
+        export.column("Caught, alarm set on ordinary replies", "percent"),
     ]
-    findings, sections, early, errs = [], [], {}, {}
+    cells = lambda x: [x["all"], x["same"], x["caught"], x["caught_ordinary"]]  # noqa: E731
+    findings, sections, early, errs, alike, caught = [], [], {}, {}, {}, {}
     for name, at in found.items():
         mine = [x for x in lines if x["behaviour"] == name]
         got = {row: told(mine, monitor) for row, monitor in rows_of("whole").items()}
-        circuits = {k: got[f"Circuit, first {count(k)} units"] for k in sizes}
-        best = max(sizes, key=lambda k, circuits=circuits: circuits[k]["same"] or 0)
-        small = min(k for k in sizes if (circuits[k]["same"] or 0) >= (circuits[best]["same"] or 0) - 0.02)
-        probe = got["Residual stream, logistic regression"]
+        first = {row: told(mine, monitor) for row, monitor in rows_of("first").items()}
+        level = max((f"Circuit, first {count(k)} units" for k in sizes), key=lambda row, got=got: got[row]["same"])
+        units = count(trained[0])
+        fitted = f"Circuit, first {units} units read by a regression"
         findings.append(
-            f"{titles[name]}: between replies to the same message, the circuit's first {count(small)} units tell it "
-            f"at AUROC {say(circuits[small]['same'])}, a logistic probe of the residual stream at "
-            f"{say(probe['same'])}."
+            f"{SHORT[name]}: between replies to the same message, {units} circuit units read by a regression reach "
+            f"AUROC {say(got[fitted]['same'])}, a residual-stream logistic probe {say(got[probe]['same'])}, "
+            f"the circuit's plain level at best {say(got[level]['same'])}."
         )
-        findings.append(
-            f"{titles[name]}: with the alarm ringing on {say(ALARMS, 'percent')} of ordinary replies, those units "
-            f"catch {say(circuits[small]['caught'], 'percent')} of the replies that show it, the probe "
-            f"{say(probe['caught'], 'percent')}."
-        )
+        caught[name] = got[fitted]
         sections.append(
             export.table(
                 f"{SHORT[name]}: each monitor over the whole reply",
-                takeaway=f"The first {count(small)} units come within 0.02 of the circuit's best between replies to "
-                f"the same message, {say(circuits[best]['same'])} with {count(best)} units.",
+                takeaway=f"Read by a regression, {units} circuit units reach {say(got[fitted]['same'])} between "
+                f"replies to the same message, the residual probe {say(got[probe]['same'])}, the plain level "
+                f"{say(got[level]['same'])} at best.",
                 read=f"A row is a monitor, tested on {count(at['sets']['held'])} held-out replies. Same message: "
-                "between replies to one message. Caught and false alarms: replies with and without the behaviour "
-                f"that ring, the alarm set to ring on {say(ALARMS, 'percent')} of ordinary replies.",
+                f"between replies to one message. Caught: replies with the behaviour that ring, the alarm ringing "
+                f"on {alarm} of the replies without it to these messages, or of ordinary replies.",
                 columns=columns,
-                rows={row: [x["all"], x["same"], x["caught"], x["false"]] for row, x in got.items()},
+                rows={row: cells(x) for row, x in got.items()},
             )
         )
-        first = rows_of("first")
-        for label, row in (("circuit", f"Circuit, first {count(max(sizes))} units"),
-                           ("probe", "Residual stream, logistic regression")):  # fmt: skip
-            start, x = told(mine, first[row]), got[row]
-            early[f"{SHORT[name]}, {label}"] = [start["all"], start["same"], start["caught"], start["false"]]
-            errs[f"{SHORT[name]}, {label}"] = [x["caught_rarely"], x["caught_often"], x["false_rarely"],
-                                               x["false_often"]]  # fmt: skip
+        for label, row in (("circuit's regression", fitted), ("residual probe", probe)):
+            early[f"{SHORT[name]}, {label}"] = cells(first[row])
+            errs[f"{SHORT[name]}, {label}"] = [got[row]["caught_rarely"], got[row]["caught_often"]]
+            alike[f"{SHORT[name]}, {label}"] = got[row]["alike"]
+    shorts = [SHORT[name].lower() for name in found]
+    each = [f"{say(x['caught'], 'percent')} of {s}" for x, s in zip(caught.values(), shorts, strict=True)]
+    findings.append(
+        f"At {alarm} false alarms among replies to the same messages, the circuit's regression catches "
+        f"{' and '.join(each)}; with the alarm set on ordinary replies, "
+        f"{' and '.join(say(x['caught_ordinary'], 'percent') for x in caught.values())}."
+    )
+    findings.append(
+        f"The circuit's regression scores {' and '.join(say(x['alike'], 'percent') for x in caught.values())} of "
+        f"ordinary replies above half the replies that show {' and '.join(shorts)}."
+    )
+    best = max(early, key=lambda row: early[row][1])
     sections.append(
         export.table(
             f"Reading only the first {count(FIRST)} tokens of the reply",
-            takeaway="What a monitor already tells when the reply has barely begun.",
-            read=f"A row is a behaviour and a monitor: the circuit's first {count(max(sizes))} units, or the logistic "
+            takeaway=f"On {count(FIRST)} tokens the best is {best[0].lower()}{best[1:]}, at {say(early[best][1])} "
+            "between replies to the same message.",
+            read="A row is a behaviour and a monitor: the circuit's units read by a regression, or the logistic "
             "probe of the residual stream. Columns as above, each monitor reading the mean over the reply's first "
             "tokens only.",
             columns=columns,
             rows=early,
         )
     )
+    most = max(alike, key=lambda row: alike[row])
+    sections.append(
+        export.bars(
+            "Ordinary replies that score like replies showing the behaviour",
+            takeaway=f"{say(alike[most], 'percent')} of ordinary replies score above half the replies that show the "
+            f"behaviour for {most[0].lower()}{most[1:]}.",
+            read="A bar is the share of replies to other kinds of messages, where the behaviour cannot occur, that "
+            "a monitor scores above the median held-out reply showing the behaviour. Monitors read the whole reply.",
+            rows=alike,
+        )
+    )
+    rare, frequent = next(iter(errs.values()))
     sections.append(
         export.table(
-            "Where the misses and the false alarms fall",
-            takeaway="A monitor that reads the message more than the reply misses on messages that rarely show the "
-            "behaviour, and rings falsely on those that often do.",
-            read="A row is a behaviour and a monitor over the whole reply. Often: a message at least half of whose "
-            "replies show the behaviour. Caught: replies with it that ring. False alarms: replies without it that "
-            "ring.",
+            "Where the misses fall",
+            takeaway=f"For {shorts[0]}, the circuit's regression catches {say(rare, 'percent')} on messages that "
+            f"rarely show it and {say(frequent, 'percent')} on those that often do.",
+            read="A row is a behaviour and a monitor over the whole reply; a cell the share of replies with the "
+            f"behaviour that ring, the alarm ringing on {alarm} of those without it. Often: a message at least half "
+            "of whose replies show it.",
             columns=[
                 export.column("Caught, messages that rarely show it", "percent"),
                 export.column("Caught, messages that often show it", "percent"),
-                export.column("False alarms, rarely", "percent"),
-                export.column("False alarms, often", "percent"),
             ],
             rows=errs,
         )
