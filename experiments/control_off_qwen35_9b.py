@@ -67,14 +67,21 @@ WAYS: tuple[Spec, ...] = (
     ("push", 1000, 3.0, "both"),
     ("push", 3000, 1.0, "both"),
     ("push", 10000, 1.0, "both"),
+    ("push", 10000, 1.0, "prompt"),
+    ("push", 10000, 1.0, "reply"),
     ("cap", 1000, 0.0, "both"),
+    ("cap", 1000, 0.0, "prompt"),
+    ("cap", 1000, 0.0, "reply"),
     ("cap", 1000, 3.0, "both"),
     ("cap", 10000, 0.0, "both"),
     ("level", 1000, 0.0, "both"),
     ("level", 10000, 0.0, "both"),
     ("random", 1000, 1.0, "both"),
+    ("random", 10000, 1.0, "both"),
+    ("randomcap", 1000, 0.0, "both"),
     ("system", 0, 0.0, "both"),
     ("vector", 1000, 1.0, "both"),
+    ("vector", 1000, 3.0, "both"),
 )
 
 
@@ -125,7 +132,7 @@ def made(model: M.Model, known: P.Known, specs: Sequence[Spec], batch_size: int)
         if kind == "push":
             out[spec] = (C.Way(push=circuit.push(units, -by), at=at), {})
         elif kind == "random":
-            alike = M.like(model, circuit.push(units, -by), circuit.push(circuit.top(k)))
+            alike = M.like(model, circuit.push(units, -by), circuit.push(circuit.top(k), by))
             out[spec] = (C.Way(push=alike, at=at), {})
         elif kind in ("cap", "randomcap"):
             out[spec] = (C.Way(cap=circuit.cap(units, by), at=at), {})
@@ -180,7 +187,7 @@ def study(model: M.Model, module: ModuleType, other: ModuleType, out: Path, batc
     got = {s: json.loads((where / f"{named(s)}.json").read_text()) for s in specs if s not in todo}
     judging, fresh = [], []
     for s in todo:
-        old = RECIPE.get(s[0], "").format(s[1]) if s[2:] in ((0.0, "both"), (1.0, "both")) else ""
+        old = RECIPE.get(s[0], "").format(s[1]) if s[2:] == (float(s[0] != "none"), "both") else ""
         rows = [{k: x[k] for k in KEPT} for x in before if x["condition"] == old and x["prompt"] in elicited]
         if not rows:
             rows, verdicts = written(model, spec, e, held, ways[s][0], batch_size)
