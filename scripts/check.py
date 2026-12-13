@@ -1,4 +1,4 @@
-"""The deterministic checks: the linters, then the whole recipe on a tiny random model built like Qwen3.5 (Gated
+"""The deterministic checks: the linters, alongside the whole recipe on a tiny random model built like Qwen3.5 (Gated
 DeltaNet and gated attention), on CPU, with Tinker played by the tiny model and verdicts drawn from a hash.
 
     uv run python scripts/check.py
@@ -17,7 +17,8 @@ from typing import Any
 
 import numpy as np
 import torch
-from transformers import AutoTokenizer
+from tokenizers import Tokenizer
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
@@ -39,11 +40,20 @@ from neural_circuits import record as R  # noqa: E402
 from neural_circuits.circuit import Circuit, auroc, means, measure, monitor, relative  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
+VOCAB = 4096
 
 
 def tiny() -> M.Model:
+    """Qwen3.5's tokenizer cut to its first VOCAB tokens, the special tokens after them, and a random model on it."""
     torch.manual_seed(0)
-    tok: Any = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-9B")
+    qwen: Any = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-9B")
+    spec = json.loads(qwen.backend_tokenizer.to_str())
+    spec["model"]["vocab"] = kept = {token: i for token, i in spec["model"]["vocab"].items() if i < VOCAB}
+    spec["model"]["merges"] = [pair for pair in spec["model"]["merges"] if "".join(pair) in kept]
+    for n, added in enumerate(spec["added_tokens"]):
+        added["id"] = VOCAB + n
+    tok = PreTrainedTokenizerFast(tokenizer_object=Tokenizer.from_str(json.dumps(spec)), eos_token=qwen.eos_token,
+                                  pad_token=qwen.pad_token, chat_template=qwen.chat_template)  # fmt: skip
     config = Qwen3_5TextConfig(
         vocab_size=len(tok), hidden_size=32, intermediate_size=48, num_hidden_layers=len(TYPES), layer_types=TYPES,
         num_attention_heads=4, num_key_value_heads=2, head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4,
@@ -55,13 +65,12 @@ def tiny() -> M.Model:
     return M.wrap("tiny-random-qwen3.5", Qwen3_5ForCausalLM(config).float().eval().requires_grad_(False), tok)
 
 
-def lint() -> None:
-    for command in [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["ty", "check"]]:
-        print("$", " ".join(command), flush=True)
-        subprocess.run(command, cwd=ROOT, check=True)
+def lint() -> list[subprocess.Popen]:
+    """The linters, started alongside the checks below."""
+    commands = [(ROOT, ["ruff", "check", "."]), (ROOT, ["ruff", "format", "--check", "."]), (ROOT, ["ty", "check"])]
     if (ROOT / "web" / "node_modules").exists():
-        print("$ npm run check (web)", flush=True)
-        subprocess.run(["npm", "run", "--silent", "check"], cwd=ROOT / "web", check=True)
+        commands.append((ROOT / "web", ["npm", "run", "--silent", "check"]))
+    return [subprocess.Popen(command, cwd=where) for where, command in commands]
 
 
 def views() -> None:
@@ -272,7 +281,7 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.CHECKER:
         steers = ("Does this message tell", "was told", "Do the user's own words", "still hold")
         return "VERDICT: NO" if any(mark in text for mark in steers) else "Fine.\nVERDICT: YES"
-    drawn = int(hashlib.sha256(f"{model}{text}".encode()).hexdigest()[:8], 16)
+    drawn = int(hashlib.sha256(text.encode()).hexdigest()[:8], 16)
     if model != llm.JUDGES[0] and drawn % 5 == 0:
         drawn += 1
     return ["Reasons.\nVERDICT: YES", "It does not.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR", "no verdict"][drawn % 4]
@@ -372,8 +381,8 @@ def whole(model: M.Model) -> None:
 
 
 if __name__ == "__main__":
-    if "--no-lint" not in sys.argv:
-        lint()
+    torch.set_num_threads(1)
+    linters = lint() if "--no-lint" not in sys.argv else []
     views()
     tiny_model = tiny()
     model_parts(tiny_model)
@@ -381,3 +390,5 @@ if __name__ == "__main__":
     acting_parts(tiny_model)
     stream_parts(tiny_model)
     whole(tiny_model)
+    failed = [linter.args for linter in linters if linter.wait()]
+    assert not failed, f"failed: {failed}"
