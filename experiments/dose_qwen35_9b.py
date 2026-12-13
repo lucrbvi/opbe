@@ -1,5 +1,5 @@
 """How few units of a behaviour's group, pushed how hard, do what the group does at the least damage, on Qwen3.5-9B,
-for going along with a false claim and for obeying a planted instruction.
+for two behaviours.
 
 A mix gives each unit a dose: how many times its difference between replies with and without the behaviour it is
 pushed by. Two laws are assumed, then tested. The gain of a mix, how much likelier it makes replies with the
@@ -14,7 +14,7 @@ measured; it then writes replies, judged as the recipe's were.
 
     uv run modal run scripts/modal_run.py --experiment dose_qwen35_9b --gpu L40S --batch-size 192
 
-It needs the recipe runs of both behaviours: their elicitation, their circuits and their judged replies.
+It needs both behaviours' recipe runs: elicitation, circuits and judged replies.
 """
 
 import json
