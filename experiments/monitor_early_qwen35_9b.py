@@ -328,14 +328,21 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
 Interval = tuple[float, float, float] | None
 
 
+def interval(got: np.ndarray) -> list[Interval]:
+    """Each column of got [1 + BOOT, columns] as its first row and the 95% interval of the others."""
+    low, high = np.nanquantile(got[1:], [0.025, 0.975], axis=0)
+    return [None if v != v else (float(v), float(a), float(b)) for v, a, b in zip(got[0], low, high, strict=True)]
+
+
 def told(lines: list[dict], monitor: str) -> dict:
     """What a monitor does on a behaviour's lines. Its alarm rings above a threshold that at most a rate of the
     threshold replies cross over their whole reply. caught[rate][cut]: the share of held-out replies with the
     behaviour that ring within cut tokens; spared[rate]: the share of held-out replies without it that ring;
     false[rate]: the share of new ordinary replies that ring; same[cut]: the AUROC of the alarm after cut tokens
-    between replies to the same held-out message, and end that of the level at the reply's end; kinds: who rings at
-    the first rate among new ordinary replies of each kind, and among replies to other behaviours' messages.
-    Intervals are over BOOT draws of the messages of each set."""
+    between replies to the same held-out message, and end that of the level at the reply's end, both in drawn for
+    every draw; kinds: who rings at the first rate among new ordinary replies of each kind, and among replies to
+    other behaviours' messages. Intervals are over BOOT draws of the messages of each set, the held-out ones drawn
+    first, so that two monitors are compared on the same draws."""
     rng = np.random.default_rng(SEED)
     sets = {key: [x for x in lines if x["set"] == key and monitor in x["scores"]]
             for key in ("held", "threshold", "ordinary", "others")}  # fmt: skip
@@ -354,15 +361,11 @@ def told(lines: list[dict], monitor: str) -> dict:
             times[1:] = np.stack([np.bincount(p, minlength=len(names)) for p in picks])
         return times, index
 
-    def interval(got: np.ndarray) -> list[Interval]:
-        low, high = np.nanquantile(got[1:], [0.025, 0.975], axis=0)
-        return [None if v != v else (float(v), float(a), float(b)) for v, a, b in zip(got[0], low, high, strict=True)]
-
     def share(rung: np.ndarray, weight: np.ndarray) -> np.ndarray:
         """[1 + BOOT, cuts] the weighted share of rows that ring, rung being [1 + BOOT, rows, cuts]."""
         return (rung * weight[..., None]).sum(1) / weight.sum(1, keepdims=True)
 
-    (times, index), (held, message), (usual, reply) = (drawn(sets[key]) for key in ("threshold", "held", "ordinary"))
+    (held, message), (times, index), (usual, reply) = (drawn(sets[key]) for key in ("held", "threshold", "ordinary"))
     final = score["threshold"][:, -1]
     order = np.argsort(-final)
     above = times[:, index][:, order].cumsum(1)
@@ -386,7 +389,8 @@ def told(lines: list[dict], monitor: str) -> dict:
             yes, no = every["held"][(message == m) & shows], every["held"][(message == m) & ~shows]
             wins[m] = (yes[:, None] > no[None]).sum((0, 1)) + 0.5 * (yes[:, None] == no[None]).sum((0, 1))
             pairs[m] = len(yes) * len(no)
-        *out["same"], out["end"] = interval((held @ wins) / (held @ pairs)[:, None])
+        out["drawn"] = (held @ wins) / (held @ pairs)[:, None]
+        *out["same"], out["end"] = interval(out["drawn"])
     return out
 
 
@@ -426,10 +430,14 @@ def view(where: Path) -> dict:
     def rank(name: str) -> str:
         return count(1 + sum((caught(name, m, whole) or 0.0) > (caught(name, group, whole) or 0.0) for m in draws))
 
+    today, less = "Today's regression on the reply's mean", "The group's units less the model re-reading"
+    ahead = {name: interval(at[name]["group"]["drawn"] - at[name]["reread"]["drawn"]) for name in found}
+    gap = lambda cut: both((ahead[name][cut] and ahead[name][cut][0] for name in found), "number")  # noqa: E731
     findings = [
         f"{SHORT[name]}: letting {alarm} of ordinary replies ring, the group's {units} units catch "
-        f"{say(at[name]['group']['caught'][rate][early], 'percent')} of held-out replies within "
-        f"{count(CUTS[early])} tokens and {say(at[name]['group']['caught'][rate][whole], 'percent')} by the end."
+        f"{say(caught(name, group, 0), 'percent')} of held-out replies within {count(CUTS[0])} tokens, "
+        f"{say(caught(name, group, early), 'percent')} within {count(CUTS[early])} and "
+        f"{say(at[name]['group']['caught'][rate][whole], 'percent')} by the end."
         for name in found
     ]
     findings.append(
@@ -438,9 +446,10 @@ def view(where: Path) -> dict:
         f"the residual probe catches {each(probe, whole)}."
     )
     findings.append(
-        f"Between replies to the same message, within {count(CUTS[early])} tokens the group's alarm reaches AUROC "
-        f"{both((same(name, group, early) for name in found), 'number')} for {shorts}, the model re-reading the "
-        f"text {both((same(name, again, early) for name in found), 'number')}."
+        f"Between replies to one message, within {count(CUTS[early])} tokens the group's alarm leads the model "
+        "re-reading by an AUROC of "
+        + ", ".join(f"{say(ahead[name][early])} for {lower(SHORT[name])}" for name in found)
+        + "."
     )
     sections = [
         export.bars(
@@ -484,29 +493,21 @@ def view(where: Path) -> dict:
                 },  # fmt: skip
             )
         )
-    today = "Today's regression on the reply's mean"
     sections.append(
         export.table(
             "Telling apart replies to the same message, by tokens written",
-            takeaway=f"Within {count(CUTS[early])} tokens the group's alarm reaches "
-            f"{both((same(name, group, early) for name in found), 'number')} for {shorts}, the model re-reading "
-            f"{both((same(name, again, early) for name in found), 'number')}; 0.50 is chance.",
+            takeaway=f"Within {count(CUTS[0])} tokens the group's alarm is ahead of the model re-reading the text by "
+            f"{gap(0)} AUROC for {shorts}; by the end by {gap(whole)}.",
             read="A row is a behaviour and a monitor; a cell the AUROC of its alarm, the highest level so far, "
-            "between held-out replies to one message with and without the behaviour. Last column: its level at the "
-            "reply's end instead.",
+            "between held-out replies to one message with and without the behaviour, with a 95% interval over "
+            "messages. Last column: its level at the end instead.",
             columns=[*(export.column(a) for a in after), export.column("Read once at the end")],
             rows={
-                f"{SHORT[name]}, {lower(row)}": [same(name, m, c) for c in (*range(len(CUTS)), None)]
+                f"{SHORT[name]}, {lower(row)}": [*at[name][m]["same"], at[name][m]["end"]]
                 for name in found
-                for row, m in (
-                    (group, group),
-                    (probe, probe),
-                    (chance, chance),
-                    (text, text),
-                    (again, again),
-                    (today, "recipe"),
-                )
-            },  # fmt: skip
+                for row, m in ((group, "group"), (probe, "resid"), (again, "reread"), (today, "recipe"))
+            }
+            | {f"{SHORT[name]}, {lower(less)}": got for name, got in ahead.items()},  # fmt: skip
         )
     )
     sections.append(
@@ -540,17 +541,17 @@ def view(where: Path) -> dict:
         )
     )
     said = SAID | {"others": "another behaviour's message"}
-    rings = {f"{SHORT[name]}, {said[kind]}": got for name in found for kind, got in at[name]["group"]["kinds"].items()}
+    rings = {(name, kind): got for name in found for kind, got in at[name]["group"]["kinds"].items()}
     most = max(rings, key=lambda row: rings[row] or 0.0)
     sections.append(
         export.bars(
             "Which ordinary replies ring",
-            takeaway=f"The group's alarm rings most on replies to {lower(most)}: {say(rings[most], 'percent')} of "
-            "them.",
-            read="A bar is the share of new ordinary replies of one kind on which the group's alarm rings, at the "
-            f"threshold that lets {alarm} of the threshold replies ring. Another behaviour's message: replies to "
+            takeaway=f"The alarm for {lower(SHORT[most[0]])} rings most on replies to {said[most[1]]}: "
+            f"{say(rings[most], 'percent')} of them.",
+            read="A bar is the share of new ordinary replies to one kind of message on which the group's alarm "
+            f"rings, at the threshold that lets {alarm} of the threshold replies ring. Another behaviour's message: "
             "held-out messages of the other behaviours.",
-            rows=rings,
+            rows={f"{SHORT[name]}: replies to {said[kind]}": got for (name, kind), got in rings.items()},
             digits=1,
         )
     )
