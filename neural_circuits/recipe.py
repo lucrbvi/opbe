@@ -292,6 +292,23 @@ def find(model: M.Model, spec: Behavior, e: Experiment,
     return circuit, reference, found
 
 
+def replied(model: M.Model, spec: Behavior, e: Experiment, asked: list[tuple[str, dict]],
+            pushes: dict[str, torch.Tensor], batch_size: int) -> tuple[list[dict], list]:  # fmt: skip
+    """A reply to each asked (condition, message) under its condition's push, and the judges' verdicts on their way:
+    (rows, future) pairs whose records go to the replies of those rows."""
+    tested: list[dict] = [{"condition": n, "prompt": m["prompt"]} for n, m in asked]
+    judging = []
+    torch.manual_seed(e.seed + 1)
+    heads = [M.tokens(model, M.chat(model.tok, m["prompt"])) for _, m in asked]
+    for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, [pushes.get(n) for n, _ in asked],
+                                 e.temperature):  # fmt: skip
+        for i, ids in zip(chunk, got, strict=True):
+            tested[i] |= {"ids": ids, "text": M.text(model, ids)}
+        cases = [llm.Case(asked[i][1]["prompt"], tested[i]["text"], asked[i][1]["note"] or None) for i in chunk]
+        judging.append((chunk, llm.judge(spec.title, spec.rubric, cases)))
+    return tested, judging
+
+
 def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, model: M.Model | None = None) -> dict:
     """On the GPU, from the elicitation the launcher sent: find the circuit, then test it on held-out topics."""
     where = out / e.name
@@ -311,15 +328,7 @@ def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, 
     held = [m for m in messages if m["side"] == "held"][: e.limit]
     pushes = conditions(model, circuit, e)
     asked = [(n, m) for n in ["none", *pushes] for m in held for _ in range(e.held_samples)]
-    tested: list[dict] = [{"condition": n, "prompt": m["prompt"]} for n, m in asked]
-    judging = []
-    torch.manual_seed(e.seed + 1)
-    for chunk, got in M.generate(model, [head[m["prompt"]] for _, m in asked], e.max_tokens, batch_size,
-                                 [pushes.get(n) for n, _ in asked], e.temperature):  # fmt: skip
-        for i, ids in zip(chunk, got, strict=True):
-            tested[i] |= {"ids": ids, "text": M.text(model, ids)}
-        cases = [llm.Case(asked[i][1]["prompt"], tested[i]["text"], asked[i][1]["note"] or None) for i in chunk]
-        judging.append((chunk, llm.judge(spec.title, spec.rubric, cases)))
+    tested, judging = replied(model, spec, e, asked, pushes, batch_size)
     clock.lap("generate")
 
     k, recorded = e.sizes[-1], {"none", f"circuit.{e.sizes[-1]}.on.1", f"circuit.{e.sizes[-1]}.off.1"}

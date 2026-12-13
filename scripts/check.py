@@ -11,6 +11,7 @@ import sys
 import tempfile
 from collections import Counter
 from contextlib import nullcontext
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -25,12 +26,16 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
+    dose_qwen35_9b,
+    edges_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
+    monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
+from neural_circuits import probe as P  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
 from neural_circuits.circuit import Circuit, measure, monitor, relative  # noqa: E402
 
@@ -220,6 +225,49 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     return ["Reasons.\nVERDICT: YES", "It does not.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR", "no verdict"][drawn % 4]
 
 
+def probe_parts(model: M.Model, out: Path) -> None:
+    """Holding units still, the gradient of such a read against a nudge, and its split into paths, under both rules."""
+    known = P.known(model, sycophancy_written_qwen35_9b, out)
+    rows, circuit = P.some(known.rows["held"], 16, 0, mixed=True), known.circuit
+    nodes = np.sort(circuit.top(40))
+    push, free = circuit.push(nodes), torch.zeros(model.n_units, dtype=torch.bool)
+    free[torch.as_tensor(nodes)] = True
+    plain, moved = P.read(model, rows, 4).logp, P.read(model, rows, 4, push=push)
+    pushed = moved.logp
+    assert torch.allclose(moved.clean, plain, atol=1e-3) and not torch.allclose(pushed, plain, atol=1e-3), "the copy"
+    assert torch.allclose(P.read(model, rows, 4, push=push, free=free | True).logp, pushed, atol=1e-3), "holding none"
+    assert torch.allclose(P.read(model, rows, 4, push=push, free=free & False).logp, plain, atol=1e-3), "holding all"
+    with M.relp(model):
+        assert torch.allclose(P.read(model, rows, 4, push=push).logp, pushed, atol=1e-3), "RelP changes the values"
+    for relp in (False, True):
+        slope = P.slope(model, rows, push=push, free=free, relp=relp)
+        link, straight = P.paths(model, rows, nodes, push=push, relp=relp)
+        assert not slope[~free].any() and not torch.tril(link).any(), "a gradient outside the free units"
+        gap = (straight + link.sum(1) - slope[free]).abs().max()
+        assert float(gap) < 1e-4 * float(slope.abs().max()), "the paths do not add up to the gradient"
+    slope = P.slope(model, rows, push=push, free=free)
+    nudge = torch.zeros(model.n_units)
+    nudge[int(slope.abs().argmax())] = 1e-3
+    ends = [P.contrast(P.read(model, rows, 4, push=push + sign * nudge, free=free).logp, rows) for sign in (1, -1)]
+    measured = (ends[0] - ends[1]) / 2e-3
+    assert abs(float(slope.abs().max()) - abs(measured)) < 0.05 * abs(measured) + 0.02, "the held gradient and a nudge"
+    one = [replace(rows[1], weight=1.0)]
+    scored = P.scores(model, rows[:3], nodes)[1]
+    assert torch.allclose(scored, P.slope(model, one)[free], atol=1e-4 * float(scored.abs().max())), "scores"
+    print("probe: ok")
+
+
+def on_top(model: M.Model, out: Path) -> None:
+    """The experiments that start from the recipe's runs, each small and through its view."""
+    probe_parts(model, out)
+    monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
+    edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
+    dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
+    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b):
+        found = export.problems(module.view(out / module.__name__.split(".")[-1]))
+        assert not found, found
+
+
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
@@ -230,7 +278,7 @@ def whole(model: M.Model) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             for module in (sycophancy_written_qwen35_9b, french_written_qwen35_9b, injection_written_qwen35_9b):
                 spec = module.BEHAVIOR
-                e = recipe.Experiment(name=f"check_{spec.name}", model=model.id, calls=2, per_call=3, samples=8,
+                e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
                                       sizes=(40,), limit=3)  # fmt: skip
                 where = Path(tmp) / e.name
@@ -266,7 +314,8 @@ def whole(model: M.Model) -> None:
                 assert all(x["fluency"] is not None or not x["ids"] for x in tested)
                 found = export.problems(recipe.view(spec, e, where))
                 assert not found, found
-        assert starts > 0, "no start group was used"
+            assert starts > 0, "no start group was used"
+            on_top(model, Path(tmp))
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")
