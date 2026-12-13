@@ -30,14 +30,15 @@ from experiments import (  # noqa: E402
     edges_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
+    monitor_early_qwen35_9b,
     monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import export, llm, recipe  # noqa: E402
+from neural_circuits import export, llm, recipe, stream  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
-from neural_circuits.circuit import Circuit, measure, monitor, relative  # noqa: E402
+from neural_circuits.circuit import Circuit, auroc, means, measure, monitor, relative  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 
@@ -186,6 +187,32 @@ def circuit_parts(model: M.Model) -> None:
     print("circuit: ok")
 
 
+def stream_parts(model: M.Model) -> None:
+    """Replies read token by token against the same replies read whole, and a probe fitted on a planted signal."""
+    heads = [head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
+    replies = [r[:n] for r, n in zip(reply(model, heads), (6, 3, 1), strict=True)]
+    rows = [P.Row("", h, r, "", None, 0.0, n) for n, (h, r) in enumerate(zip(heads, replies, strict=True))]
+    units = np.array([3, 40, 41, 100, 200, 319])
+    got = stream.read(model, rows, 2, units, layer=2)
+    assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.units[~got.mask].any() and not got.resid[~got.mask].any()
+    mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
+    assert torch.allclose(mean(got.units), means(model, heads, replies, units, 2), atol=2e-3), "units by token"
+    assert torch.allclose(mean(got.resid), P.read(model, rows, 2, after=[2]).resid[0][:, 0], atol=1e-2), "the stream"
+
+    n, tokens, drawn = 400, 24, torch.Generator().manual_seed(0)
+    x, shows = torch.randn(n, tokens, 8, generator=drawn), torch.arange(n) % 2 == 1
+    mask = torch.arange(tokens)[None] < torch.randint(12, tokens + 1, (n,), generator=drawn)[:, None]
+    x[shows, 8:12, 0] += 3.0
+    x *= mask[..., None]
+    probe = stream.fit(x[:300].half(), mask[:300], shows[:300].float(), list(range(300)), window=4)
+    level = stream.level(probe, x[300:], mask[300:])
+    assert torch.equal(level[:, 0], ((x[300:, 0] - probe.mean) / probe.spread) @ probe.weights), "the first level"
+    rung = stream.alarm(level, mask[300:], (8, 12, None))
+    told = [auroc(rung[:, c].tolist(), shows[300:].tolist()) or 0.0 for c in range(3)]
+    assert told[0] < 0.7 and min(told[1:]) > 0.95 and bool((rung[:, 1] <= rung[:, 2]).all()), told
+    print("stream: ok")
+
+
 class Tiny:
     """Tinker's model studied, played by the tiny model."""
 
@@ -263,7 +290,9 @@ def on_top(model: M.Model, out: Path) -> None:
     monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
-    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b):
+    monitor_early_qwen35_9b.elicit(out, monitor_early_qwen35_9b.DOMAINS[:3], per_call=3, max_tokens=6)
+    monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
+    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b, monitor_early_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
@@ -328,4 +357,5 @@ if __name__ == "__main__":
     tiny_model = tiny()
     model_parts(tiny_model)
     circuit_parts(tiny_model)
+    stream_parts(tiny_model)
     whole(tiny_model)
