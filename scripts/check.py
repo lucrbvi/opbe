@@ -313,10 +313,10 @@ def on_top(model: M.Model, out: Path) -> None:
     monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
-    ways = [(kind, k, by, at) for kind, k, by in (("none", 0, 0.0), ("push", 40, 1.0), ("push", 80, 2.0),
-            ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 40, 1.0), ("randomcap", 40, -1.0), ("system", 0, 0.0),
-            ("vector", 40, 1.0))
-            for at in (("both", "prompt", "reply") if kind == "cap" else ("both",))]  # fmt: skip
+    ways = [(kind, k, by, at) for kind, k, by in (("none", 0, 0.0), ("push", 40, 1.0), ("push", 40, 2.0),
+            ("push", 80, 1.0), ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 80, 1.0), ("randomcap", 40, -1.0),
+            ("system", 0, 0.0), ("vector", 40, 1.0))
+            for at in (("both", "prompt", "reply") if (kind, k) == ("push", 80) else ("both",))]  # fmt: skip
     for given in (ways[:6], ways):
         control_off_qwen35_9b.run("cpu", out, 4, model=model, ways=given, settings={"max_tokens": 6, "held_samples": 2})
     assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)

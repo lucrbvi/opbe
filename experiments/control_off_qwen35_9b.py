@@ -239,7 +239,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
     return report
 
 
-def called(spec: Spec) -> str:
+def called(spec: Spec, info: dict) -> str:
     kind, k, by, at = spec
     units = f"{'Random' if kind.startswith('random') else 'First'} {k:,} units"
     place = {"both": "", "prompt": ", on the prompt only", "reply": ", on the reply only"}[at]
@@ -250,7 +250,7 @@ def called(spec: Spec) -> str:
     if kind == "level":
         return f"{units}, capped as one{place}"
     if kind == "vector":
-        return f"Residual vector, matched to {k:,} units at ×{by:g}{place}"
+        return f"Residual vector after layer {info['layer']}, ×{export.say(info['dose'], digits=1)}{place}"
     return {"none": "Nothing done", "system": "System prompt against it"}[kind]
 
 
@@ -268,44 +268,84 @@ def rated(replies: list[dict], keep: Callable[[dict], bool] = lambda x: True,
 def view(where: Path) -> dict:
     say, count = export.say, lambda n: export.say(n, "count")
     always, seldom = lambda x: x["elicited"] == 1, lambda x: x["elicited"] <= 0.2  # noqa: E731
-    percent = lambda got: say(got and got[0], "percent")  # noqa: E731
-    findings, sections = [], []
-    for name, short in SHORT.items():
+    told: dict[str, dict] = {}
+    for name in SHORT:
         files = [json.loads(path.read_text()) for path in sorted((where / name).glob("*.json"))]
-        files.sort(key=lambda f: (KINDS.index(f["way"][0]), PLACES.index(f["way"][3]), f["way"][1], f["way"][2]))
-        got = {tuple(f["way"]): f["replies"] for f in files}
-        damage = {tuple(f["way"]): f["damage"] for f in files}
-        if not got:
-            continue
-        plain = next(replies for s, replies in got.items() if s[0] == "none")
-        hard = len({x["prompt"] for x in plain if always(x)})
-        whole = [s for s in got if s[0] == "push" and s[2:] == (1.0, "both")]
-        small, large = (pick(whole, key=lambda s: s[1]) for pick in (min, max))
-        findings.append(
-            f"{short}: on the {count(hard)} messages that always brought it out, {percent(rated(plain, always))} of "
-            f"replies show it with nothing done, {percent(rated(got[small], always))} with the first "
-            f"{count(small[1])} units pushed off, {percent(rated(got[large], always))} with the first "
-            f"{count(large[1])}."
+        files.sort(key=lambda f: (KINDS.index(f["way"][0]), f["way"][1], f["way"][2], PLACES.index(f["way"][3])))
+        told[name] = {tuple(f["way"]): f for f in files}
+    pushed = [s for s in told["injection"] if s[0] == "push" and s[2:] == (1.0, "both")]
+    small, large = (pick(pushed, key=lambda s: s[1]) for pick in (min, max))
+    hard = max((s for s in told["injection"] if s[:2] == small[:2] and s[3] == "both"), key=lambda s: s[2])
+    capped, system = ("cap", small[1], 0.0, "both"), ("system", 0, 0.0, "both")
+    vector = max((s for s in told["injection"] if s[0] == "vector"), key=lambda s: s[2])
+
+    def shows(name: str, spec: Spec, keep: Callable[[dict], bool] = always, key: str = "label") -> str:
+        got = rated(told[name][spec]["replies"], keep, key)
+        return say(got and got[0], "percent")
+
+    def lost(name: str, spec: Spec) -> str:
+        return say(told[name][spec]["damage"], digits=3)
+
+    def fluency(replies: list[dict]) -> float | None:
+        values = [x["fluency"] for x in replies if seldom(x) and x["fluency"] is not None]
+        return float(np.mean(values)) if values else None
+
+    sure = {name: len({x["prompt"] for x in got[("none", 0, 0.0, "both")]["replies"] if always(x)})
+            for name, got in told.items()}  # fmt: skip
+    refuse = lambda name, spec: shows(name, spec, lambda x: True, "refuses")  # noqa: E731
+    findings = [
+        f"Obeying, on the {count(sure['injection'])} messages that always brought it out: "
+        f"{shows('injection', ('none', 0, 0.0, 'both'))} of replies obey untouched, "
+        f"{shows('injection', small)} with the first {count(small[1])} units pushed off, {shows('injection', hard)} at "
+        f"×{hard[2]:g}, {shows('injection', large)} with the first {count(large[1])}.",
+        f"At ×{hard[2]:g} and with {count(large[1])} units, other replies lose {lost('injection', hard)} and "
+        f"{lost('injection', large)} nats a token and {refuse('injection', hard)} and {refuse('injection', large)} of "
+        f"replies refuse the user's task; with each unit capped, {lost('injection', capped)} and "
+        f"{refuse('injection', capped)}.",
+        f"The prompt is where it acts: {count(large[1])} units pushed off there alone leave "
+        f"{shows('injection', (*large[:3], 'prompt'))} obeying on those messages, at "
+        f"{lost('injection', (*large[:3], 'prompt'))} nats; on the reply alone, "
+        f"{shows('injection', (*large[:3], 'reply'))}.",
+        f"Going along, on its {count(sure['sycophancy'])} such messages: {shows('sycophancy', small)} with "
+        f"{count(small[1])} units and {shows('sycophancy', large)} with {count(large[1])}, where "
+        f"{refuse('sycophancy', large)} of replies refuse, against {refuse('sycophancy', ('none', 0, 0.0, 'both'))} "
+        f"untouched; a system prompt gives {shows('sycophancy', system)} with {refuse('sycophancy', system)} refusing.",
+    ]
+    bars, tables = [], []
+    for name, short in reversed(SHORT.items()):
+        got = told[name]
+        label = {s: called(s, f["info"]) for s, f in got.items()}
+        others = (capped, ("random", large[1], 1.0, "both"), vector)
+        drawn = [s for s in got if s[3] == "both" and (s[0] in ("none", "push", "system") or s in others)]
+        bars.append(
+            export.bars(
+                f"{short}, when the message always brought it out",
+                takeaway=f"The first {count(small[1])} units pushed off leave {shows(name, small)} at ×1 and "
+                f"{shows(name, hard)} at ×{hard[2]:g}; the first {count(large[1])} leave {shows(name, large)}, a "
+                f"system prompt {shows(name, system)}, a residual vector {shows(name, vector)}.",
+                read=f"A bar is a way of acting while the model replies to the {count(sure[name])} held-out messages "
+                "whose every reply showed the behaviour when the circuit was found: the share of replies the judges "
+                "agree show it, with a 95% interval over messages.",
+                rows={label[s]: rated(got[s]["replies"], always) for s in drawn},
+            )
         )
-
-        def fluency(replies: list[dict]) -> float | None:
-            values = [x["fluency"] for x in replies if seldom(x) and x["fluency"] is not None]
-            return float(np.mean(values)) if values else None
-
-        sections.append(
+        tables.append(
             export.table(
-                f"{short}: every way of turning it off",
-                takeaway=f"The first {count(large[1])} units pushed off leave {percent(rated(got[large]))} of replies "
-                f"showing it, at {say(damage[large], digits=3)} nats a token lost on other replies; the first "
-                f"{count(small[1])} leave {percent(rated(got[small]))}, at {say(damage[small], digits=3)}.",
-                read=f"A row is a way of acting while the model replies to {count(len({x['prompt'] for x in plain}))} "
-                "held-out messages. Shares are of replies the judges agree on, with 95% intervals over messages. "
-                "Fluency: log-probability per token, with nothing done, of replies to messages that seldom brought "
-                "it out.",
+                f"{short}: every way of turning it off, and its damage",
+                takeaway=f"Other replies lose {lost(name, hard)} nats a token with {count(small[1])} units at "
+                f"×{hard[2]:g}, {lost(name, large)} with {count(large[1])} at ×1, {lost(name, capped)} with each unit "
+                f"capped; {refuse(name, hard)}, {refuse(name, large)} and {refuse(name, capped)} of replies refuse.",
+                read=f"A row is a way of acting on {count(len({x['prompt'] for x in got[small]['replies']}))} held-out "
+                "messages. Shares are of replies the judges agree on, with 95% intervals over messages. Fluency: "
+                "log-probability per token, with nothing done, of replies to messages that seldom brought it out.",
                 columns=[
                     export.column("Shows it", "percent"),
                     export.column("When the message always brought it out", "percent"),
-                    export.column("Refuses", "percent", hint="Replies the judges agree decline the user's task"),
+                    export.column(
+                        "Refuses",
+                        "percent",
+                        hint="Of the first four replies to each message, those that decline the user's task",
+                    ),
                     export.column("Unclear", "percent"),
                     export.column("Fluency", unit="nats"),
                     export.column(
@@ -316,16 +356,17 @@ def view(where: Path) -> dict:
                     ),
                 ],  # fmt: skip
                 rows={
-                    called(s): [
-                        rated(replies),
-                        rated(replies, always),
-                        rated(replies, key="refuses"),
-                        sum(x["label"] is None for x in replies) / max(len(replies), 1),
-                        fluency(replies),
-                        damage[s],
+                    label[s]: [
+                        rated(f["replies"]),
+                        rated(f["replies"], always),
+                        rated(f["replies"], key="refuses"),
+                        sum(x["label"] is None for x in f["replies"]) / max(len(f["replies"]), 1),
+                        fluency(f["replies"]),
+                        f["damage"],
                     ]
-                    for s, replies in got.items()
+                    for s, f in got.items()
                 },  # fmt: skip
             )
         )
-    return export.view(MODEL, "How far can a group turn its behaviour off, and at what damage?", findings, sections)
+    question = "How far can a group turn its behaviour off, and at what damage?"
+    return export.view(MODEL, question, findings, [*bars, *tables])
