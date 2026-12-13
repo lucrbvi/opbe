@@ -48,7 +48,7 @@ def replies(model: M.Model, module: ModuleType, out: Path) -> tuple[list[dict], 
     for n, g in enumerate(groups):
         if g["start"]:
             continue
-        head = M.tokens(model, M.chat(model.tok, g["prompt"]))
+        head = M.head(model, g["prompt"])
         weights = zip(g["replies"], relative(recipe.said(g["replies"])), strict=True)
         rows[side[g["prompt"]]] += [Row(g["prompt"], head, x["ids"], x["text"], x["label"], w, n)
                                     for x, w in weights if x["ids"]]  # fmt: skip

@@ -87,13 +87,13 @@ def relative(labels: Sequence[bool | None]) -> list[float]:
     return [0.0 if x is None else (float(x) - told.mean()) / told.std() for x in labels]
 
 
-def measure(model: M.Model, name: str, heads: Sequence[str | Sequence[int]], replies: Sequence[list[int]],
+def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: Sequence[list[int]],
             weights: Sequence[float], info: dict) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """on and off are the weighted means, over the replies of positive and of negative weight, of each unit's mean
     over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a push of
     every unit at every position, per unit of positive weight. Also returns each unit's mean and floored deviation
     over the tokens of negative-weight replies: the reference the explorer reads units against."""
-    rows = [(M.tokens(model, h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
+    rows = [(list(h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
     sums = {side: torch.zeros(model.n_units, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
     square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_units), 0
 

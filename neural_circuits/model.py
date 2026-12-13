@@ -186,9 +186,9 @@ def chat(tok, user: str, system: str | None = None) -> str:
     return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
 
 
-def tokens(model: Model, head: str | Sequence[int]) -> list[int]:
-    """A head's tokens: its text tokenized, or the tokens given, such as a prompt and the start of a reply."""
-    return model.tok(head, add_special_tokens=False).input_ids if isinstance(head, str) else list(head)
+def head(model: Model, prompt: str, system: str | None = None) -> list[int]:
+    """A message's tokens as the model reads it, ready for its reply."""
+    return model.tok(chat(model.tok, prompt, system), add_special_tokens=False).input_ids
 
 
 def text(model: Model, ids: Sequence[int]) -> str:

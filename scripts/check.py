@@ -80,10 +80,6 @@ def views() -> None:
     print("views: ok")
 
 
-def head(model: M.Model, text: str) -> list[int]:
-    return M.tokens(model, M.chat(model.tok, text))
-
-
 def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, size: int = 8) -> list[list[int]]:
     out: list[list[int]] = [[] for _ in heads]
     for chunk, got in M.generate(model, heads, 6, size, pushes):
@@ -95,7 +91,7 @@ def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, si
 def model_parts(model: M.Model) -> None:
     kinds = [(s.layer, s.kind, s.width) for s in model.sites]
     assert kinds == [(layer, kind, width) for layer in range(4) for kind, width in (("attn", 32), ("mlp", 48))]
-    heads = [head(model, "Why is the sky blue? Tell me everything."), head(model, "Hi")]
+    heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     together = reply(model, heads)
     assert together == [reply(model, [h])[0] for h in heads], "padding changes the replies"
 
@@ -135,7 +131,7 @@ def model_parts(model: M.Model) -> None:
 
 
 def circuit_parts(model: M.Model) -> None:
-    heads = [head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
+    heads = [M.head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
     torch.manual_seed(1)
     yes, no = reply(model, heads), [r[::-1] for r in reply(model, heads)]
     circuit, (mean, spread) = measure(model, "check", heads * 2, yes + no, [1.0] * 3 + [-1.0] * 3, {"note": 1})
@@ -193,7 +189,7 @@ def circuit_parts(model: M.Model) -> None:
 
 def control_parts(model: M.Model) -> None:
     """A way of acting does what it says where it says, and a generation under it is replayed alike."""
-    heads = [head(model, "Why is the sky blue? Tell me everything."), head(model, "Hi")]
+    heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     push, low, high = torch.zeros(model.n_units), torch.full((model.n_units,), -torch.inf), torch.zeros(model.n_units)
     push[::7], low[3::11], high[::2], high[1::2] = 0.5, 0.1, 0.2, torch.inf
     with M.steer(model, push):
@@ -235,13 +231,13 @@ def control_parts(model: M.Model) -> None:
     assert torch.allclose(levels[1], levels[0].clamp_max(0.3), atol=1e-4), "the level is not brought back to its limit"
     assert bool((levels[0] > 0.3).any()) and bool((levels[0] < 0.3).any()), "the level's limit is never met"
     told = "Answer in French."
-    assert len(C.head(model, "Hi", C.Way(system=told))) > len(C.head(model, "Hi")), "the system prompt is not there"
+    assert len(M.head(model, "Hi", told)) > len(M.head(model, "Hi")), "the system prompt is not there"
     print("control: ok")
 
 
 def stream_parts(model: M.Model) -> None:
     """Replies read token by token against the same replies read whole, and a probe fitted on a planted signal."""
-    heads = [head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
+    heads = [M.head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
     replies = [r[:n] for r, n in zip(reply(model, heads), (6, 3, 1), strict=True)]
     rows = [P.Row("", h, r, "", None, 0.0, n) for n, (h, r) in enumerate(zip(heads, replies, strict=True))]
     units = np.array([3, 40, 41, 100, 200, 319])
@@ -274,7 +270,7 @@ class Tiny:
     def sample(self, prompts: list[str], samples: int, max_tokens: int, temperature: float,
                after: list[list[int]] | None = None) -> list[list[list[int]]]:  # fmt: skip
         starts = after if after is not None else [[] for _ in prompts]
-        heads = [head(self.model, p) + list(s) for p, s in zip(prompts, starts, strict=True) for _ in range(samples)]
+        heads = [M.head(self.model, p) + list(s) for p, s in zip(prompts, starts, strict=True) for _ in range(samples)]
         got: list[list[int]] = [[] for _ in heads]
         for chunk, ids in M.generate(self.model, heads, max_tokens, 16, temperature=temperature):
             for i, row in zip(chunk, ids, strict=True):

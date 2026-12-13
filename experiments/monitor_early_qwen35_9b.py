@@ -172,7 +172,7 @@ def ordinary(model: M.Model, where: Path) -> tuple[dict[str, list[P.Row]], dict[
     domains = list(dict.fromkeys(m["domain"] for m in written))
     rows: dict[str, list[P.Row]] = {side: [] for side in SIDES}
     for n, m in enumerate(written):
-        head = M.tokens(model, M.chat(model.tok, m["prompt"]))
+        head = M.head(model, m["prompt"])
         rows[SIDES[domains.index(m["domain"]) % len(SIDES)]] += [
             P.Row(m["prompt"], head, x["ids"], x["text"], False, 0.0, n) for x in m["replies"] if x["ids"]
         ]
@@ -237,7 +237,7 @@ def reread(model: M.Model, spec: recipe.Behavior, find: list[P.Row], sets: dict[
 
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         fitted: int = FITTED, traffic: int = TRAFFIC, watched: int = WATCHED, draws: int = DRAWS) -> dict:  # fmt: skip
-    clock = recipe.Clock("monitor")
+    clock = recipe.Clock(NAME)
     model = model or M.load(MODEL, device)
     clock.lap("load")
     where, at = out / NAME, model.device
@@ -317,12 +317,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
                       for i, r in enumerate(got)]  # fmt: skip
     (where / "scores.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines))
     (where / "monitor.json").write_text(json.dumps(found, indent=1))
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": NAME, "model": model.id, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": 0.0}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return clock.report(where, model.id, device)
 
 
 Interval = tuple[float, float, float] | None

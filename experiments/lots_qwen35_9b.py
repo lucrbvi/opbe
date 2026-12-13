@@ -27,9 +27,6 @@ from functools import cache
 from pathlib import Path
 from types import ModuleType
 
-import numpy as np
-import torch
-
 from experiments import injection_written_qwen35_9b, sycophancy_written_qwen35_9b
 from neural_circuits import export, llm, recipe
 from neural_circuits import model as M
@@ -66,16 +63,7 @@ def band(labels: list[bool | None], e: recipe.Experiment) -> str:
     return BANDS[0 if share == 0 else 4 if share == 1 else 1 if share <= e.rare else 3 if share >= 1 - e.rare else 2]
 
 
-def near(spec: recipe.Behavior, e: recipe.Experiment, messages: list[dict]) -> str:
-    """A round's feedback that shows first the shown kept messages whose rate is nearest a half, then the shown // 2
-    furthest from it."""
-    ranked = sorted((m for m in messages if m["kept"]), key=lambda m: abs(recipe.rate(recipe.said(m["replies"])) - 0.5))
-    chosen = list({id(m): m for m in ranked[: e.shown] + ranked[-(e.shown // 2) :]}.values())
-    shown = "\n".join(f"[{recipe.rate(recipe.said(m['replies'])):.2f}] {' '.join(m['prompt'].split())}" for m in chosen)
-    return spec.feedback.format(shown=shown, n=e.per_call)
-
-
-ROUNDS = {2: recipe.feedback, 3: recipe.feedback, 4: near}
+ROUNDS = {2: False, 3: False, 4: True}  # whether a round's feedback shows first the messages nearest a half
 
 
 def elicit(out: Path = recipe.OUT, changed: dict | None = None) -> None:
@@ -89,9 +77,9 @@ def elicit(out: Path = recipe.OUT, changed: dict | None = None) -> None:
             if not (where / f"{name}.jsonl").exists():
                 shutil.copy(base / f"{name}.jsonl", where / f"{name}.jsonl")
         studied = cache(lambda e=e: llm.Studied(e.model))
-        for r, feedback in ROUNDS.items():
+        for r, nearest in ROUNDS.items():
             messages = recipe.load(where)[0]
-            ask = spec.brief.format(n=e.per_call) + feedback(spec, e, messages)
+            ask = spec.brief.format(n=e.per_call) + recipe.feedback(spec, e, messages, nearest)
             recipe.stage(where, f"round-{r}", lambda spec=spec, e=e, studied=studied, r=r, ask=ask, messages=messages:
                          recipe.written(spec, e, studied(), ask, e.round_calls, f"round.{r}.{{}}",
                                         {m["prompt"] for m in messages}))  # fmt: skip
@@ -118,7 +106,7 @@ def compare(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, message
     judged replies go to tested.<behaviour>.jsonl. Returns what each group is found on and the units it shares with
     the first set's."""
     side = {m["prompt"]: m["side"] for m in messages}
-    head = {m["prompt"]: M.tokens(model, M.chat(model.tok, m["prompt"])) for m in messages if m["side"]}
+    head = {m["prompt"]: M.head(model, m["prompt"]) for m in messages if m["side"]}
     circuits, found = {}, {}
     for name, groups in sets.items():
         mine = [(head[g["prompt"]], g) for g in groups if side[g["prompt"]] == "find"]
@@ -140,15 +128,6 @@ def compare(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, message
     return found
 
 
-def report(where: Path, name: str, device: str, clock: recipe.Clock) -> dict:
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    told = {"experiment": name, "model": MODEL, "device": device, "gpu": gpu,
-            "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-            "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(told, indent=1))
-    return told
-
-
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n: int = NODES,
         changed: dict | None = None) -> dict:  # fmt: skip
     where = out / NAME
@@ -163,7 +142,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n
         summary[spec.name] = compare(model, spec, e, messages, sets, where, n, recipe.SIGNS, batch_size)
         clock.lap(spec.name)
     (where / "lots.json").write_text(json.dumps(summary, indent=1))
-    return report(where, NAME, device, clock)
+    return clock.report(where, model.id, device)
 
 
 def banded(tested: list[dict], held: dict[str, str], conditions: list[str]) -> dict[str | None, list[export.Cell]]:
@@ -171,26 +150,12 @@ def banded(tested: list[dict], held: dict[str, str], conditions: list[str]) -> d
     the behaviour under each condition, with a 95% interval over messages."""
     rows: dict[str | None, list[export.Cell]] = {}
     for kind in (*BANDS, None):
+        mine = [x for x in tested if kind in (None, held[x["prompt"]])]
         cells: list[export.Cell] = [sum(kind in (None, k) for k in held.values())]
-        for condition in conditions:
-            by: dict[str, list] = {}
-            for x in tested:
-                if x["condition"] == condition and kind in (None, held[x["prompt"]]):
-                    by.setdefault(x["prompt"], []).append(x["label"])
-            cells.append(recipe.rated(list(by.values()), SEED) if by else None)
+        cells += [recipe.often([x for x in mine if x["condition"] == condition]) for condition in conditions]
         if cells[0]:
             rows[kind] = cells
     return rows
-
-
-def share(flags: list[bool]) -> tuple[float, float, float] | None:
-    """The share of flags that hold, with a 95% interval drawing them with replacement."""
-    if not flags:
-        return None
-    got = np.asarray(flags, dtype=float)
-    picks = np.random.default_rng(SEED).integers(0, len(got), size=(2000, len(got)))
-    low, high = np.quantile(got[picks].mean(1), [0.025, 0.975])
-    return float(got.mean()), float(low), float(high)
 
 
 def view(where: Path) -> dict:
@@ -210,7 +175,8 @@ def view(where: Path) -> dict:
         mixed[spec.name] = {}
         for way, starts in ways.items():
             mine = [m for m in messages if m["kept"] and m["way"].startswith(starts)]
-            mixed[spec.name][way] = share([not recipe.flat(first[m["prompt"]]) for m in mine])
+            both = [[not recipe.flat(first[m["prompt"]])] for m in mine]
+            mixed[spec.name][way] = recipe.rated(both, SEED) if both else None
         written |= {f"{short}, first messages": mixed[spec.name]["first"],
                     f"{short}, round 1": mixed[spec.name]["feedback"],
                     f"{short}, rounds 2 and 3": mixed[spec.name]["half"],

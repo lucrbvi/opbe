@@ -140,7 +140,7 @@ def study(model: M.Model, known: P.Known, where: Path, batch_size: int, clock: r
 
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n: int = NODES, read: int = READ,
         ranked: int = RANKED, linked: int = LINKED, sizes: tuple[int, ...] = SIZES) -> dict:  # fmt: skip
-    clock = recipe.Clock("edges")
+    clock = recipe.Clock("edges_qwen35_9b")
     model = model or M.load(MODEL, device)
     clock.lap("load")
     where = out / "edges_qwen35_9b"
@@ -150,12 +150,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n
         known = P.known(model, module, out)
         found[known.spec.name] = study(model, known, where, batch_size, clock, n, read, ranked, linked, sizes)
     (where / "edges.json").write_text(json.dumps(found, indent=1))
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": "edges_qwen35_9b", "model": model.id, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": 0.0}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return clock.report(where, model.id, device)
 
 
 def view(where: Path) -> dict:

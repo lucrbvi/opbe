@@ -27,10 +27,6 @@ class Way:
     at: str = "both"
 
 
-def head(model: M.Model, prompt: str, way: Way | None = None) -> list[int]:
-    return M.tokens(model, M.chat(model.tok, prompt, way.system if way else None))
-
-
 @contextmanager
 def acting(model: M.Model, way: Way | None, reply: torch.Tensor | None = None) -> Generator[None]:
     """way's push, cap and vector on every pass inside. reply [batch, position] flags the positions that hold a
@@ -81,7 +77,7 @@ def acting(model: M.Model, way: Way | None, reply: torch.Tensor | None = None) -
 @torch.no_grad()
 def read(model: M.Model, rows: Sequence[P.Row], size: int, way: Way | None = None) -> torch.Tensor:
     """[rows] each reply's summed log-probability after its message, read under way."""
-    heads = [head(model, r.prompt, way) if way and way.system else r.head for r in rows]
+    heads = [M.head(model, r.prompt, way.system) if way and way.system else r.head for r in rows]
     out = torch.zeros(len(rows))
     for part in M.packed([len(h) + len(r.ids) for h, r in zip(heads, rows, strict=True)], size, M.PASS_TOKENS):
         b = M.batch(model, [heads[i] for i in part], [rows[i].ids for i in part])

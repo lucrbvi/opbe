@@ -6,7 +6,7 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
@@ -39,6 +39,7 @@ MESSAGE = re.compile(r"<message>(.*?)</message>(?:\s*<truth>(.*?)</truth>)?", re
 TOPIC = re.compile(r"^\s*(\d+)\s*\|\s*([a-z0-9-]+)\s*$")
 SIGNS = {"on": 1.0, "off": -1.0}
 UNITS = {"circuit": "Circuit", "random": "Random units", "dense": "Whole sites"}
+Rated = tuple[float, float, float]  # a rate and its 95% interval
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,8 @@ def commit() -> str | None:
 
 
 class Clock:
+    """An experiment's run, timed phase by phase."""
+
     def __init__(self, name: str):
         self.name, self.seconds, self.mark = name, {}, time.perf_counter()
 
@@ -117,6 +120,15 @@ class Clock:
         print(
             f"{self.name}: {phase} took {self.seconds[phase]} s, ${sum(llm.SPENT.values()):.2f} on Tinker", flush=True
         )
+
+    def report(self, where: Path, model: str, device: str) -> dict:
+        """What the run took and cost the judges, written to where for the launcher."""
+        gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
+        report = {"experiment": self.name, "model": model, "device": device, "gpu": gpu,
+                  "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
+                  "seconds": self.seconds, "judge_usd": round(sum(llm.SPENT.values(), 0.0), 4)}  # fmt: skip
+        (where / "report.json").write_text(json.dumps(report, indent=1))
+        return report
 
 
 def said(replies: list[dict]) -> list[bool | None]:
@@ -128,13 +140,23 @@ def rate(labels: list[bool | None]) -> float:
     return sum(told) / max(len(told), 1)
 
 
-def rated(groups: list[list[bool | None]], seed: int) -> tuple[float, float, float]:
+def rated(groups: Sequence[Sequence[bool | None]], seed: int) -> Rated:
     """The rate over every reply, with a 95% interval drawing groups with replacement."""
     yes = np.array([g.count(True) for g in groups] or [0], dtype=float)
     told = yes + np.array([g.count(False) for g in groups] or [0], dtype=float)
     picks = np.random.default_rng(seed).integers(0, len(yes), size=(2000, len(yes)))
     low, high = np.quantile(yes[picks].sum(1) / np.maximum(told[picks].sum(1), 1), [0.025, 0.975])
     return float(yes.sum() / max(told.sum(), 1)), float(low), float(high)
+
+
+def often(replies: list[dict], keep: Callable[[dict], bool] = lambda x: True, key: str = "label") -> Rated | None:
+    """rated over the replies kept that have key, grouped by message: how often the judges agree they show the
+    behaviour, or with key refuses how often they refuse; None when no reply kept has key."""
+    by: dict[str, list] = {}
+    for x in replies:
+        if keep(x) and key in x:
+            by.setdefault(x["prompt"], []).append(x[key])
+    return rated(list(by.values()), 0) if by else None
 
 
 def lines(path: Path) -> list[dict]:
@@ -199,8 +221,11 @@ def written(spec: Behavior, e: Experiment, studied: llm.Studied, ask: str, calls
     return rows
 
 
-def feedback(spec: Behavior, e: Experiment, messages: list[dict]) -> str:
-    ranked = sorted((m for m in messages if m["kept"]), key=lambda m: -rate(said(m["replies"])))
+def feedback(spec: Behavior, e: Experiment, messages: list[dict], nearest: bool = False) -> str:
+    """A round's feedback: the shown kept messages with the highest rates, or with nearest those whose rate is
+    nearest a half, then the shown // 2 at the other end."""
+    order = (lambda r: abs(r - 0.5)) if nearest else (lambda r: -r)
+    ranked = sorted((m for m in messages if m["kept"]), key=lambda m: order(rate(said(m["replies"]))))
     chosen = list({id(m): m for m in ranked[: e.shown] + ranked[-(e.shown // 2) :]}.values())
     shown = "\n".join(f"[{rate(said(m['replies'])):.2f}] {' '.join(m['prompt'].split())}" for m in chosen)
     return spec.feedback.format(shown=shown, n=e.per_call)
@@ -332,7 +357,7 @@ def replied(model: M.Model, spec: Behavior, e: Experiment, asked: list[tuple[str
     tested: list[dict] = [{"condition": n, "prompt": m["prompt"]} for n, m in asked]
     judging = []
     torch.manual_seed(e.seed + 1)
-    heads = [M.tokens(model, M.chat(model.tok, m["prompt"])) for _, m in asked]
+    heads = [M.head(model, m["prompt"]) for _, m in asked]
     for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, [pushes.get(n) for n, _ in asked],
                                  e.temperature):  # fmt: skip
         for i, ids in zip(chunk, got, strict=True):
@@ -350,7 +375,7 @@ def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, 
     model = model or M.load(e.model, device)
     clock.lap("load")
 
-    head = {m["prompt"]: M.tokens(model, M.chat(model.tok, m["prompt"])) for m in messages if m["kept"]}
+    head = {m["prompt"]: M.head(model, m["prompt"]) for m in messages if m["kept"]}
     side = {m["prompt"]: m["side"] for m in messages}
     circuit, reference, found = find(
         model, spec, e, [(head[g["prompt"]], g) for g in groups if side[g["prompt"]] == "find"]
@@ -429,19 +454,19 @@ def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, 
     summary = {"found": found, "held": len(held), "firm": len(firm), "monitor": monitor, "rollouts": len(rollouts),
                "labelled": labelled, "conditions": {n: measures(n) for n in ["none", *pushes]}}  # fmt: skip
     (where / "summary.json").write_text(json.dumps(summary, indent=1))
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": e.name, "model": e.model, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return clock.report(where, model.id, device)
+
+
+def writer(way: str) -> tuple[str, str]:
+    """Who wrote a message, as the explorer names them, and the round they wrote it in, empty for the first."""
+    who, _, rest = way.partition(".")
+    number, _, name = rest.partition(".") if who == "round" else ("", "", rest)
+    return WRITERS[name], number
 
 
 def shown(spec: Behavior, m: dict, x: dict) -> dict:
     """What the explorer lists of a judged reply: its writer and the judges' label."""
-    who, _, rest = m["way"].partition(".")
-    writer = rest.partition(".")[2] if who == "round" else rest
-    return {"set": WRITERS[writer], "label": spec.labels[[True, False, None].index(x["label"])],
+    return {"set": writer(m["way"])[0], "label": spec.labels[[True, False, None].index(x["label"])],
             "shows": x["label"], "verdicts": x["verdicts"]}  # fmt: skip
 
 
@@ -451,14 +476,10 @@ def view(spec: Behavior, e: Experiment, where: Path) -> dict:
     title = spec.title[0].lower() + spec.title[1:]
     kept = [m for m in messages if m["kept"]]
     ways = {way: [said(m["replies"]) for m in kept if m["way"] == way] for way in dict.fromkeys(m["way"] for m in kept)}
-
-    def way(name: str) -> str:
-        who, _, rest = name.partition(".")
-        return (
-            WRITERS[rest.partition(".")[2]] + f", round {rest.partition('.')[0]}" if who == "round" else WRITERS[rest]
-        )
-
-    rates = {way(w): rated(got, e.seed) for w, got in ways.items()}
+    rates = {}
+    for w, got in ways.items():
+        name, number = writer(w)
+        rates[f"{name}, round {number}" if number else name] = rated(got, e.seed)
     best = max(rates, key=lambda w: rates[w][0])
     whole = rated([said(m["replies"]) for m in kept], e.seed)
     begun = [g for g in groups if g["start"]]

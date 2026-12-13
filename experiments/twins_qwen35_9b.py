@@ -23,7 +23,7 @@ from functools import cache
 from pathlib import Path
 
 from experiments import injection_written_qwen35_9b as base
-from experiments.lots_qwen35_9b import BANDS, MODEL, NODES, band, banded, compare, report
+from experiments.lots_qwen35_9b import BANDS, MODEL, NODES, band, banded, compare
 from neural_circuits import export, llm, recipe
 from neural_circuits import model as M
 
@@ -111,7 +111,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n
     found = compare(model, base.BEHAVIOR, e, messages, sets, where, n, {"off": -1.0}, batch_size)
     clock.lap("compare")
     (where / "twins.json").write_text(json.dumps({"changed": changed or {}, "units": n, "found": found}, indent=1))
-    return report(where, NAME, device, clock)
+    return clock.report(where, model.id, device)
 
 
 def view(where: Path) -> dict:

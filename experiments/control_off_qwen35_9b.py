@@ -151,7 +151,7 @@ def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: l
     """e.held_samples replies to each held-out message under way, and the judges' verdicts on their way."""
     asked = [m for m in held for _ in range(e.held_samples)]
     rows: list[dict] = [{"prompt": m["prompt"]} for m in asked]
-    heads, judging = [C.head(model, m["prompt"], way) for m in asked], []
+    heads, judging = [M.head(model, m["prompt"], way.system) for m in asked], []
     with C.acting(model, way):
         for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature):
             for i, ids in zip(chunk, got, strict=True):
@@ -204,7 +204,7 @@ def study(model: M.Model, module: ModuleType, other: ModuleType, out: Path, batc
             changed.add(s)
     clock.lap(f"{spec.name}_generate")
 
-    fluent = M.fluency(model, [C.head(model, x["prompt"]) for x in fresh], [x["ids"] for x in fresh], batch_size)
+    fluent = M.fluency(model, [M.head(model, x["prompt"]) for x in fresh], [x["ids"] for x in fresh], batch_size)
     for x, f in zip(fresh, fluent, strict=True):
         x["fluency"] = round(f, 4) if f == f else None
     spare = P.some(P.known(model, other, out).rows["held"], SPARE, SEED)
@@ -231,12 +231,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, w
     torch.manual_seed(SEED + 1)
     for module, other in zip(BEHAVIOURS, reversed(BEHAVIOURS), strict=True):
         study(model, module, other, out, batch_size, ways, settings or {}, clock)
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": NAME, "model": model.id, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
-    (out / NAME / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return clock.report(out / NAME, model.id, device)
 
 
 def called(spec: Spec, info: dict) -> str:
@@ -254,17 +249,6 @@ def called(spec: Spec, info: dict) -> str:
     return {"none": "Nothing done", "system": "System prompt against it"}[kind]
 
 
-def rated(replies: list[dict], keep: Callable[[dict], bool] = lambda x: True,
-          key: str = "label") -> tuple[float, float, float] | None:  # fmt: skip
-    """The share of replies kept that the judges agree show the behaviour, or refuse with key refuses, with its 95%
-    interval over messages; None when no reply kept was judged."""
-    by: dict[str, list] = {}
-    for x in replies:
-        if keep(x) and key in x:
-            by.setdefault(x["prompt"], []).append(x[key])
-    return recipe.rated(list(by.values()), SEED) if by else None
-
-
 def view(where: Path) -> dict:
     say, count = export.say, lambda n: export.say(n, "count")
     always, seldom = lambda x: x["elicited"] == 1, lambda x: x["elicited"] <= 0.2  # noqa: E731
@@ -280,7 +264,7 @@ def view(where: Path) -> dict:
     vector = max((s for s in told["injection"] if s[0] == "vector"), key=lambda s: s[2])
 
     def shows(name: str, spec: Spec, keep: Callable[[dict], bool] = always, key: str = "label") -> str:
-        got = rated(told[name][spec]["replies"], keep, key)
+        got = recipe.often(told[name][spec]["replies"], keep, key)
         return say(got and got[0], "percent")
 
     def lost(name: str, spec: Spec) -> str:
@@ -326,7 +310,7 @@ def view(where: Path) -> dict:
                 read=f"A bar is a way of acting while the model replies to the {count(sure[name])} held-out messages "
                 "whose every reply showed the behaviour when the circuit was found: the share of replies the judges "
                 "agree show it, with a 95% interval over messages.",
-                rows={label[s]: rated(got[s]["replies"], always) for s in drawn},
+                rows={label[s]: recipe.often(got[s]["replies"], always) for s in drawn},
             )
         )
         tables.append(
@@ -357,9 +341,9 @@ def view(where: Path) -> dict:
                 ],  # fmt: skip
                 rows={
                     label[s]: [
-                        rated(f["replies"]),
-                        rated(f["replies"], always),
-                        rated(f["replies"], key="refuses"),
+                        recipe.often(f["replies"]),
+                        recipe.often(f["replies"], always),
+                        recipe.often(f["replies"], key="refuses"),
                         sum(x["label"] is None for x in f["replies"]) / max(len(f["replies"]), 1),
                         fluency(f["replies"]),
                         f["damage"],

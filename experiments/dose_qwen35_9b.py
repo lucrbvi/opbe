@@ -26,7 +26,7 @@ import numpy as np
 import torch
 
 from experiments import injection_written_qwen35_9b, sycophancy_written_qwen35_9b
-from neural_circuits import export, llm, recipe
+from neural_circuits import export, recipe
 from neural_circuits import model as M
 from neural_circuits import probe as P
 
@@ -105,15 +105,9 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
     least = min(rows[i]["damage"] for i in enough)
     kept = min((i for i in enough if rows[i]["damage"] <= SPARED * least), key=lambda i: rows[i]["units"])
 
-    def rated(replies: list[dict]) -> tuple[float, float, float]:
-        by: dict[str, list] = {}
-        for x in replies:
-            by.setdefault(x["prompt"], []).append(x["label"])
-        return recipe.rated(list(by.values()), SEED)
-
     before = recipe.lines(out / known.name / "tested.jsonl")
-    judged = {"none": rated([x for x in before if x["condition"] == "none"]),
-              "group": rated([x for x in before if x["condition"] == f"circuit.{n}.on.1"])}  # fmt: skip
+    judged = {"none": recipe.often(before, lambda x: x["condition"] == "none"),
+              "group": recipe.often(before, lambda x: x["condition"] == f"circuit.{n}.on.1")}  # fmt: skip
     if kept:
         asked = [("mix", m) for m in known.messages if m["side"] == "held"][: e.limit]
         asked = [x for x in asked for _ in range(e.held_samples)]
@@ -122,7 +116,7 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
             for i, record in zip(chunk, future.result()[1], strict=True):
                 tested[i] |= record
         (where / f"tested.{name}.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tested))
-        judged["mix"] = rated(tested)
+        judged["mix"] = recipe.often(tested)
         clock.lap(f"{name}_judged")
     pushed = listed[kept] > 0
     return {"group": n, "found": len(found), "seen": len(seen), "held": len(held), "spare": len(spare),
@@ -132,7 +126,7 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
 
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n: int = NODES,
         sizes: tuple[int, ...] = SIZES, settings: dict | None = None) -> dict:  # fmt: skip
-    clock = recipe.Clock("dose")
+    clock = recipe.Clock("dose_qwen35_9b")
     model = model or M.load(MODEL, device)
     clock.lap("load")
     where = out / "dose_qwen35_9b"
@@ -142,12 +136,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n
         got = study(model, module, P.known(model, other, out), out, where, batch_size, clock, n, sizes, settings or {})
         found[module.BEHAVIOR.name] = got
     (where / "dose.json").write_text(json.dumps(found, indent=1))
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": "dose_qwen35_9b", "model": model.id, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return clock.report(where, model.id, device)
 
 
 def view(where: Path) -> dict:

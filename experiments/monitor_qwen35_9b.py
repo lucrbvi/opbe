@@ -67,7 +67,7 @@ def monitors(known: P.Known, fit: P.Read, rows: list[P.Row], reads: dict[str, P.
 
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, sizes: tuple[int, ...] = SIZES,
         trained: tuple[int, ...] = TRAINED, fitted: int = FITTED, traffic: int = TRAFFIC) -> dict:  # fmt: skip
-    clock = recipe.Clock("monitor")
+    clock = recipe.Clock("monitor_qwen35_9b")
     model = model or M.load(MODEL, device)
     clock.lap("load")
     where = out / "monitor_qwen35_9b"
@@ -94,12 +94,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, s
         clock.lap(name)
     (where / "scores.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in lines))
     (where / "monitor.json").write_text(json.dumps(found, indent=1))
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": "monitor_qwen35_9b", "model": model.id, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": 0.0}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return clock.report(where, model.id, device)
 
 
 def told(lines: list[dict], monitor: str) -> dict:

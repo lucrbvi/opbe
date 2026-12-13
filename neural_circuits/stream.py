@@ -153,7 +153,7 @@ def end(level: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
 def yes_no(model: M.Model, texts: Sequence[str], size: int) -> list[float]:
     """How much likelier Yes is than No as the model's first word in answer to each text: the gap of their logits."""
     yes, no = (model.tok(word, add_special_tokens=False).input_ids[0] for word in ("Yes", "No"))
-    heads = [M.tokens(model, M.chat(model.tok, t)) for t in texts]
+    heads = [M.head(model, t) for t in texts]
     out, stack = torch.zeros(len(texts)), decoder_stack(model.lm)
     for part in M.packed([len(h) for h in heads], size, M.PASS_TOKENS):
         b = M.batch(model, [heads[i] for i in part])
