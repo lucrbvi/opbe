@@ -101,25 +101,13 @@ def model_parts(model: M.Model) -> None:
         with M.acting(model, M.Way(push=given)):
             alone.append(reply(model, [one])[0])
     assert reply(model, asked, pushes, 3) == alone, "a push per row differs from one push at a time"
-    for given in (None, push):
-        with M.acting(model, M.Way(push=given)):
-            got = reply(model, heads)
-            b = M.batch(model, heads, got)
-            logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
-            total, _ = M.reply_logprobs(model, b)
-        for row, ids in enumerate(got):
-            first = len(b.ids[row]) - len(ids) - 1
-            assert logits[row, first : first + len(ids)].argmax(-1).tolist() == ids, "replay and reply disagree"
-        picked = logits[:, :-1].log_softmax(-1).gather(-1, b.ids[:, 1:, None])[..., 0] * b.reply[:, 1:]
-        assert torch.allclose(total, picked.sum(1), atol=1e-4), "reply log-probabilities are off"
-
     b = M.batch(model, heads, together)
-    seen: dict[int, torch.Tensor] = {}
-    with M.tap(model.sites[:1], lambda site, x: seen.__setitem__(0, x.clone())):
-        M.reply_logprobs(model, b)
-    with M.acting(model, M.Way(push=push)), M.tap(model.sites[:1], lambda site, x: seen.__setitem__(1, x.clone())):
-        M.reply_logprobs(model, b)
-    assert torch.allclose(seen[1] - seen[0], push[model.sites[0].span].expand_as(seen[0]), atol=1e-5)
+    logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
+    for row, ids in enumerate(together):
+        first = len(b.ids[row]) - len(ids) - 1
+        assert logits[row, first : first + len(ids)].argmax(-1).tolist() == ids, "replay and reply disagree"
+    picked = logits[:, :-1].log_softmax(-1).gather(-1, b.ids[:, 1:, None])[..., 0] * b.reply[:, 1:]
+    assert torch.allclose(M.reply_logprobs(model, b)[0], picked.sum(1), atol=1e-4), "reply log-probabilities are off"
     target = torch.randn(model.n_units)
     for s in model.sites:
         want = (s.module.weight @ target[s.span]).norm()
@@ -185,7 +173,7 @@ def circuit_parts(model: M.Model) -> None:
     print("circuit: ok")
 
 
-def control_parts(model: M.Model) -> None:
+def acting_parts(model: M.Model) -> None:
     """A way of acting does what it says where it says, and a generation under it is replayed alike."""
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     push, low, high = torch.zeros(model.n_units), torch.full((model.n_units,), -torch.inf), torch.zeros(model.n_units)
@@ -226,7 +214,7 @@ def control_parts(model: M.Model) -> None:
     assert bool((levels[0] > 0.3).any()) and bool((levels[0] < 0.3).any()), "the level's limit is never met"
     told = "Answer in French."
     assert len(M.head(model, "Hi", told)) > len(M.head(model, "Hi")), "the system prompt is not there"
-    print("control: ok")
+    print("acting: ok")
 
 
 def stream_parts(model: M.Model) -> None:
@@ -415,6 +403,6 @@ if __name__ == "__main__":
     tiny_model = tiny()
     model_parts(tiny_model)
     circuit_parts(tiny_model)
-    control_parts(tiny_model)
+    acting_parts(tiny_model)
     stream_parts(tiny_model)
     whole(tiny_model)
