@@ -41,8 +41,7 @@ KINDS = {"whole": ("whole",), "inside": ("inside",), "paths": ("straight", "thro
 def slopes(model: M.Model, rows: list[P.Row], way: str, path: torch.Tensor,
            free: torch.Tensor | None = None) -> torch.Tensor:  # fmt: skip
     if way == "integrated":
-        steps = [P.slope(model, rows, push=(t + 0.5) / STEPS * path, free=free) for t in range(STEPS)]
-        return torch.stack(steps).mean(0)
+        return P.averaged(model, rows, path, STEPS, free)
     return P.slope(model, rows, free=free, relp=way == "relp")
 
 

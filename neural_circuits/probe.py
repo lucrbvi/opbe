@@ -211,6 +211,13 @@ def slope(model: M.Model, rows: Sequence[Row], *, push: torch.Tensor | None = No
     return (total / sum(max(r.weight, 0.0) for r in rows)).float()
 
 
+def averaged(model: M.Model, rows: Sequence[Row], path: torch.Tensor, steps: int,
+             free: torch.Tensor | None = None) -> torch.Tensor:  # fmt: skip
+    """slope's gradient averaged at steps points along path, from nothing pushed to all of it: times a unit's part
+    of path, the unit's integrated gradient."""
+    return torch.stack([slope(model, rows, push=(t + 0.5) / steps * path, free=free) for t in range(steps)]).mean(0)
+
+
 def paths(model: M.Model, rows: Sequence[Row], nodes: np.ndarray, *, push: torch.Tensor | None = None,
           relp: bool = False) -> tuple[torch.Tensor, torch.Tensor]:  # fmt: skip
     """How slope's gradient, with only nodes free, splits by the first step it takes. link[i, j] is the part of node

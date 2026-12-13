@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
+    dose_qwen35_9b,
     edges_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
@@ -259,7 +260,8 @@ def on_top(model: M.Model, out: Path) -> None:
     probe_parts(model, out)
     monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
-    for module in (monitor_qwen35_9b, edges_qwen35_9b):
+    dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
+    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
