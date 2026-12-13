@@ -232,7 +232,9 @@ def probe_parts(model: M.Model, out: Path) -> None:
     nodes = np.sort(circuit.top(40))
     push, free = circuit.push(nodes), torch.zeros(model.n_units, dtype=torch.bool)
     free[torch.as_tensor(nodes)] = True
-    plain, pushed = P.read(model, rows, 4).logp, P.read(model, rows, 4, push=push).logp
+    plain, moved = P.read(model, rows, 4).logp, P.read(model, rows, 4, push=push)
+    pushed = moved.logp
+    assert torch.allclose(moved.clean, plain, atol=1e-3) and not torch.allclose(pushed, plain, atol=1e-3), "the copy"
     assert torch.allclose(P.read(model, rows, 4, push=push, free=free | True).logp, pushed, atol=1e-3), "holding none"
     assert torch.allclose(P.read(model, rows, 4, push=push, free=free & False).logp, plain, atol=1e-3), "holding all"
     with M.relp(model):

@@ -71,7 +71,6 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
     listed = [np.ones(n), *{np.count_nonzero(m): m for m in [*near, path[-1]]}.values()]
 
     held, spare = P.some(known.rows["held"], READ, SEED, mixed=True), P.some(other.rows["held"], SPARE, SEED)
-    plain, quiet = P.contrast(P.read(model, held, batch_size).logp, held), P.read(model, spare, batch_size)
 
     def push(doses: np.ndarray, times: float = 1.0) -> torch.Tensor:
         vector = torch.zeros(model.n_units)
@@ -79,9 +78,8 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
         return vector
 
     def measured(doses: np.ndarray, times: float) -> tuple[float, float]:
-        gained = P.contrast(P.read(model, held, batch_size, push=push(doses, times)).logp, held) - plain
-        lost = quiet.logp - P.read(model, spare, batch_size, push=push(doses, times)).logp
-        return gained, float(lost.sum() / quiet.tokens.sum())
+        gained, lost = (P.read(model, rows, batch_size, push=push(doses, times)) for rows in (held, spare))
+        return P.contrast(gained.logp - gained.clean, held), float((lost.clean - lost.logp).sum() / lost.tokens.sum())
 
     rows: list[dict] = [{"units": int(np.count_nonzero(m)), "largest": float(m.max()), "gain": float(gain @ m),
              "damage": float(m @ fisher @ m / 2), "once": measured(m, 1), "twice": measured(m, 2)}

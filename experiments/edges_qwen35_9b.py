@@ -57,6 +57,13 @@ def error(measured: dict[str, float], predicted: dict[str, float], kinds: tuple[
     return sum(abs(predicted[k] - measured[k]) for k in keys) / max(sum(abs(measured[k]) for k in keys), 1e-12)
 
 
+def rescaled(measured: dict[str, float], predicted: dict[str, float]) -> tuple[float, float]:
+    """The one multiple of the predictions closest to the measures, and the gap it leaves, as error counts it."""
+    a, b = (np.array([values[key] for key in measured]) for values in (measured, predicted))
+    scale = float(a @ b / max(b @ b, 1e-12))
+    return scale, error(measured, {key: scale * value for key, value in predicted.items()}, sum(KINDS.values(), ()))
+
+
 def study(model: M.Model, known: P.Known, where: Path, batch_size: int, clock: recipe.Clock, n: int, read: int,
           ranked: int, linked: int, sizes: tuple[int, ...]) -> dict:  # fmt: skip
     circuit, name = known.circuit, known.spec.name
@@ -66,7 +73,6 @@ def study(model: M.Model, known: P.Known, where: Path, batch_size: int, clock: r
     stages = np.array_split(nodes, len(STAGES))
     delta, path = torch.from_numpy(circuit.delta).float(), circuit.push(nodes)
     held = P.some(known.rows["held"], read, SEED, mixed=True)
-    base = P.contrast(P.read(model, held, batch_size).logp, held)
 
     def flags(units: np.ndarray | None) -> torch.Tensor | None:
         if units is None:
@@ -77,7 +83,7 @@ def study(model: M.Model, known: P.Known, where: Path, batch_size: int, clock: r
 
     def effect(units: np.ndarray, free: np.ndarray | None = None) -> float:
         got = P.read(model, held, batch_size, push=circuit.push(units), free=flags(free))
-        return P.contrast(got.logp, held) - base
+        return P.contrast(got.logp - got.clean, held)
 
     asks: dict[str, tuple[np.ndarray, np.ndarray | None]] = {"whole": (nodes, None), "inside": (nodes, nodes)}
     for a, stage in enumerate(stages):
@@ -106,7 +112,7 @@ def study(model: M.Model, known: P.Known, where: Path, batch_size: int, clock: r
         ranks[way] = {str(k): effect(np.argsort(-score, kind="stable")[:k]) for k in sizes}
     clock.lap(f"{name}_ranks")
 
-    few = P.some(known.rows["held"], linked, SEED + 1, mixed=True)
+    few = P.some(known.rows["held"], linked, SEED, mixed=True)
     if best == "integrated":
         parts = [P.paths(model, few, nodes, push=(t + 0.5) / STEPS * path) for t in range(STEPS)]
         link, out = (torch.stack(x).mean(0) for x in zip(*parts, strict=True))
@@ -162,7 +168,8 @@ def view(where: Path) -> dict:
         short, measured, best = SHORT[name], got["measured"], got["best"]
         off = {way: error(measured, got["predicted"][way], sum(KINDS.values(), ())) for way in WAYS}
         for way, label in WAYS.items():
-            fit[f"{short}, {label}"] = [error(measured, got["predicted"][way], kinds) for kinds in KINDS.values()]
+            fit[f"{short}, {label}"] = [*(error(measured, got["predicted"][way], kinds) for kinds in KINDS.values()),
+                                        *rescaled(measured, got["predicted"][way])]  # fmt: skip
         for way, at in got["ranks"].items():
             label = WAYS.get(way, "the recipe's own gradient, over every reply it was found on")
             ranked[f"{short}, {label}"] = list(at.values())
@@ -225,24 +232,28 @@ def view(where: Path) -> dict:
                 "passes straight to the second and on from there, in nats. In brackets, what a unit fires on.",
                 rows={f"{called(i)[0].upper()}{called(i)[1:]} to {called(j)}": w for i, j, w in links["strongest"]},
                 format="number",
-                digits=3,
+                digits=4,
             )  # fmt: skip
         )
-    best = min(fit, key=lambda row: sum(fit[row]))
+    best, relp = min(fit, key=lambda row: fit[row][-1]), next(row for row in fit if row.endswith(WAYS["relp"]))
     first, sizes = next(iter(ranked)), list(next(iter(found.values()))["ranks"]["recipe"])
     other = max(list(ranked)[1 : len(WAYS) + 1], key=lambda row: ranked[row][-1])
     lowest = min(kept, key=lambda row: kept[row][2] if kept[row][2] is not None else 1.0)
     sections = [
         export.table(
             "How far each way of taking the gradient is from the interventions",
-            takeaway=f"{best[0].upper()}{best[1:]} is the closest: off by {say(fit[best][2], 'percent')} on the paths "
-            f"between stages and {say(fit[best][0], 'percent')} on whole effects.",
-            read="A row is a behaviour and a way of taking the gradient. A cell is the gap between what it predicts "
-            "and what the interventions measure, summed over stages, as a share of what they measure.",
+            takeaway=f"{best[0].upper()}{best[1:]} is the closest, off by {say(fit[best][-1], 'percent')} once "
+            f"rescaled; RelP's predictions are {say(fit[relp][-2], unit='×')} too small and still off by "
+            f"{say(fit[relp][-1], 'percent')} once multiplied.",
+            read="A row is a behaviour and a way of taking the gradient. Gaps are between its predictions and the "
+            "interventions, as a share of what they measure. Best factor: the multiple of the predictions closest to "
+            "them; the last gap is with it.",
             columns=[
                 export.column("Whole effects", "percent"),
                 export.column("Inside the group", "percent"),
                 export.column("Straight and between stages", "percent"),
+                export.column("Best factor", unit="×"),
+                export.column("All, with that factor", "percent"),
             ],
             rows=fit,
         ),

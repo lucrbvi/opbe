@@ -90,6 +90,7 @@ def layers(model: M.Model) -> Sequence[torch.nn.Module]:
 @dataclass
 class Read:
     logp: torch.Tensor  # [rows] each reply's summed log-probability
+    clean: torch.Tensor  # [rows] the same with nothing pushed or held, read in the same pass
     tokens: torch.Tensor  # [rows] its number of tokens
     units: torch.Tensor  # [windows, rows, units] the units' mean over the reply's first tokens, or over all of it
     resid: torch.Tensor  # [windows, rows, layers, width] the same for the residual stream after each layer
@@ -123,9 +124,9 @@ def held(n: int, push: Sited | None = None, free: Sited | None = None, leaves: S
     return tap
 
 
-def twice(model: M.Model, rows: Sequence[Row], part: list[int], free: object) -> M.Batch:
-    """The replies of a pass, a second time before themselves when units are to be held at their values left alone."""
-    times = 1 if free is None else 2
+def twice(model: M.Model, rows: Sequence[Row], part: list[int], both: bool) -> M.Batch:
+    """The replies of a pass, with both a second time before themselves: the copy that is left alone."""
+    times = 2 if both else 1
     return M.batch(model, [rows[i].head for i in part] * times, [rows[i].ids for i in part] * times)
 
 
@@ -134,19 +135,20 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
          free: torch.Tensor | None = None, units: np.ndarray | None = None, after: Sequence[int] = (),
          windows: Sequence[int | None] = (None,)) -> Read:  # fmt: skip
     """Each reply read after its head, under push if given. With free, a flag for every unit, the others are held at
-    the values they take without the push, at every position: only what passes through free units is left. units
-    and after name what is read."""
+    the values they take without the push, at every position: only what passes through free units is left. A pass
+    that moves anything also holds each reply left alone, so that what the push does is logp less clean, both read
+    alike. units and after name what is read."""
     chosen = np.asarray([] if units is None else units, dtype=np.int64)
     mine = {s.start: np.flatnonzero((chosen >= s.start) & (chosen < s.span.stop)) for s in model.sites}
     moved = push is not None or free is not None
     tapped = [s for s in model.sites if moved or len(mine[s.start])]
-    logp, count = torch.zeros(len(rows)), torch.zeros(len(rows))
+    logp, clean, count = torch.zeros(len(rows)), torch.zeros(len(rows)), torch.zeros(len(rows))
     seen = torch.zeros(len(windows), len(rows), len(chosen))
     width = model.sites[0].module.out_features if after else 0
     resid = torch.zeros(len(windows), len(rows), len(after), width)
 
     def one(part: list[int]) -> None:
-        b, n = twice(model, rows, part, free), len(part)
+        b, n = twice(model, rows, part, moved), len(part)
         order = b.reply[-n:].long().cumsum(1)
         weight = torch.stack([b.reply[-n:] & (order <= (w or order.shape[1])) for w in windows]).float()
         weight = weight / weight.sum(2, keepdim=True).clamp_min(1)
@@ -171,12 +173,12 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
         finally:
             for h in hooks:
                 h.remove()
-        logp[part], count[part] = total[-n:].float().cpu(), tokens[-n:].cpu()
+        logp[part], clean[part], count[part] = total[-n:].float().cpu(), total[:n].float().cpu(), tokens[-n:].cpu()
 
-    budget = M.PASS_TOKENS // (1 if free is None else 8)
+    budget = M.PASS_TOKENS // (8 if free is not None else 2 if moved else 1)
     for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, budget):
         one(part)
-    return Read(logp, count, seen, resid)
+    return Read(logp, clean, count, seen, resid)
 
 
 def graded(model: M.Model, rows: Sequence[Row], free: object, relp: bool) -> list[list[int]]:
@@ -194,7 +196,7 @@ def slope(model: M.Model, rows: Sequence[Row], *, push: torch.Tensor | None = No
     total, at, kept = torch.zeros(model.n_units, dtype=torch.float64), sited(model, push), sited(model, free)
 
     def one(part: list[int]) -> None:
-        b, n = twice(model, rows, part, free), len(part)
+        b, n = twice(model, rows, part, free is not None), len(part)
         weight = torch.tensor([rows[i].weight for i in part], device=model.device)
         leaves = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
         with (
@@ -235,7 +237,7 @@ def paths(model: M.Model, rows: Sequence[Row], nodes: np.ndarray, *, push: torch
     last = torch.zeros_like(reads[0])
 
     def one(part: list[int]) -> None:
-        b, n = twice(model, rows, part, free), len(part)
+        b, n = twice(model, rows, part, free is not None), len(part)
         weight = torch.tensor([rows[i].weight for i in part], device=model.device)
         leaves = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in sites}
         units: Sited = {}
