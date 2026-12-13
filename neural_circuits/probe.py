@@ -11,7 +11,6 @@ from types import ModuleType
 import numpy as np
 import torch
 from neuron_lens import anatomy, rules
-from neuron_lens.transport import decoder_stack
 
 from neural_circuits import model as M
 from neural_circuits import recipe
@@ -81,10 +80,6 @@ def contrast(logp: torch.Tensor, rows: Sequence[Row]) -> float:
     sum of the replies' log-probabilities per unit of positive weight, what a circuit's gradient is taken of."""
     weight = torch.tensor([r.weight for r in rows], dtype=torch.float64)
     return float((logp.double() * weight).sum() / weight.clamp_min(0).sum().clamp_min(1e-12))
-
-
-def layers(model: M.Model) -> Sequence[torch.nn.Module]:
-    return decoder_stack(model.lm).layers
 
 
 @dataclass
@@ -166,7 +161,7 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
 
             return hook
 
-        hooks = [layers(model)[layer].register_forward_hook(stream(at)) for at, layer in enumerate(after)]
+        hooks = [model.stack.layers[layer].register_forward_hook(stream(at)) for at, layer in enumerate(after)]
         try:
             with M.tap(tapped, held(n, sited(model, push), sited(model, free), seen=see)):
                 total, tokens = M.reply_logprobs(model, b)
@@ -225,7 +220,7 @@ def paths(model: M.Model, rows: Sequence[Row], nodes: np.ndarray, *, push: torch
     """How slope's gradient, with only nodes free, splits by the first step it takes. link[i, j] is the part of node
     i's gradient that reaches node j straight through the residual stream and goes on from there; out[i] the part
     that reaches the output straight. A node's gradient is out plus its row of link."""
-    stack, sites = decoder_stack(model.lm), model.sites
+    stack, sites = model.stack, model.sites
     free = torch.zeros(model.n_units, dtype=torch.bool)
     free[torch.as_tensor(nodes)] = True
     at, kept = sited(model, push), sited(model, free)

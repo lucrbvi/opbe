@@ -8,7 +8,6 @@ Lens's labels of the units named, a file per layer."""
 
 import json
 from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,7 +64,7 @@ def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence
                     found[key].append((top.values, top.indices + site.start))
 
         vector = pushes.get(push)
-        with nullcontext() if vector is None else M.steer(model, vector), monitor(model, circuit, units) as level:
+        with M.acting(model, M.Way(push=vector)), monitor(model, circuit, units) as level:
             with M.tap(model.sites, seen):
                 total, count = M.reply_logprobs(model, b)
             levels = level()

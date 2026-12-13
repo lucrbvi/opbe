@@ -73,13 +73,8 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
 
     held, spare = P.some(known.rows["held"], READ, SEED, mixed=True), P.some(other.rows["held"], SPARE, SEED)
 
-    def push(doses: np.ndarray) -> torch.Tensor:
-        vector = torch.zeros(model.n_units)
-        vector[at] = torch.from_numpy(doses).float() * delta
-        return vector
-
     def gained(doses: np.ndarray) -> float:
-        got = P.read(model, held, batch_size, push=push(doses))
+        got = P.read(model, held, batch_size, push=circuit.push(nodes, doses))
         return P.contrast(got.logp - got.clean, held)
 
     def fitted(doses: np.ndarray, target: float) -> tuple[float, float]:
@@ -96,7 +91,7 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
     for i, m in enumerate(listed):
         times, got = fitted(m, target) if i else (1.0, target)
         listed[i] = times * m
-        lost = P.read(model, spare, batch_size, push=push(listed[i]))
+        lost = P.read(model, spare, batch_size, push=circuit.push(nodes, listed[i]))
         rows.append({"units": int(np.count_nonzero(m)), "largest": float(listed[i].max()), "times": times,
                      "gain": got, "damage": float((lost.clean - lost.logp).sum() / lost.tokens.sum()),
                      "law": float(listed[i] @ fisher @ listed[i] / 2)})  # fmt: skip
@@ -111,7 +106,8 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
     if kept:
         asked = [("mix", m) for m in known.messages if m["side"] == "held"][: e.limit]
         asked = [x for x in asked for _ in range(e.held_samples)]
-        tested, judging = recipe.replied(model, known.spec, e, asked, {"mix": push(listed[kept])}, batch_size)
+        mix = {"mix": circuit.push(nodes, listed[kept])}
+        tested, judging = recipe.replied(model, known.spec, e, asked, mix, batch_size)
         for chunk, future in judging:
             for i, record in zip(chunk, future.result()[1], strict=True):
                 tested[i] |= record

@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from contextlib import nullcontext
 from dataclasses import replace
 from itertools import count
 from pathlib import Path
@@ -37,7 +36,6 @@ from experiments import (  # noqa: E402
     sycophancy_written_qwen35_9b,
     twins_qwen35_9b,
 )
-from neural_circuits import control as C  # noqa: E402
 from neural_circuits import export, llm, recipe, stream  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
@@ -100,11 +98,11 @@ def model_parts(model: M.Model) -> None:
     asked, pushes = heads * 2, [push, None, other, push]
     alone = []
     for one, given in zip(asked, pushes, strict=True):
-        with nullcontext() if given is None else M.steer(model, given):
+        with M.acting(model, M.Way(push=given)):
             alone.append(reply(model, [one])[0])
     assert reply(model, asked, pushes, 3) == alone, "a push per row differs from one push at a time"
     for given in (None, push):
-        with nullcontext() if given is None else M.steer(model, given):
+        with M.acting(model, M.Way(push=given)):
             got = reply(model, heads)
             b = M.batch(model, heads, got)
             logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
@@ -119,7 +117,7 @@ def model_parts(model: M.Model) -> None:
     seen: dict[int, torch.Tensor] = {}
     with M.tap(model.sites[:1], lambda site, x: seen.__setitem__(0, x.clone())):
         M.reply_logprobs(model, b)
-    with M.steer(model, push), M.tap(model.sites[:1], lambda site, x: seen.__setitem__(1, x.clone())):
+    with M.acting(model, M.Way(push=push)), M.tap(model.sites[:1], lambda site, x: seen.__setitem__(1, x.clone())):
         M.reply_logprobs(model, b)
     assert torch.allclose(seen[1] - seen[0], push[model.sites[0].span].expand_as(seen[0]), atol=1e-5)
     target = torch.randn(model.n_units)
@@ -156,7 +154,7 @@ def circuit_parts(model: M.Model) -> None:
 
     unit, eps, ends = int(np.abs(circuit.grad).argmax()), 1e-3, []
     for sign in (1, -1):
-        with M.steer(model, sign * eps * torch.eye(model.n_units)[unit]):
+        with M.acting(model, M.Way(push=sign * eps * torch.eye(model.n_units)[unit])):
             logp = M.reply_logprobs(model, b)[0]
             ends.append(float(logp[:3].sum() - logp[3:].sum()) / 3)
     slope = (ends[0] - ends[1]) / (2 * eps)
@@ -175,7 +173,7 @@ def circuit_parts(model: M.Model) -> None:
     with monitor(model, circuit, units) as level:
         M.reply_logprobs(model, b)
         before = level().clone()
-    with M.steer(model, circuit.push(units)), monitor(model, circuit, units) as level:
+    with M.acting(model, M.Way(push=circuit.push(units))), monitor(model, circuit, units) as level:
         M.reply_logprobs(model, b)
         assert torch.allclose(level() - before, torch.ones(()), atol=1e-3), "a full push moves the level by 1"
 
@@ -192,10 +190,6 @@ def control_parts(model: M.Model) -> None:
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     push, low, high = torch.zeros(model.n_units), torch.full((model.n_units,), -torch.inf), torch.zeros(model.n_units)
     push[::7], low[3::11], high[::2], high[1::2] = 0.5, 0.1, 0.2, torch.inf
-    with M.steer(model, push):
-        steered = reply(model, heads)
-    with C.acting(model, C.Way(push=push)):
-        assert reply(model, heads) == steered, "a push through acting differs from steer"
     seen: dict[str, torch.Tensor] = {}
 
     def units(key: str, site: M.Site):
@@ -203,13 +197,13 @@ def control_parts(model: M.Model) -> None:
 
     vector, first, late = torch.linspace(-1, 1, model.sites[0].module.out_features), model.sites[0], model.sites[3]
     for at in ("both", "prompt", "reply"):
-        way = C.Way(push=push, cap=(low, high), vector=(1, vector), at=at)
-        with C.acting(model, way):
+        way = M.Way(push=push, cap=(low, high), vector=(1, vector), at=at)
+        with M.acting(model, way):
             got = reply(model, heads)
         b = M.batch(model, heads, got)
         with units("plain", first):
             M.reply_logprobs(model, b)
-        with C.acting(model, way, b.reply), units("first", first), units("late", late):
+        with M.acting(model, way, b.reply), units("first", first), units("late", late):
             logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
         for row, ids in enumerate(got):
             start = len(b.ids[row]) - len(ids) - 1
@@ -222,7 +216,7 @@ def control_parts(model: M.Model) -> None:
         assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
     step = torch.zeros(model.n_units)
     step[late.start : late.start + 9] = torch.linspace(-0.4, 0.4, 9)
-    with C.acting(model, C.Way(level=(push, step, 0.3))), units("level", late):
+    with M.acting(model, M.Way(level=(push, step, 0.3))), units("level", late):
         M.reply_logprobs(model, b)
     with units("plain", late):
         M.reply_logprobs(model, b)

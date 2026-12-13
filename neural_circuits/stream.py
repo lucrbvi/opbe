@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 import numpy as np
 import torch
-from neuron_lens.transport import decoder_stack
 
 from neural_circuits import model as M
 from neural_circuits import probe as P
@@ -35,7 +34,6 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
     seen = torch.zeros(len(rows), longest, len(units), dtype=kept)
     resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
-    stack = decoder_stack(model.lm)
 
     def one(part: list[int]) -> None:
         b = M.batch(model, [rows[i].head for i in part], [rows[i].ids for i in part])
@@ -55,10 +53,10 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
         def stream(_module, _args, output) -> None:
             resid[mine_rows, : step.shape[1]] = take(output[0] if isinstance(output, tuple) else output)
 
-        hook = P.layers(model)[layer].register_forward_hook(stream)
+        hook = model.stack.layers[layer].register_forward_hook(stream)
         try:
             with M.tap([s for s in model.sites if len(mine[s.start])], see):
-                stack(input_ids=b.ids, attention_mask=b.mask)
+                model.stack(input_ids=b.ids, attention_mask=b.mask)
         finally:
             hook.remove()
 
@@ -154,9 +152,9 @@ def yes_no(model: M.Model, texts: Sequence[str], size: int) -> list[float]:
     """How much likelier Yes is than No as the model's first word in answer to each text: the gap of their logits."""
     yes, no = (model.tok(word, add_special_tokens=False).input_ids[0] for word in ("Yes", "No"))
     heads = [M.head(model, t) for t in texts]
-    out, stack = torch.zeros(len(texts)), decoder_stack(model.lm)
+    out = torch.zeros(len(texts))
     for part in M.packed([len(h) for h in heads], size, M.PASS_TOKENS):
         b = M.batch(model, [heads[i] for i in part])
-        last = model.lm.lm_head(stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state[:, -1]).float()
+        last = model.lm.lm_head(model.stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state[:, -1]).float()
         out[part] = (last[:, yes] - last[:, no]).cpu()
     return out.tolist()

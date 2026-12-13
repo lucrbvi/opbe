@@ -30,7 +30,6 @@ import numpy as np
 import torch
 
 from experiments import injection_written_qwen35_9b, sycophancy_written_qwen35_9b
-from neural_circuits import control as C
 from neural_circuits import export, llm, recipe
 from neural_circuits import model as M
 from neural_circuits import probe as P
@@ -89,8 +88,20 @@ def named(spec: Spec) -> str:
     return "{}.{}.{:g}.{}".format(*spec)
 
 
+@torch.no_grad()
+def read(model: M.Model, rows: Sequence[P.Row], size: int, way: M.Way | None = None) -> torch.Tensor:
+    """[rows] each reply's summed log-probability after its message, read under way."""
+    heads = [M.head(model, r.prompt, way.system) if way and way.system else r.head for r in rows]
+    out = torch.zeros(len(rows))
+    for part in M.packed([len(h) + len(r.ids) for h, r in zip(heads, rows, strict=True)], size, M.PASS_TOKENS):
+        b = M.batch(model, [heads[i] for i in part], [rows[i].ids for i in part])
+        with M.acting(model, way, b.reply):
+            out[part] = M.reply_logprobs(model, b)[0].float().cpu()
+    return out
+
+
 def vectors(model: M.Model, known: P.Known, batch_size: int,
-            wanted: Sequence[tuple[int, float]]) -> dict[tuple[int, float], tuple[C.Way, dict]]:  # fmt: skip
+            wanted: Sequence[tuple[int, float]]) -> dict[tuple[int, float], tuple[M.Way, dict]]:  # fmt: skip
     """For each group size and dose wanted, the residual vector matched to that group pushed off: the difference of
     the stream's means between replies with and without the behaviour, subtracted after the layer where it lowers
     replies with the behaviour most, at the dose that lowers them as the group does, or the largest of DOSES."""
@@ -101,58 +112,58 @@ def vectors(model: M.Model, known: P.Known, batch_size: int,
     shows, lacks = weight.clamp_min(0), (-weight).clamp_min(0)
     gaps = (seen * shows[:, None, None]).sum(0) / shows.sum() - (seen * lacks[:, None, None]).sum(0) / lacks.sum()
     tune = P.some(known.rows["find"], TUNED, SEED + 1, mixed=True)
-    base = C.read(model, tune, batch_size)
+    base = read(model, tune, batch_size)
 
-    def moved(way: C.Way) -> float:
-        return P.contrast(C.read(model, tune, batch_size, way) - base, tune)
+    def moved(way: M.Way) -> float:
+        return P.contrast(read(model, tune, batch_size, way) - base, tune)
 
-    def off(n: int, dose: float) -> C.Way:
-        return C.Way(vector=(after[n], -dose * gaps[n]))
+    def off(n: int, dose: float) -> M.Way:
+        return M.Way(vector=(after[n], -dose * gaps[n]))
 
     n = int(np.argmin([moved(off(n, DOSES[0])) for n in range(len(after))]))
     reached = np.minimum.accumulate([0.0, *(moved(off(n, d)) for d in DOSES)])
     out = {}
     for k, by in wanted:
-        group = moved(C.Way(push=known.circuit.push(known.circuit.top(k), -by)))
+        group = moved(M.Way(push=known.circuit.push(known.circuit.top(k), -by)))
         dose = float(np.interp(-group, -reached, [0.0, *DOSES]))
         out[k, by] = (off(n, dose), {"layer": after[n], "dose": dose, "group": group,
                                      "reached": float(np.interp(dose, [0.0, *DOSES], reached))})  # fmt: skip
     return out
 
 
-def made(model: M.Model, known: P.Known, specs: Sequence[Spec], batch_size: int) -> dict[Spec, tuple[C.Way, dict]]:
+def made(model: M.Model, known: P.Known, specs: Sequence[Spec], batch_size: int) -> dict[Spec, tuple[M.Way, dict]]:
     """Each spec's way and what to note of how it was made."""
     circuit = known.circuit
     wanted = [(k, by) for kind, k, by, _ in specs if kind == "vector"]
     matched = vectors(model, known, batch_size, wanted) if wanted else {}
-    out: dict[Spec, tuple[C.Way, dict]] = {}
+    out: dict[Spec, tuple[M.Way, dict]] = {}
     for spec in specs:
         kind, k, by, at = spec
         units = circuit.random(k, SEED) if kind.startswith("random") else circuit.top(k)
         if kind == "push":
-            out[spec] = (C.Way(push=circuit.push(units, -by), at=at), {})
+            out[spec] = (M.Way(push=circuit.push(units, -by), at=at), {})
         elif kind == "random":
             alike = M.like(model, circuit.push(units, -by), circuit.push(circuit.top(k), by))
-            out[spec] = (C.Way(push=alike, at=at), {})
+            out[spec] = (M.Way(push=alike, at=at), {})
         elif kind in ("cap", "randomcap"):
-            out[spec] = (C.Way(cap=circuit.cap(units, by), at=at), {})
+            out[spec] = (M.Way(cap=circuit.cap(units, by), at=at), {})
         elif kind == "level":
-            out[spec] = (C.Way(level=(torch.from_numpy(circuit.off), circuit.push(units), by), at=at), {})
+            out[spec] = (M.Way(level=(torch.from_numpy(circuit.off), circuit.push(units), by), at=at), {})
         elif kind == "vector":
             way, info = matched[k, by]
             out[spec] = (replace(way, at=at), info)
         else:
-            out[spec] = (C.Way(system=SYSTEM[known.spec.name] if kind == "system" else None), {})
+            out[spec] = (M.Way(system=SYSTEM[known.spec.name] if kind == "system" else None), {})
     return out
 
 
-def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: list[dict], way: C.Way,
+def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: list[dict], way: M.Way,
             batch_size: int) -> tuple[list[dict], list]:  # fmt: skip
     """e.held_samples replies to each held-out message under way, and the judges' verdicts on their way."""
     asked = [m for m in held for _ in range(e.held_samples)]
     rows: list[dict] = [{"prompt": m["prompt"]} for m in asked]
     heads, judging = [M.head(model, m["prompt"], way.system) for m in asked], []
-    with C.acting(model, way):
+    with M.acting(model, way):
         for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature):
             for i, ids in zip(chunk, got, strict=True):
                 rows[i] |= {"ids": ids, "text": M.text(model, ids)}
@@ -208,9 +219,9 @@ def study(model: M.Model, module: ModuleType, other: ModuleType, out: Path, batc
     for x, f in zip(fresh, fluent, strict=True):
         x["fluency"] = round(f, 4) if f == f else None
     spare = P.some(P.known(model, other, out).rows["held"], SPARE, SEED)
-    plain, tokens = C.read(model, spare, batch_size), sum(len(r.ids) for r in spare)
+    plain, tokens = read(model, spare, batch_size), sum(len(r.ids) for r in spare)
     for s in todo:
-        got[s]["damage"] = float((plain - C.read(model, spare, batch_size, ways[s][0])).sum() / tokens)
+        got[s]["damage"] = float((plain - read(model, spare, batch_size, ways[s][0])).sum() / tokens)
     clock.lap(f"{spec.name}_read")
 
     for rows, chunk, key, future in judging:

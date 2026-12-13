@@ -49,9 +49,10 @@ class Circuit:
                  for s, n in zip(*np.unique(site[chosen], return_counts=True), strict=True)]  # fmt: skip
         return np.concatenate(picks) if picks else chosen
 
-    def push(self, units: np.ndarray, scale: float = 1.0) -> torch.Tensor:
+    def push(self, units: np.ndarray, scale: float | np.ndarray = 1.0) -> torch.Tensor:
+        """Each of units pushed by scale times its difference, or by its own scale, and the other units not at all."""
         out = np.zeros_like(self.on)
-        out[units] = scale * self.delta[units]
+        out[units] = np.asarray(scale, dtype=np.float32) * self.delta[units]
         return torch.from_numpy(out)
 
     def cap(self, units: np.ndarray, margin: float = 0.0) -> tuple[torch.Tensor, torch.Tensor]:
