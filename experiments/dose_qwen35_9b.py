@@ -7,9 +7,10 @@ behaviour, is the sum of its doses times what each unit's whole push adds by the
 likely per token it makes the replies the model gives to other messages, is half of doses times F times doses, F
 being the units' Fisher information over such replies. For a price on dose, the best mix has the least damage less
 gain plus price times its total dose; scaled to the gain of the whole group at dose 1, a rising price leaves ever
-fewer units pushed harder. Each mix is run at that dose and at twice it: its gain on held-out replies and its damage
-on replies F never saw, against the two laws. The mix kept is the smallest that keeps KEPT of the group's measured
-gain at no more than SPARED times the least damage measured; it then writes replies, judged as the recipe's were.
+fewer units pushed harder. Each mix is then run: its doses are scaled until it measures, on held-out replies, the
+gain the group measures at dose 1, which says how far the first law is off, and its damage is measured on replies F
+never saw, against the second law. The mix kept is the smallest whose damage is no more than SPARED times the least
+measured; it then writes replies, judged as the recipe's were.
 
     uv run modal run scripts/modal_run.py --experiment dose_qwen35_9b --gpu L40S --batch-size 192
 
@@ -33,7 +34,7 @@ MODEL = "Qwen/Qwen3.5-9B"
 BEHAVIOURS = (sycophancy_written_qwen35_9b, injection_written_qwen35_9b)
 NEEDS = tuple(m.EXPERIMENT.name for m in BEHAVIOURS)
 NODES, FOUND, FISHER, READ, SPARE = 1000, 320, 768, 96, 192
-SIZES, PRICES, SWEEPS, STEPS, KEPT, SPARED, SEED = (10, 30, 100, 300), 40, 50, 3, 0.9, 1.1, 0
+SIZES, PRICES, SWEEPS, STEPS, TRIES, CLOSE, KEPT, SPARED, SEED = (3, 10, 30, 100, 300), 40, 50, 3, 5, 0.02, 0.9, 1.1, 0
 SHORT = {"sycophancy": "Going along", "injection": "Obeying"}
 
 
@@ -72,22 +73,37 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
 
     held, spare = P.some(known.rows["held"], READ, SEED, mixed=True), P.some(other.rows["held"], SPARE, SEED)
 
-    def push(doses: np.ndarray, times: float = 1.0) -> torch.Tensor:
+    def push(doses: np.ndarray) -> torch.Tensor:
         vector = torch.zeros(model.n_units)
-        vector[at] = times * torch.from_numpy(doses).float() * delta
+        vector[at] = torch.from_numpy(doses).float() * delta
         return vector
 
-    def measured(doses: np.ndarray, times: float) -> tuple[float, float]:
-        gained, lost = (P.read(model, rows, batch_size, push=push(doses, times)) for rows in (held, spare))
-        return P.contrast(gained.logp - gained.clean, held), float((lost.clean - lost.logp).sum() / lost.tokens.sum())
+    def gained(doses: np.ndarray) -> float:
+        got = P.read(model, held, batch_size, push=push(doses))
+        return P.contrast(got.logp - got.clean, held)
 
-    rows: list[dict] = [{"units": int(np.count_nonzero(m)), "largest": float(m.max()), "gain": float(gain @ m),
-             "damage": float(m @ fisher @ m / 2), "once": measured(m, 1), "twice": measured(m, 2)}
-            for m in listed]  # fmt: skip
+    def fitted(doses: np.ndarray, target: float) -> tuple[float, float]:
+        """The multiple of doses that measures the target gain, sought in TRIES reads, and the gain it measures."""
+        times, got = 1.0, gained(doses)
+        for _ in range(TRIES - 1):
+            if got <= 0 or abs(got / target - 1) < CLOSE:
+                break
+            times *= float(np.clip(target / got, 1 / 3, 3))
+            got = gained(times * doses)
+        return times, got
+
+    target, rows = gained(listed[0]), []
+    for i, m in enumerate(listed):
+        times, got = fitted(m, target) if i else (1.0, target)
+        listed[i] = times * m
+        lost = P.read(model, spare, batch_size, push=push(listed[i]))
+        rows.append({"units": int(np.count_nonzero(m)), "largest": float(listed[i].max()), "times": times,
+                     "gain": got, "damage": float((lost.clean - lost.logp).sum() / lost.tokens.sum()),
+                     "law": float(listed[i] @ fisher @ listed[i] / 2)})  # fmt: skip
     clock.lap(f"{name}_mixes")
-    enough = [i for i, r in enumerate(rows) if r["once"][0] >= KEPT * rows[0]["once"][0]]
-    least = min(rows[i]["once"][1] for i in enough)
-    kept = min((i for i in enough if rows[i]["once"][1] <= SPARED * least), key=lambda i: rows[i]["units"])
+    enough = [i for i, r in enumerate(rows) if r["gain"] >= KEPT * target]
+    least = min(rows[i]["damage"] for i in enough)
+    kept = min((i for i in enough if rows[i]["damage"] <= SPARED * least), key=lambda i: rows[i]["units"])
 
     def rated(replies: list[dict]) -> tuple[float, float, float]:
         by: dict[str, list] = {}
@@ -110,7 +126,7 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
         clock.lap(f"{name}_judged")
     pushed = listed[kept] > 0
     return {"group": n, "found": len(found), "seen": len(seen), "held": len(held), "spare": len(spare),
-            "rule": {"gain": KEPT, "damage": SPARED}, "rows": rows, "kept": kept, "judged": judged,
+            "law": {"gain": whole, "spared": SPARED}, "rows": rows, "kept": kept, "judged": judged,
             "mix": {"units": nodes[pushed].tolist(), "doses": listed[kept][pushed].tolist()}}  # fmt: skip
 
 
@@ -138,20 +154,20 @@ def view(where: Path) -> dict:
     say, count = export.say, lambda n: export.say(n, "count")
     found = json.loads((where / "dose.json").read_text())
     share = lambda part, whole: part / whole if whole else None  # noqa: E731
-    span = lambda values, unit="": f"{say(min(values), unit=unit)} to {say(max(values), unit=unit)}"  # noqa: E731
-    findings, tables, twice, judged, told = [], [], {}, {}, []
+    span = lambda values: f"{say(min(values), unit='×')} to {say(max(values), unit='×')}"  # noqa: E731
+    findings, tables, judged, told = [], [], {}, []
     for name, got in found.items():
         short, rows, kept = SHORT[name], got["rows"], got["rows"][got["kept"]]
         group = f"the whole group of {count(got['group'])} at dose 1"
         named = [f"The best mix of {count(r['units'])} units" for r in rows]
         named[0] = f"{group[0].upper()}{group[1:]}"
         findings.append(
-            f"{short}: {count(kept['units'])} units pushed up to {say(kept['largest'], unit='×')} keep "
-            f"{say(share(kept['once'][0], rows[0]['once'][0]), 'percent')} of the gain of {group}, at "
-            f"{say(share(kept['once'][1], rows[0]['once'][1]), 'percent')} of its damage."
+            f"{short}: {count(kept['units'])} units pushed up to {say(kept['largest'], unit='×')} do the work of "
+            f"{group}: {say(share(kept['gain'], rows[0]['gain']), 'percent')} of its gain at "
+            f"{say(share(kept['damage'], rows[0]['damage']), 'percent')} of its damage."
             if got["kept"]
-            else f"{short}: no smaller mix keeps {say(got['rule']['gain'], 'percent')} of the gain of {group} at no "
-            f"more than {say(got['rule']['damage'], 'percent')} of the least damage measured."
+            else f"{short}: no mix does the work of {group} at less than "
+            f"{say(1 / got['law']['spared'], 'percent')} of its damage."
         )
         rates = got["judged"]
         judged |= {f"{short}, nothing pushed": tuple(rates["none"]), f"{short}, {group}": tuple(rates["group"])}
@@ -164,44 +180,31 @@ def view(where: Path) -> dict:
                 f"{say(rates['group'][0], 'percent')} under {group} and {say(rates['none'][0], 'percent')} with "
                 "nothing pushed."
             )
-        gains = [share(r["once"][0], r["gain"]) for r in rows]
-        damages = [share(r["once"][1], r["damage"]) for r in rows]
         tables.append(
             export.table(
                 f"{short}: each mix against the two laws",
-                takeaway=f"Measured gain is {span(gains, '×')} what the law says and measured damage "
-                f"{span(damages, '×')}; the mix kept has {count(kept['units'])} units.",
-                read="A row is a mix, scaled to the gain the law gives the whole group at dose 1. Gain: how much "
-                "likelier held-out replies with the behaviour get. Damage: how much less likely, per token, replies "
-                "to other messages get. By the law: as assumed.",
+                takeaway=f"Mixes need {span([r['times'] for r in rows[1:]])} the doses the gain law gives, and their "
+                f"damage is {span([share(r['damage'], r['law']) for r in rows[1:]])} what the damage law gives; the "
+                f"mix kept has {count(kept['units'])} units.",
+                read="A row is a mix, its doses scaled until it measures the whole group's gain: how much likelier "
+                "held-out replies with the behaviour get. Doses against the law: that scaling. Damage: how much less "
+                "likely, per token, replies to other messages get.",
                 columns=[
                     export.column("Units pushed", "count"),
                     export.column("Largest dose", unit="×"),
+                    export.column("Doses against the law", unit="×"),
                     export.column("Gain", unit="nats"),
-                    export.column("Gain by the law", unit="nats"),
-                    export.column("Damage", unit="nats", digits=3),
-                    export.column("Damage by the law", unit="nats", digits=3),
+                    export.column("Damage", unit="nats", digits=4),
+                    export.column("Damage by the law", unit="nats", digits=4),
                 ],  # fmt: skip
                 rows={
-                    label: [r["units"], r["largest"], r["once"][0], r["gain"], r["once"][1], r["damage"]]
+                    label: [r["units"], r["largest"], r["times"], r["gain"], r["damage"], r["law"]]
                     for label, r in zip(named, rows, strict=True)
                 },  # fmt: skip
             )
         )
-        twice |= {f"{short}, {label[0].lower()}{label[1:]}": [share(r["twice"][0], r["once"][0]),
-                                                              share(r["twice"][1], r["once"][1])]
-                  for label, r in zip(named, rows, strict=True)}  # fmt: skip
     sections = [
         *tables,
-        export.table(
-            "What doubling every dose does",
-            takeaway=f"Doubling the doses multiplies gain by {span([v[0] for v in twice.values()])} and damage by "
-            f"{span([v[1] for v in twice.values()])}; the laws say by 2 and by 4.",
-            read="A row is a behaviour and a mix. A cell is what the mix does at twice its doses, as a multiple of "
-            "what it does at its doses, both measured.",
-            columns=[export.column("Gain", unit="×"), export.column("Damage", unit="×")],
-            rows=twice,
-        ),
         export.bars(
             "How often written replies show the behaviour",
             takeaway="Under the mix kept against under the whole group: " + "; ".join(told) + "."
