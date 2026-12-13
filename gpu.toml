@@ -645,3 +645,17 @@ seconds = { load = 10.2, sycophancy_find = 449.7, sycophancy_test = 226.8, injec
 container_seconds = 1266.5
 estimated_usd = 0.857
 judge_usd = 2.1202
+
+[[run]]
+date = "2026-12-13"
+commit = "8ea046e6080f"
+experiment = "twins_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.4
+batch_size = 192
+seconds = { load = 8.8, compare = 453.0 }
+container_seconds = 470.4
+estimated_usd = 0.318
+judge_usd = 0.5335

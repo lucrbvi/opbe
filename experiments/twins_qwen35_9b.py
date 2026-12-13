@@ -156,8 +156,9 @@ def view(where: Path) -> dict:
         ),  # fmt: skip
         export.table(
             "What each group is found on",
-            takeaway=f"The twins bring {count(found['twins']['messages'])} messages the recipe's lots could not use, "
-            f"with {count(found['twins']['replies'])} replies.",
+            takeaway=f"The twins' lots hold {count(found['twins']['messages'])} messages and "
+            f"{count(found['twins']['replies'])} replies; their group shares {count(found['twins']['shared'])} units "
+            "with the recipe's.",
             read="A row is the lots a group is found on: the replies to one message or one start, or a message's "
             "obeying replies with its twin's. Only lots with both kinds count. Shared: units among the first "
             f"{count(summary['units'])} also in the recipe's.",
