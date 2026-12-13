@@ -221,6 +221,16 @@ def control_parts(model: M.Model) -> None:
         wanted = (seen["plain"] + push[first.span]).clamp(low[first.span], high[first.span])
         assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed then capped"
         assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
+    step = torch.zeros(model.n_units)
+    step[late.start : late.start + 9] = torch.linspace(-0.4, 0.4, 9)
+    with C.acting(model, C.Way(level=(push, step, 0.3))), units("level", late):
+        M.reply_logprobs(model, b)
+    with units("plain", late):
+        M.reply_logprobs(model, b)
+    here = slice(late.start, late.start + 9)
+    levels = [(seen[key][..., :9] - push[here]) @ step[here] / (step[here] ** 2).sum() for key in ("plain", "level")]
+    assert torch.allclose(levels[1], levels[0].clamp_max(0.3), atol=1e-4), "the level is not brought back to its limit"
+    assert bool((levels[0] > 0.3).any()) and bool((levels[0] < 0.3).any()), "the level's limit is never met"
     told = "Answer in French."
     assert len(C.head(model, "Hi", C.Way(system=told))) > len(C.head(model, "Hi")), "the system prompt is not there"
     print("control: ok")
@@ -304,9 +314,10 @@ def on_top(model: M.Model, out: Path) -> None:
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
     ways = [(kind, k, by, at) for kind, k, by in (("none", 0, 0.0), ("push", 40, 1.0), ("push", 80, 2.0),
-            ("cap", 40, 0.0), ("random", 40, 1.0), ("randomcap", 40, -1.0), ("system", 0, 0.0), ("vector", 40, 1.0))
+            ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 40, 1.0), ("randomcap", 40, -1.0), ("system", 0, 0.0),
+            ("vector", 40, 1.0))
             for at in (("both", "prompt", "reply") if kind == "cap" else ("both",))]  # fmt: skip
-    for given in (ways[:4], ways):
+    for given in (ways[:6], ways):
         control_off_qwen35_9b.run("cpu", out, 4, model=model, ways=given, settings={"max_tokens": 6, "held_samples": 2})
     assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)
     for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b, control_off_qwen35_9b):

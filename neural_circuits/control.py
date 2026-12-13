@@ -14,11 +14,14 @@ from neural_circuits import probe as P
 @dataclass(frozen=True, eq=False)
 class Way:
     """push [units] is added to the units. cap is a floor and a ceiling [units], infinite where there is none: a unit
-    beyond one is brought back to it and a unit within both is left alone. vector is added to the residual stream
-    after a layer. at names the positions those three act on: prompt, reply or both. system is a system prompt."""
+    beyond one is brought back to it and a unit within both is left alone. level is a start, a step [units] and a
+    limit: at each site, how many steps the units stand from start along step is brought back to limit where it is
+    above, by moving them along step. vector is added to the residual stream after a layer. at names the positions
+    those four act on: prompt, reply or both. system is a system prompt."""
 
     push: torch.Tensor | None = None
     cap: tuple[torch.Tensor, torch.Tensor] | None = None
+    level: tuple[torch.Tensor, torch.Tensor, float] | None = None
     vector: tuple[int, torch.Tensor] | None = None
     system: str | None = None
     at: str = "both"
@@ -41,18 +44,22 @@ def acting(model: M.Model, way: Way | None, reply: torch.Tensor | None = None) -
         inside = reply if reply is not None else torch.full(x.shape[:2], x.shape[1] == 1, device=x.device)
         return torch.where((inside if way.at == "reply" else ~inside)[..., None], new, x)
 
-    low, high = way.cap or (None, None)
+    (low, high), (start, step, limit) = way.cap or (None, None), way.level or (None, None, 0.0)
     parts = {s.start: [None if p is None else p[s.span].to(model.device, s.module.weight.dtype)
-                       for p in (way.push, low, high)] for s in model.sites}  # fmt: skip
+                       for p in (way.push, low, high, start, step)] for s in model.sites}  # fmt: skip
 
-    def touched(push: torch.Tensor | None, low: torch.Tensor | None, high: torch.Tensor | None) -> bool:
-        capped = low is not None and high is not None and bool((low.isfinite() | high.isfinite()).any())
-        return capped or (push is not None and bool(push.any()))
+    def touched(push, low, high, start, step) -> bool:
+        capped = low is not None and bool((low.isfinite() | high.isfinite()).any())
+        return capped or any(p is not None and bool(p.any()) for p in (push, step))
 
     def units(site: M.Site, x: torch.Tensor) -> torch.Tensor:
-        push, low, high = parts[site.start]
+        push, low, high, start, step = parts[site.start]
         new = x if push is None else x + push
-        return placed(x, new if low is None else new.clamp(low, high))
+        new = new if low is None else new.clamp(low, high)
+        if start is not None and step is not None and bool(step.any()):
+            above = ((new - start).float() @ step.float() / (step.float() ** 2).sum() - limit).clamp_min(0)
+            new = new - above[..., None].to(x.dtype) * step
+        return placed(x, new)
 
     def stream(vector: torch.Tensor):
         def hook(_module, _args, output):
