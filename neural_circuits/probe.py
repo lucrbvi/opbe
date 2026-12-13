@@ -1,5 +1,5 @@
 """What the experiments on a circuit already found share: a behaviour's run loaded again, replies read under a push,
-and the gradient such a read has."""
+the gradient such a read has, and the search for each unit's own dose."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -214,34 +214,3 @@ def doses(model: M.Model, circuit: Circuit, units: np.ndarray, rows: Sequence[Ro
         dose.data.clamp_(min=0).mul_(scale)
         fall, loss = scale * fall, scale**2 * loss
     return dose.detach().numpy().astype(np.float64), history
-
-
-def averaged(model: M.Model, rows: Sequence[Row], path: torch.Tensor, steps: int) -> torch.Tensor:
-    """slope's gradient averaged at steps points along path, from nothing pushed to all of it: times a unit's part
-    of path, the unit's integrated gradient."""
-    return torch.stack([slope(model, rows, (t + 0.5) / steps * path)[0] for t in range(steps)]).mean(0)
-
-
-def scores(model: M.Model, rows: Sequence[Row], units: np.ndarray) -> torch.Tensor:
-    """[rows, units] the gradient of each reply's log-probability with respect to a push of each unit at every
-    position. Over replies the model gave, the mean of its outer products is the units' Fisher information: half of
-    it, between two pushes, is how much less likely the model's own replies get under them."""
-    out = torch.zeros(len(rows), len(units))
-    local = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
-
-    def one(part: list[int]) -> None:
-        b = M.batch(model, [rows[i].head for i in part], [rows[i].ids for i in part])
-        leaves = {s.start: torch.zeros(len(part), 1, s.width, device=model.device, requires_grad=True)
-                  for s in model.sites}  # fmt: skip
-        with torch.enable_grad(), M.tap(model.sites, held(len(part), leaves=leaves)):
-            M.reply_logprobs(model, b)[0].sum().backward()
-        for s in model.sites:
-            grad, mine = leaves[s.start].grad, local[s.start]
-            if grad is not None and len(mine):
-                out[torch.as_tensor(part)[:, None], torch.as_tensor(mine)[None]] = grad[
-                    :, 0, units[mine] - s.start
-                ].cpu()
-
-    for part in M.packed([len(r.head) + len(r.ids) for r in rows], GRAD_ROWS, GRAD_TOKENS):
-        one(part)
-    return out

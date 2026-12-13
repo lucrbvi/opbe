@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
-from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -27,7 +26,6 @@ sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
     control_off_qwen35_9b,
-    dose_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
     monitor_early_qwen35_9b,
@@ -288,8 +286,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
 
 
 def probe_parts(model: M.Model, out: Path) -> None:
-    """A pushed read against its copy left alone, the gradient of such a read against a nudge, per-reply scores,
-    and doses sought against one dose for all."""
+    """A pushed read against its copy left alone, the gradient of such a read against a nudge, and doses sought
+    against one dose for all."""
     known = P.known(model, sycophancy_written_qwen35_9b, out)
     rows, circuit = P.some(known.rows["held"], 16, 0, mixed=True), known.circuit
     nodes = np.sort(circuit.top(40))
@@ -304,9 +302,6 @@ def probe_parts(model: M.Model, out: Path) -> None:
     ends = [P.contrast(P.read(model, rows, 4, push=push + sign * nudge).logp, rows) for sign in (1, -1)]
     measured = (ends[0] - ends[1]) / 2e-3
     assert abs(float(slope.abs().max()) - abs(measured)) < 0.05 * abs(measured) + 0.02, "the gradient and a nudge"
-    one = [replace(rows[1], weight=1.0)]
-    scored = P.scores(model, rows[:3], nodes)[1]
-    assert torch.allclose(scored, P.slope(model, one)[0][nodes], atol=1e-4 * float(scored.abs().max())), "scores"
     spare = P.known(model, injection_written_qwen35_9b, out).rows["find"]
     found = [r for r in known.rows["find"] if r.weight]
     doses = P.doses(model, circuit, nodes, found, spare, np.ones(40), 12, 4, 0)[0]
@@ -322,7 +317,6 @@ def probe_parts(model: M.Model, out: Path) -> None:
 def on_top(model: M.Model, out: Path) -> None:
     """The experiments that start from the recipe's runs, each small and through its view."""
     probe_parts(model, out)
-    dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
     kinds = (("none", 0, 0.0), ("push", 40, 1.0), ("push", 40, 2.0), ("push", 80, 1.0), ("doses", 40, 1.0),
              ("doses", 40, 2.0), ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 80, 1.0), ("randomcap", 40, -1.0),
              ("system", 0, 0.0), ("vector", 40, 1.0))  # fmt: skip
@@ -335,7 +329,7 @@ def on_top(model: M.Model, out: Path) -> None:
     assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)
     monitor_early_qwen35_9b.elicit(out, monitor_early_qwen35_9b.DOMAINS[:3], per_call=3, max_tokens=6)
     monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
-    for module in (dose_qwen35_9b, control_off_qwen35_9b, monitor_early_qwen35_9b):
+    for module in (control_off_qwen35_9b, monitor_early_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
