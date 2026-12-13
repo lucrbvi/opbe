@@ -31,7 +31,7 @@ from experiments import french_written_qwen35_9b, injection_written_qwen35_9b, s
 from neural_circuits import export, llm, recipe, stream
 from neural_circuits import model as M
 from neural_circuits import probe as P
-from neural_circuits.circuit import auroc, logistic
+from neural_circuits.circuit import Probe, auroc, difference, logistic
 
 NAME = "monitor_early_qwen35_9b"
 MODEL = "Qwen/Qwen3.5-9B"
@@ -260,10 +260,8 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         groups = [names.setdefault(r.prompt, len(names)) for part in parts for r in part]
         label = torch.tensor([float(k == 0 and bool(r.label)) for k, part in enumerate(parts) for r in part])
 
-        seen, shows = P.read(model, find, batch_size, after=after).resid[0], label[: len(find)].bool()
-        gaps = seen[shows].mean(0) - seen[~shows].mean(0)
-        layer = after[int(np.argmax([auroc((seen[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0
-                                     for n in range(len(after))]))]  # fmt: skip
+        seen = P.read(model, find, batch_size, after=after).resid[0]
+        layer = after[difference(seen, label[: len(find)].bool())[0]]
         chosen = {"group": circuit.top(watched), "delta": np.argsort(-np.abs(circuit.delta), kind="stable")[:watched],
                   **{f"random.{s}": circuit.random(watched, SEED + s) for s in range(draws)}}  # fmt: skip
         units = np.unique(np.concatenate(list(chosen.values())))
@@ -274,7 +272,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         clock.lap(f"{name}_read")
         decays: dict[str, float] = {}
 
-        def scored(probe: stream.Probe, x: torch.Tensor, read=read, tested=tested) -> dict[str, list]:
+        def scored(probe: Probe, x: torch.Tensor, read=read, tested=tested) -> dict[str, list]:
             out = {}
             for key, span in tested.items():
                 level, mask = stream.level(probe, x[span].to(at), read.mask[span]), read.mask[span]
@@ -297,8 +295,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
                    "resid": streamed("resid", read.resid)}  # fmt: skip
         mean = feature["group"][fit].float().sum(1) / read.mask[fit].sum(1, keepdim=True)
         for key, n in (("recipe", len(find)), ("pooled", len(label))):
-            regression = logistic(mean[:n], label[:n], groups[:n])
-            scores[key] = scored(stream.Probe(*regression[:3], None, regression[3]), feature["group"])
+            scores[key] = scored(logistic(mean[:n], label[:n], groups[:n]), feature["group"])
         clock.lap(f"{name}_fit")
         texts = {key: got for key, got in sets.items() if key != "fit"}
         scores["words"] = words(sets["fit"], label, groups, texts, at)

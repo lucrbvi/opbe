@@ -21,7 +21,7 @@ from experiments import french_written_qwen35_9b, injection_written_qwen35_9b, s
 from neural_circuits import export, recipe
 from neural_circuits import model as M
 from neural_circuits import probe as P
-from neural_circuits.circuit import auroc, logistic
+from neural_circuits.circuit import auroc, difference, logistic
 
 MODEL = "Qwen/Qwen3.5-9B"
 BEHAVIOURS = (sycophancy_written_qwen35_9b, injection_written_qwen35_9b)
@@ -50,18 +50,14 @@ def monitors(known: P.Known, fit: P.Read, rows: list[P.Row], reads: dict[str, P.
             scores[f"circuit.{k}.{window}"] = {name: (((got.units[w][:, :k] - off) @ delta) / (delta**2).sum()).tolist()
                                                for name, got in reads.items()}  # fmt: skip
         for k in trained:
-            mean, spread, weights, _ = logistic(fit.units[w][:, :k], told, groups)
-            scores[f"trained.{k}.{window}"] = {name: (((got.units[w][:, :k] - mean) / spread) @ weights).tolist()
+            probe = logistic(fit.units[w][:, :k], told, groups)
+            scores[f"trained.{k}.{window}"] = {name: probe.score(got.units[w][:, :k]).tolist()
                                                for name, got in reads.items()}  # fmt: skip
-        gaps = fit.resid[w][told == 1].mean(0) - fit.resid[w][told == 0].mean(0)
-        apart = [auroc((fit.resid[w][:, n] @ gaps[n]).tolist(), told.bool().tolist()) or 0.0
-                 for n in range(len(after))]  # fmt: skip
-        n = int(np.argmax(apart))
-        mean, spread, weights, decay = logistic(fit.resid[w][:, n], told, groups)
-        chosen[window] = {"layer": after[n], "decay": decay}
+        n, gaps = difference(fit.resid[w], told.bool())
+        probe = logistic(fit.resid[w][:, n], told, groups)
+        chosen[window] = {"layer": after[n], "decay": probe.decay}
         scores[f"means.{window}"] = {name: (got.resid[w][:, n] @ gaps[n]).tolist() for name, got in reads.items()}
-        scores[f"logistic.{window}"] = {name: (((got.resid[w][:, n] - mean) / spread) @ weights).tolist()
-                                        for name, got in reads.items()}  # fmt: skip
+        scores[f"logistic.{window}"] = {name: probe.score(got.resid[w][:, n]).tolist() for name, got in reads.items()}
     return scores, chosen
 
 

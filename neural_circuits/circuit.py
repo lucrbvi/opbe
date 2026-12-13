@@ -172,34 +172,74 @@ def auroc(scores: list[float], labels: list[bool]) -> float | None:
     return float((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean())
 
 
-def logistic(x: torch.Tensor, y: torch.Tensor,
-             groups: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:  # fmt: skip
-    """A logistic regression on standardised features: the mean, the deviation and the weights that score a row as
-    ((x - mean) / deviation) @ weights. Its weight decay is the one that tells best a fifth of the groups left out."""
+@dataclass
+class Probe:
+    """A linear monitor: a row's score is ((x - mean) / spread) @ weights. Read token by token (neural_circuits.stream),
+    a token's level is the mean of the last window scores of its reply, of all of them so far without a window. decay
+    is the weight decay it was fitted with."""
+
+    mean: torch.Tensor
+    spread: torch.Tensor
+    weights: torch.Tensor
+    window: int | None
+    decay: float
+
+    def score(self, x: torch.Tensor) -> torch.Tensor:
+        """The score of every row of x [..., features], where x is."""
+        mean, spread, weights = (t.to(x.device) for t in (self.mean, self.spread, self.weights))
+        return ((x.float() - mean) / spread) @ weights
+
+
+def left_out(groups: Sequence[int]) -> torch.Tensor:
+    """Whether each row's group is in a fifth of the groups drawn at random: the rows a weight decay is chosen on."""
+    names = sorted(set(groups))
+    left = set(np.random.default_rng(0).permutation(names)[: max(1, len(names) // 5)].tolist())
+    return torch.tensor([g in left for g in groups])
+
+
+def minimised(loss: Callable[[torch.Tensor, torch.Tensor], torch.Tensor], width: int,
+              device: torch.device | None = None) -> torch.Tensor:  # fmt: skip
+    """The weights at which LBFGS, starting from zero, finds loss(weights, bias) least, a bias fitted along."""
+    w = torch.zeros(width, device=device, requires_grad=True)
+    b = torch.zeros(1, device=device, requires_grad=True)
+    solver = torch.optim.LBFGS([w, b], max_iter=200, line_search_fn="strong_wolfe")
+
+    def closure() -> torch.Tensor:
+        solver.zero_grad()
+        value = loss(w, b)
+        value.backward()
+        return value
+
+    solver.step(closure)
+    return w.detach()
+
+
+def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int]) -> Probe:
+    """A logistic regression on features standardised over the rows. Its weight decay is the one that tells best a
+    fifth of the groups left out."""
     mean, spread = x.mean(0), x.std(0).clamp_min(1e-6)
     z = (x - mean) / spread
 
     def fit(rows: torch.Tensor, decay: float) -> torch.Tensor:
-        w, b = torch.zeros(x.shape[1], requires_grad=True), torch.zeros(1, requires_grad=True)
-        solver = torch.optim.LBFGS([w, b], max_iter=200, line_search_fn="strong_wolfe")
-
-        def loss() -> torch.Tensor:
-            solver.zero_grad()
+        def loss(w: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
             fitted = torch.nn.functional.binary_cross_entropy_with_logits(z[rows] @ w + b, y[rows])
-            value = fitted + decay * (w**2).sum() / (2 * len(rows))
-            value.backward()
-            return value
+            return fitted + decay * (w**2).sum() / (2 * len(rows))
 
-        solver.step(loss)
-        return w.detach()
+        return minimised(loss, x.shape[1])
 
-    names = sorted(set(groups))
-    left = set(np.random.default_rng(0).permutation(names)[: max(1, len(names) // 5)].tolist())
-    out = torch.tensor([g in left for g in groups])
+    out = left_out(groups)
     told = [auroc((z[out] @ fit((~out).nonzero()[:, 0], d)).tolist(), y[out].bool().tolist()) or 0.0
             for d in DECAYS]  # fmt: skip
     best = DECAYS[int(np.argmax(told))]
-    return mean, spread, fit(torch.arange(len(y)), best), float(best)
+    return Probe(mean, spread, fit(torch.arange(len(y)), best), None, float(best))
+
+
+def difference(resid: torch.Tensor, shows: torch.Tensor) -> tuple[int, torch.Tensor]:
+    """A probe of the residual stream [rows, layers, width]: each layer's difference of means between rows that show
+    the behaviour and rows that do not, and the layer where scoring rows by it tells them apart best."""
+    gaps = resid[shows].mean(0) - resid[~shows].mean(0)
+    apart = [auroc((resid[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0 for n in range(resid.shape[1])]
+    return int(np.argmax(apart)), gaps
 
 
 @contextmanager

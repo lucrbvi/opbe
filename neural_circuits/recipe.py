@@ -440,15 +440,15 @@ def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, 
            for x in m["replies"] if x["label"] is not None and x["ids"]]  # fmt: skip
     watched = circuit.top(e.watched)
     seen = means(model, [f[0] for f in fit], [f[1] for f in fit], watched, batch_size)
-    mean, spread, weights, _ = logistic(seen, torch.tensor([f[2] for f in fit], dtype=torch.float32),
-                                        [f[3] for f in fit])  # fmt: skip
+    probe = logistic(seen, torch.tensor([f[2] for f in fit], dtype=torch.float32), [f[3] for f in fit])
     seen = means(model, [head[asked[i][1]["prompt"]] for _, i in plain], [tested[i]["ids"] for _, i in plain],
                  watched, batch_size)  # fmt: skip
-    fitted = {"units": watched.tolist(), "mean": mean.tolist(), "spread": spread.tolist(), "weights": weights.tolist()}
+    fitted = {"units": watched.tolist(), "mean": probe.mean.tolist(), "spread": probe.spread.tolist(),
+              "weights": probe.weights.tolist()}  # fmt: skip
     (where / "monitor.json").write_text(json.dumps(fitted))
     monitor = {"k": k, "samples": len(plain), "before": auroc([float(x[s - 1]) for x, s in level], told),
                "during": auroc([float(x[s:].mean()) for x, s in level], told), "watched": e.watched,
-               "fitted": auroc((((seen - mean) / spread) @ weights).tolist(), told)}  # fmt: skip
+               "fitted": auroc(probe.score(seen).tolist(), told)}  # fmt: skip
     clock.lap("monitor")
     (where / "tested.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tested))
     summary = {"found": found, "held": len(held), "firm": len(firm), "monitor": monitor, "rollouts": len(rollouts),

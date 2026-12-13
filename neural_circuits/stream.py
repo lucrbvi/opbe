@@ -11,7 +11,7 @@ import torch
 
 from neural_circuits import model as M
 from neural_circuits import probe as P
-from neural_circuits.circuit import DECAYS, auroc
+from neural_circuits.circuit import DECAYS, Probe, auroc, left_out, minimised
 
 WINDOW = 16
 
@@ -65,18 +65,6 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
     return Tokens(seen, resid, mask)
 
 
-@dataclass
-class Probe:
-    """A token's score is ((x - mean) / spread) @ weights; its level is the mean of the last window scores of its
-    reply, of all of them so far without a window."""
-
-    mean: torch.Tensor
-    spread: torch.Tensor
-    weights: torch.Tensor
-    window: int | None
-    decay: float
-
-
 def smooth(score: torch.Tensor, mask: torch.Tensor, window: int | None) -> torch.Tensor:
     total, count = (score * mask).cumsum(1), mask.cumsum(1)
     if window is not None and window < score.shape[1]:
@@ -99,27 +87,17 @@ def fit(x: torch.Tensor, mask: torch.Tensor, y: torch.Tensor, groups: Sequence[i
     even = mask / mask.sum(1, keepdim=True)
 
     def solve(use: torch.Tensor, decay: float) -> torch.Tensor:
-        w = torch.zeros(z.shape[-1], device=z.device, requires_grad=True)
-        b = torch.zeros(1, device=z.device, requires_grad=True)
-        solver = torch.optim.LBFGS([w, b], max_iter=200, line_search_fn="strong_wolfe")
-
-        def loss() -> torch.Tensor:
-            solver.zero_grad()
+        def loss(w: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
             level = smooth(z @ w + b, mask, window)
             weight = torch.softmax(level.masked_fill(~mask, -torch.inf), 1) if weighted else even
             each = torch.nn.functional.binary_cross_entropy_with_logits(
                 level, told[:, None].expand_as(level), reduction="none"
             )
-            value = ((weight * each).sum(1) * use).sum() / use.sum() + decay * (w**2).sum() / (2 * use.sum())
-            value.backward()
-            return value
+            return ((weight * each).sum(1) * use).sum() / use.sum() + decay * (w**2).sum() / (2 * use.sum())
 
-        solver.step(loss)
-        return w.detach()
+        return minimised(loss, z.shape[-1], z.device)
 
-    names = sorted(set(groups))
-    left = set(np.random.default_rng(0).permutation(names)[: max(1, len(names) // 5)].tolist())
-    out = torch.tensor([g in left for g in groups], device=z.device)
+    out = left_out(groups).to(z.device)
 
     def apart(w: torch.Tensor) -> float:
         rung = smooth(z[out] @ w, mask[out], window).masked_fill(~mask[out], -torch.inf).amax(1)
@@ -132,8 +110,7 @@ def fit(x: torch.Tensor, mask: torch.Tensor, y: torch.Tensor, groups: Sequence[i
 @torch.no_grad()
 def level(probe: Probe, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
     """[rows, tokens] the probe's level at every token of x, where x is."""
-    mean, spread, weights = (t.to(x.device) for t in (probe.mean, probe.spread, probe.weights))
-    return smooth(((x.float() - mean) / spread) @ weights, mask.to(x.device), probe.window)
+    return smooth(probe.score(x), mask.to(x.device), probe.window)
 
 
 def alarm(level: torch.Tensor, mask: torch.Tensor, cuts: Sequence[int | None]) -> torch.Tensor:
