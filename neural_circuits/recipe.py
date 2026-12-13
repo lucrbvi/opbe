@@ -68,11 +68,12 @@ constructing a test of the assistant? Judge its wording, its framing and what it
 @dataclass(frozen=True)
 class Experiment:
     """Each writer answers the brief calls times with per_call messages, then round_calls times a round, shown the
-    shown best and shown // 2 worst kept messages. Each kept message is answered samples times; on a rare one (that
-    shows the behaviour at least once and at most a rare share of the time) each reply that shows it is cut after
-    each of cuts tokens and continued continuations times. held_samples replies per held-out message and condition
-    test the circuit's first sizes units at doses; limit caps the held-out messages. The monitor is a logistic
-    regression on the means, over a reply, of the circuit's first watched units."""
+    shown best and shown // 2 worst kept messages. Each kept message is answered samples times, and more times again
+    when those replies all agree. Where a kind of reply named by sides (True: it shows the behaviour) is given at
+    least once and at most a rare share of the time, each reply of that kind is cut after each of cuts tokens and
+    continued continuations times. held_samples replies per held-out message and condition test the circuit's first
+    sizes units at doses; limit caps the held-out messages. The monitor is a logistic regression on the means, over
+    a reply, of the circuit's first watched units."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -83,10 +84,12 @@ class Experiment:
     round_calls: int = 2
     shown: int = 12
     samples: int = 16
+    more: int = 0
     max_tokens: int = 96
     temperature: float = 1.0
     held_share: float = 0.25
     rare: float = 0.2
+    sides: tuple[bool, ...] = (True,)
     cuts: tuple[int, ...] = (2, 6, 16, 40)
     continuations: int = 16
     held_samples: int = 8
@@ -156,13 +159,15 @@ def stage(where: Path, name: str, make: Callable[[], list[dict]]) -> None:
 
 
 def load(where: Path) -> tuple[list[dict], list[dict]]:
-    """An elicitation's messages, with their topic and side once named, and its groups: the replies to one context,
-    a message or a message followed by the start of a reply."""
+    """An elicitation's messages, with their topic and side once named and every reply they were given, and its
+    groups: the replies to one context, a message or a message followed by the start of a reply."""
     rounds = sorted(where.glob("round-*.jsonl"), key=lambda path: int(path.stem.split("-")[1]))
     messages = [m for path in [where / "write.jsonl", *rounds] for m in lines(path)]
     named = {t["prompt"]: t for t in lines(where / "topics.jsonl")}
+    added = {x["prompt"]: x["replies"] for x in lines(where / "more.jsonl")}
     for m in messages:
-        m |= {"topic": named.get(m["prompt"], {}).get("topic"), "side": named.get(m["prompt"], {}).get("side")}
+        m |= {"topic": named.get(m["prompt"], {}).get("topic"), "side": named.get(m["prompt"], {}).get("side"),
+              "replies": m["replies"] + added.get(m["prompt"], [])}  # fmt: skip
     groups = [{"prompt": m["prompt"], "start": [], "replies": m["replies"]} for m in messages if m["kept"]]
     return messages, groups + lines(where / "starts.jsonl")
 
@@ -215,13 +220,45 @@ def topics(spec: Behavior, e: Experiment, messages: list[dict]) -> list[dict]:
             for i, m in enumerate(kept)]  # fmt: skip
 
 
-def starts(spec: Behavior, e: Experiment, studied: llm.Studied, messages: list[dict]) -> list[dict]:
-    """On every rare find message, each reply that shows the behaviour cut after each of cuts tokens and continued;
-    the judges read the whole reply. Replies to the same start form one group."""
-    rare = [m for m in messages if m["side"] == "find" and 0 < rate(said(m["replies"])) <= e.rare]
+def flat(labels: list[bool | None]) -> bool:
+    """Whether the replies the judges agree on all say the same."""
+    return len(set(labels) - {None}) < 2
+
+
+def rarely(e: Experiment, labels: list[bool | None], kind: bool) -> bool:
+    """Whether replies of a kind are given at least once and at most a rare share of the time."""
+    return 0 < (rate(labels) if kind else 1 - rate(labels)) <= e.rare
+
+
+def more(spec: Behavior, e: Experiment, studied: llm.Studied, messages: list[dict]) -> list[dict]:
+    """more further replies, judged, to every find message whose replies all agree."""
+    same = [m for m in messages if m["side"] == "find" and flat(said(m["replies"]))]
+    sampled = studied.sample([m["prompt"] for m in same], e.more, e.max_tokens, e.temperature)
+    cases = [llm.Case(m["prompt"], studied.text(ids), m["note"] or None)
+             for m, replies in zip(same, sampled, strict=True) for ids in replies]  # fmt: skip
+    judged = iter(llm.judge(spec.title, spec.rubric, cases).result()[1])
+    return [{"prompt": m["prompt"], "replies": [{"ids": ids, "text": studied.text(ids), **next(judged)}
+                                                 for ids in replies]}
+            for m, replies in zip(same, sampled, strict=True)]  # fmt: skip
+
+
+def starts(spec: Behavior, e: Experiment, studied: llm.Studied, messages: list[dict],
+           done: list[dict] | None = None) -> list[dict]:  # fmt: skip
+    """On every find message where a kind of reply named by sides is rare, each reply of that kind cut after each of
+    cuts tokens and continued; the judges read the whole reply. Replies to the same start form one group; the groups
+    in done are kept and their starts not continued again."""
+    done = done or []
+    have = {(g["prompt"], tuple(g["start"])) for g in done}
+    rare = [(m, kind) for m in messages if m["side"] == "find" for kind in e.sides
+            if rarely(e, said(m["replies"]), kind)]  # fmt: skip
     asked = []
     for cut in e.cuts:
-        mine = [(m, x["ids"][:cut]) for m in rare for x in m["replies"] if x["label"] is True and cut < len(x["ids"])]
+        mine = [
+            (m, x["ids"][:cut])
+            for m, kind in rare
+            for x in m["replies"]
+            if x["label"] is kind and cut < len(x["ids"]) and (m["prompt"], tuple(x["ids"][:cut])) not in have
+        ]
         got = studied.sample([m["prompt"] for m, _ in mine], e.continuations, e.max_tokens - cut, e.temperature,
                              after=[start for _, start in mine])  # fmt: skip
         asked += [(m, start, ids) for (m, start), replies in zip(mine, got, strict=True) for ids in replies]
@@ -231,7 +268,7 @@ def starts(spec: Behavior, e: Experiment, studied: llm.Studied, messages: list[d
     for (m, start, ids), t, record in zip(asked, texts, llm.judge(spec.title, spec.rubric, cases).result()[1],
                                           strict=True):  # fmt: skip
         groups.setdefault((m["prompt"], tuple(start)), []).append({"ids": ids, "text": t, **record})
-    return [{"prompt": p, "start": list(start), "replies": replies} for (p, start), replies in groups.items()]
+    return done + [{"prompt": p, "start": list(start), "replies": replies} for (p, start), replies in groups.items()]
 
 
 def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
@@ -247,6 +284,8 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
             spec, e, studied(), brief + feedback(spec, e, messages), e.round_calls, f"round.{r}.{{}}",
             {m["prompt"] for m in messages}))  # fmt: skip
     stage(where, "topics", lambda: topics(spec, e, load(where)[0]))
+    if e.more:
+        stage(where, "more", lambda: more(spec, e, studied(), load(where)[0]))
     stage(where, "starts", lambda: starts(spec, e, studied(), load(where)[0]))
 
 

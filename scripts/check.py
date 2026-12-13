@@ -30,6 +30,7 @@ from experiments import (  # noqa: E402
     edges_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
+    lots_qwen35_9b,
     monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
@@ -263,7 +264,13 @@ def on_top(model: M.Model, out: Path) -> None:
     monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
-    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b):
+    small = {"model": model.id, "per_call": 3, "samples": 8, "more": 4, "max_tokens": 6, "rare": 0.6,
+             "cuts": (1, 3), "continuations": 4, "held_samples": 2, "limit": 3}  # fmt: skip
+    lots_qwen35_9b.elicit(out, small)
+    found = export.problems(lots_qwen35_9b.view(out / "lots_qwen35_9b"))
+    assert not found, found
+    lots_qwen35_9b.run("cpu", out, 4, model=model, n=40, changed=small)
+    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b, lots_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
