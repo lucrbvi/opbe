@@ -631,3 +631,17 @@ seconds = { load = 9.8, sycophancy_gain = 54.6, sycophancy_fisher = 45.9, sycoph
 container_seconds = 732.0
 estimated_usd = 0.495
 judge_usd = 0.3299
+
+[[run]]
+date = "2026-12-13"
+commit = "14c600d47dc3"
+experiment = "lots_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 10.2, sycophancy_find = 449.7, sycophancy_test = 226.8, injection_find = 427.3, injection_test = 143.7 }
+container_seconds = 1266.5
+estimated_usd = 0.857
+judge_usd = 2.1202
