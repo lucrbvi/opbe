@@ -49,10 +49,10 @@ def build(where: Path, runs: list[dict]) -> dict:
             **shown}  # fmt: skip
 
 
-def index(root: Path) -> None:
+def index() -> None:
     """Every view.json that holds, the newest first: by date, then by when the run wrote its results."""
     entries = []
-    for path in root.glob("*/view.json"):
+    for path in DATA.glob("*/view.json"):
         if not (ROOT / "experiments" / f"{path.parent.name}.py").exists():
             continue
         shown = json.loads(path.read_text())
@@ -62,13 +62,13 @@ def index(root: Path) -> None:
         keys = ("name", "date", "question", "findings", "model", "run")
         entries.append(({key: shown[key] for key in keys} | {"kinds": kinds}, written(path.parent)))
     entries.sort(key=lambda entry: (entry[0]["date"], entry[1]), reverse=True)
-    (root / "index.json").write_text(json.dumps([entry for entry, _ in entries], indent=1, ensure_ascii=False))
+    (DATA / "index.json").write_text(json.dumps([entry for entry, _ in entries], indent=1, ensure_ascii=False))
 
 
-def write(names: list[str], root: Path = DATA) -> bool:
+def write(names: list[str]) -> bool:
     runs = tomllib.loads((ROOT / "gpu.toml").read_text()).get("run", [])
     healthy = True
-    for where in sorted(path for path in root.iterdir() if path.is_dir() and (not names or path.name in names)):
+    for where in sorted(path for path in DATA.iterdir() if path.is_dir() and (not names or path.name in names)):
         if not (ROOT / "experiments" / f"{where.name}.py").exists():
             continue
         shown = build(where, runs)
@@ -79,7 +79,7 @@ def write(names: list[str], root: Path = DATA) -> bool:
             continue
         (where / "view.json").write_text(json.dumps(shown, ensure_ascii=False))
         print(f"{where.name}: {', '.join(section['kind'] for section in shown['sections'])}", flush=True)
-    index(root)
+    index()
     return healthy
 
 

@@ -65,18 +65,17 @@ def monitors(known: P.Known, fit: P.Read, rows: list[P.Row], reads: dict[str, P.
     return scores, chosen
 
 
-def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, modules=BEHAVIOURS,
-        ordinary=ORDINARY, sizes: tuple[int, ...] = SIZES, trained: tuple[int, ...] = TRAINED,
-        fitted: int = FITTED, traffic: int = TRAFFIC) -> dict:  # fmt: skip
+def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, sizes: tuple[int, ...] = SIZES,
+        trained: tuple[int, ...] = TRAINED, fitted: int = FITTED, traffic: int = TRAFFIC) -> dict:  # fmt: skip
     clock = recipe.Clock("monitor")
     model = model or M.load(MODEL, device)
     clock.lap("load")
     where = out / "monitor_qwen35_9b"
     where.mkdir(parents=True, exist_ok=True)
     after = tuple(range(2, model.n_layers, 4))
-    held = {m.BEHAVIOR.name: P.replies(model, m, out)[1]["held"] for m in ordinary}
+    held = {m.BEHAVIOR.name: P.replies(model, m, out)[1]["held"] for m in ORDINARY}
     found, lines = {}, []
-    for module in modules:
+    for module in BEHAVIOURS:
         known = P.known(model, module, out)
         name, units = known.spec.name, known.circuit.top(max(sizes))
         rows = P.some([r for r in known.rows["find"] if r.label is not None], fitted, SEED)

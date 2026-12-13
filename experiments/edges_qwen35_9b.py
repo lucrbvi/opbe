@@ -138,16 +138,15 @@ def study(model: M.Model, known: P.Known, where: Path, batch_size: int, clock: r
                       "strongest": [[int(i), int(j), float(flow[i, j])] for i, j in strongest]}}  # fmt: skip
 
 
-def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, modules=BEHAVIOURS,
-        n: int = NODES, read: int = READ, ranked: int = RANKED, linked: int = LINKED,
-        sizes: tuple[int, ...] = SIZES) -> dict:  # fmt: skip
+def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n: int = NODES, read: int = READ,
+        ranked: int = RANKED, linked: int = LINKED, sizes: tuple[int, ...] = SIZES) -> dict:  # fmt: skip
     clock = recipe.Clock("edges")
     model = model or M.load(MODEL, device)
     clock.lap("load")
     where = out / "edges_qwen35_9b"
     where.mkdir(parents=True, exist_ok=True)
     found = {}
-    for module in modules:
+    for module in BEHAVIOURS:
         known = P.known(model, module, out)
         found[known.spec.name] = study(model, known, where, batch_size, clock, n, read, ranked, linked, sizes)
     (where / "edges.json").write_text(json.dumps(found, indent=1))

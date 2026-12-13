@@ -223,13 +223,13 @@ def study(model: M.Model, module: ModuleType, other: ModuleType, out: Path, batc
     clock.lap(f"{spec.name}_judge")
 
 
-def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, modules=BEHAVIOURS,
-        ways: Sequence[Spec] = WAYS, settings: dict | None = None) -> dict:  # fmt: skip
+def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, ways: Sequence[Spec] = WAYS,
+        settings: dict | None = None) -> dict:  # fmt: skip
     clock = recipe.Clock(NAME)
     model = model or M.load(MODEL, device)
     clock.lap("load")
     torch.manual_seed(SEED + 1)
-    for module, other in zip(modules, reversed(modules), strict=True):
+    for module, other in zip(BEHAVIOURS, reversed(BEHAVIOURS), strict=True):
         study(model, module, other, out, batch_size, ways, settings or {}, clock)
     gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
     report = {"experiment": NAME, "model": model.id, "device": device, "gpu": gpu,

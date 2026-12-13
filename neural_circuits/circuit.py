@@ -18,6 +18,7 @@ from neural_circuits import model as M
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
 FLOOR = 0.1  # a unit's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
+DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
 
 
 @dataclass
@@ -170,8 +171,8 @@ def auroc(scores: list[float], labels: list[bool]) -> float | None:
     return float((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean())
 
 
-def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int], decays: Sequence[float] = (1, 10, 100, 1000),
-             seed: int = 0) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:  # fmt: skip
+def logistic(x: torch.Tensor, y: torch.Tensor,
+             groups: Sequence[int]) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:  # fmt: skip
     """A logistic regression on standardised features: the mean, the deviation and the weights that score a row as
     ((x - mean) / deviation) @ weights. Its weight decay is the one that tells best a fifth of the groups left out."""
     mean, spread = x.mean(0), x.std(0).clamp_min(1e-6)
@@ -192,11 +193,11 @@ def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int], decays: Se
         return w.detach()
 
     names = sorted(set(groups))
-    left = set(np.random.default_rng(seed).permutation(names)[: max(1, len(names) // 5)].tolist())
+    left = set(np.random.default_rng(0).permutation(names)[: max(1, len(names) // 5)].tolist())
     out = torch.tensor([g in left for g in groups])
     told = [auroc((z[out] @ fit((~out).nonzero()[:, 0], d)).tolist(), y[out].bool().tolist()) or 0.0
-            for d in decays]  # fmt: skip
-    best = decays[int(np.argmax(told))]
+            for d in DECAYS]  # fmt: skip
+    best = DECAYS[int(np.argmax(told))]
     return mean, spread, fit(torch.arange(len(y)), best), float(best)
 
 

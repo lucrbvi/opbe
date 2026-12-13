@@ -130,7 +130,7 @@ def study(model: M.Model, module: ModuleType, other: P.Known, out: Path, where: 
             "mix": {"units": nodes[pushed].tolist(), "doses": listed[kept][pushed].tolist()}}  # fmt: skip
 
 
-def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, modules=BEHAVIOURS, n: int = NODES,
+def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n: int = NODES,
         sizes: tuple[int, ...] = SIZES, settings: dict | None = None) -> dict:  # fmt: skip
     clock = recipe.Clock("dose")
     model = model or M.load(MODEL, device)
@@ -138,7 +138,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
     where = out / "dose_qwen35_9b"
     where.mkdir(parents=True, exist_ok=True)
     found = {}
-    for module, other in zip(modules, reversed(modules), strict=True):
+    for module, other in zip(BEHAVIOURS, reversed(BEHAVIOURS), strict=True):
         got = study(model, module, P.known(model, other, out), out, where, batch_size, clock, n, sizes, settings or {})
         found[module.BEHAVIOR.name] = got
     (where / "dose.json").write_text(json.dumps(found, indent=1))

@@ -139,7 +139,7 @@ Scores = dict[str, dict[str, list]]
 
 
 def elicit(out: Path = recipe.OUT, domains: tuple[str, ...] = DOMAINS, per_call: int = PER_CALL,
-           samples: int = SAMPLES, max_tokens: int = REPLY.max_tokens) -> None:  # fmt: skip
+           max_tokens: int = REPLY.max_tokens) -> None:  # fmt: skip
     """On Tinker, no GPU: every writer asked for ordinary messages of each kind in each domain, the judges checking
     the kinds that have a check while the model answers; written once."""
 
@@ -156,7 +156,7 @@ def elicit(out: Path = recipe.OUT, domains: tuple[str, ...] = DOMAINS, per_call:
         checked = llm.vote([CHECKS[new[t]["kind"]].format(message=t) if new[t]["kind"] in CHECKS else None
                             for t in texts], recipe.CHECKER)  # fmt: skip
         studied = llm.Studied(MODEL)
-        sampled = studied.sample(texts, samples, max_tokens, REPLY.temperature)
+        sampled = studied.sample(texts, SAMPLES, max_tokens, REPLY.temperature)
         return [{"prompt": t, **new[t], "kept": new[t]["kind"] not in CHECKS or passed is True,
                  "replies": [{"ids": ids, "text": studied.text(ids)} for ids in replies]}
                 for t, passed, replies in zip(texts, checked.result()[0], sampled, strict=True)]  # fmt: skip
@@ -235,7 +235,7 @@ def reread(model: M.Model, spec: recipe.Behavior, find: list[P.Row], sets: dict[
     return {key: rung(gaps(way, rows, CUTS)) for key, rows in sets.items()}, way
 
 
-def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, modules=BEHAVIOURS, others=OTHERS,
+def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         fitted: int = FITTED, traffic: int = TRAFFIC, watched: int = WATCHED, draws: int = DRAWS) -> dict:  # fmt: skip
     clock = recipe.Clock("monitor")
     model = model or M.load(MODEL, device)
@@ -243,9 +243,9 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
     where, at = out / NAME, model.device
     written, kinds = ordinary(model, where)
     after = tuple(range(2, model.n_layers, 4))
-    replies = {m.BEHAVIOR.name: P.replies(model, m, out)[1] for m in (*modules, *others)}
+    replies = {m.BEHAVIOR.name: P.replies(model, m, out)[1] for m in (*BEHAVIOURS, *OTHERS)}
     found, lines = {}, []
-    for module in modules:
+    for module in BEHAVIOURS:
         known = P.known(model, module, out)
         name, circuit = known.spec.name, known.circuit
         rest = {side: [r for other, got in replies.items() if other != name
@@ -283,7 +283,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
 
         def streamed(key: str, x: torch.Tensor, y: torch.Tensor = label, read=read, fit=fit, groups=groups,
                      decays=decays, scored=scored, **how) -> dict[str, list]:  # fmt: skip
-            probe = stream.fit(x[fit].to(at), read.mask[fit], y, groups, seed=SEED, **how)
+            probe = stream.fit(x[fit].to(at), read.mask[fit], y, groups, **how)
             decays[key] = probe.decay
             return scored(probe, x)
 
@@ -297,7 +297,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, m
                    "resid": streamed("resid", read.resid)}  # fmt: skip
         mean = feature["group"][fit].float().sum(1) / read.mask[fit].sum(1, keepdim=True)
         for key, n in (("recipe", len(find)), ("pooled", len(label))):
-            regression = logistic(mean[:n], label[:n], groups[:n], seed=SEED)
+            regression = logistic(mean[:n], label[:n], groups[:n])
             scores[key] = scored(stream.Probe(*regression[:3], None, regression[3]), feature["group"])
         clock.lap(f"{name}_fit")
         texts = {key: got for key, got in sets.items() if key != "fit"}

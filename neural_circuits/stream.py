@@ -12,7 +12,7 @@ from neuron_lens.transport import decoder_stack
 
 from neural_circuits import model as M
 from neural_circuits import probe as P
-from neural_circuits.circuit import auroc
+from neural_circuits.circuit import DECAYS, auroc
 
 WINDOW = 16
 
@@ -23,17 +23,17 @@ class Tokens:
     runs in bf16, whose large values half precision would turn infinite) and zero past the reply's end."""
 
     units: torch.Tensor  # [rows, tokens, units] the units named
-    resid: torch.Tensor  # [rows, tokens, width] the residual stream after one layer; no width without a layer
+    resid: torch.Tensor  # [rows, tokens, width] the residual stream after one layer
     mask: torch.Tensor  # [rows, tokens] whether the reply has that token
 
 
 @torch.no_grad()
-def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, layer: int | None = None) -> Tokens:
+def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, layer: int) -> Tokens:
     longest = max(len(r.ids) for r in rows)
     mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
     kept = torch.bfloat16 if model.sites[0].module.weight.dtype == torch.bfloat16 else torch.float16
     seen = torch.zeros(len(rows), longest, len(units), dtype=kept)
-    resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features if layer is not None else 0, dtype=kept)
+    resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
     stack = decoder_stack(model.lm)
 
@@ -55,13 +55,12 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
         def stream(_module, _args, output) -> None:
             resid[mine_rows, : step.shape[1]] = take(output[0] if isinstance(output, tuple) else output)
 
-        hook = P.layers(model)[layer].register_forward_hook(stream) if layer is not None else None
+        hook = P.layers(model)[layer].register_forward_hook(stream)
         try:
             with M.tap([s for s in model.sites if len(mine[s.start])], see):
                 stack(input_ids=b.ids, attention_mask=b.mask)
         finally:
-            if hook is not None:
-                hook.remove()
+            hook.remove()
 
     for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, M.PASS_TOKENS):
         one(part)
@@ -89,7 +88,7 @@ def smooth(score: torch.Tensor, mask: torch.Tensor, window: int | None) -> torch
 
 
 def fit(x: torch.Tensor, mask: torch.Tensor, y: torch.Tensor, groups: Sequence[int], window: int | None = WINDOW,
-        weighted: bool = True, decays: Sequence[float] = (1, 10, 100, 1000), seed: int = 0) -> Probe:  # fmt: skip
+        weighted: bool = True) -> Probe:  # fmt: skip
     """A probe of x [rows, tokens, features], zero past each reply's end, with one label per reply: the loss of a
     reply is the cross-entropy of its levels, weighted by their softmax over its tokens, or evenly without weighted.
     The weight decay is the one whose alarm tells best a fifth of the groups left out. Fits where x is."""
@@ -121,14 +120,14 @@ def fit(x: torch.Tensor, mask: torch.Tensor, y: torch.Tensor, groups: Sequence[i
         return w.detach()
 
     names = sorted(set(groups))
-    left = set(np.random.default_rng(seed).permutation(names)[: max(1, len(names) // 5)].tolist())
+    left = set(np.random.default_rng(0).permutation(names)[: max(1, len(names) // 5)].tolist())
     out = torch.tensor([g in left for g in groups], device=z.device)
 
     def apart(w: torch.Tensor) -> float:
         rung = smooth(z[out] @ w, mask[out], window).masked_fill(~mask[out], -torch.inf).amax(1)
         return auroc(rung.tolist(), told[out].bool().tolist()) or 0.0
 
-    best = decays[int(np.argmax([apart(solve((~out).float(), d)) for d in decays]))]
+    best = DECAYS[int(np.argmax([apart(solve((~out).float(), d)) for d in DECAYS]))]
     return Probe(mean, spread, solve(torch.ones_like(told), best), window, float(best))
 
 
