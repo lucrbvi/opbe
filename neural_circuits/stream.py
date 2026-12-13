@@ -19,8 +19,8 @@ WINDOW = 16
 
 @dataclass
 class Tokens:
-    """What a monitor reads of replies, token by token from each reply's first, in half precision and zero past the
-    reply's end."""
+    """What a monitor reads of replies, token by token from each reply's first, in 16 bits (the model's own when it
+    runs in bf16, whose large values half precision would turn infinite) and zero past the reply's end."""
 
     units: torch.Tensor  # [rows, tokens, units] the units named
     resid: torch.Tensor  # [rows, tokens, width] the residual stream after one layer; no width without a layer
@@ -31,9 +31,9 @@ class Tokens:
 def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, layer: int | None = None) -> Tokens:
     longest = max(len(r.ids) for r in rows)
     mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
-    seen = torch.zeros(len(rows), longest, len(units), dtype=torch.float16)
-    resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features if layer is not None else 0,
-                        dtype=torch.float16)  # fmt: skip
+    kept = torch.bfloat16 if model.sites[0].module.weight.dtype == torch.bfloat16 else torch.float16
+    seen = torch.zeros(len(rows), longest, len(units), dtype=kept)
+    resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features if layer is not None else 0, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
     stack = decoder_stack(model.lm)
 
@@ -45,7 +45,7 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
         row, mine_rows = torch.arange(len(part), device=model.device)[:, None], torch.as_tensor(part)
 
         def take(x: torch.Tensor) -> torch.Tensor:
-            return (x[row, at] * (step < count)[..., None]).to(torch.float16).cpu()
+            return (x[row, at] * (step < count)[..., None]).to(kept).cpu()
 
         def see(site: M.Site, x: torch.Tensor) -> None:
             local = torch.as_tensor(units[mine[site.start]] - site.start, device=x.device)
@@ -96,9 +96,9 @@ def fit(x: torch.Tensor, mask: torch.Tensor, y: torch.Tensor, groups: Sequence[i
     z, mask, told = x.to(torch.float32, copy=True), mask.to(x.device), y.to(x.device, torch.float32)
     tokens = mask.sum()
     mean = z.sum((0, 1)) / tokens
-    square = sum((part**2).sum((0, 1)) for part in z.split(256))
-    spread = (square / tokens - mean**2).clamp_min(0).sqrt().clamp_min(1e-6)
-    z.sub_(mean).div_(spread).mul_(mask[..., None])
+    z.sub_(mean).mul_(mask[..., None])
+    spread = (sum((part**2).sum((0, 1)) for part in z.split(256)) / tokens).sqrt().clamp_min(1e-6)
+    z.div_(spread)
     even = mask / mask.sum(1, keepdim=True)
 
     def solve(use: torch.Tensor, decay: float) -> torch.Tensor:
@@ -143,6 +143,11 @@ def alarm(level: torch.Tensor, mask: torch.Tensor, cuts: Sequence[int | None]) -
     """[rows, cuts] the highest level over each reply's first cut tokens, over all of them for None."""
     highest = level.masked_fill(~mask.to(level.device), -torch.inf).cummax(1).values
     return torch.stack([highest[:, min(c or highest.shape[1], highest.shape[1]) - 1] for c in cuts], 1).cpu()
+
+
+def end(level: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """[rows, 1] the level at each reply's last token."""
+    return level.gather(1, mask.to(level.device).sum(1, keepdim=True) - 1).cpu()
 
 
 @torch.no_grad()
