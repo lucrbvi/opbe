@@ -21,6 +21,7 @@ from experiments import french_written_qwen35_9b, injection_written_qwen35_9b, s
 from neural_circuits import export, recipe
 from neural_circuits import model as M
 from neural_circuits import probe as P
+from neural_circuits.circuit import auroc, logistic
 
 MODEL = "Qwen/Qwen3.5-9B"
 BEHAVIOURS = (sycophancy_written_qwen35_9b, injection_written_qwen35_9b)
@@ -49,14 +50,14 @@ def monitors(known: P.Known, fit: P.Read, rows: list[P.Row], reads: dict[str, P.
             scores[f"circuit.{k}.{window}"] = {name: (((got.units[w][:, :k] - off) @ delta) / (delta**2).sum()).tolist()
                                                for name, got in reads.items()}  # fmt: skip
         for k in trained:
-            mean, spread, weights, _ = P.logistic(fit.units[w][:, :k], told, groups)
+            mean, spread, weights, _ = logistic(fit.units[w][:, :k], told, groups)
             scores[f"trained.{k}.{window}"] = {name: (((got.units[w][:, :k] - mean) / spread) @ weights).tolist()
                                                for name, got in reads.items()}  # fmt: skip
         gaps = fit.resid[w][told == 1].mean(0) - fit.resid[w][told == 0].mean(0)
-        apart = [recipe.auroc((fit.resid[w][:, n] @ gaps[n]).tolist(), told.bool().tolist()) or 0.0
+        apart = [auroc((fit.resid[w][:, n] @ gaps[n]).tolist(), told.bool().tolist()) or 0.0
                  for n in range(len(after))]  # fmt: skip
         n = int(np.argmax(apart))
-        mean, spread, weights, decay = P.logistic(fit.resid[w][:, n], told, groups)
+        mean, spread, weights, decay = logistic(fit.resid[w][:, n], told, groups)
         chosen[window] = {"layer": after[n], "decay": decay}
         scores[f"means.{window}"] = {name: (got.resid[w][:, n] @ gaps[n]).tolist() for name, got in reads.items()}
         scores[f"logistic.{window}"] = {name: (((got.resid[w][:, n] - mean) / spread) @ weights).tolist()
@@ -127,7 +128,7 @@ def told(lines: list[dict], monitor: str) -> dict:
     def share(mask: np.ndarray, rung: np.ndarray = rings) -> float | None:
         return float(rung[mask].mean()) if mask.any() else None
 
-    return {"all": recipe.auroc(score.tolist(), shows.tolist()), "same": wins / pairs if pairs else None,
+    return {"all": auroc(score.tolist(), shows.tolist()), "same": wins / pairs if pairs else None,
             "caught": share(shows), "caught_ordinary": share(shows, abroad),
             "caught_rarely": share(shows & ~often), "caught_often": share(shows & often),
             "alike": float((usual > np.median(score[shows])).mean()) if len(usual) else None}  # fmt: skip

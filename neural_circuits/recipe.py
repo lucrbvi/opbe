@@ -17,7 +17,7 @@ import torch
 from neural_circuits import export, llm
 from neural_circuits import model as M
 from neural_circuits import record as R
-from neural_circuits.circuit import Circuit, measure, relative
+from neural_circuits.circuit import Circuit, auroc, logistic, means, measure, relative
 
 OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
 WRITERS = {"glm-5.3-flash": "GLM-5.3-Flash", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
@@ -71,7 +71,8 @@ class Experiment:
     shown best and shown // 2 worst kept messages. Each kept message is answered samples times; on a rare one (that
     shows the behaviour at least once and at most a rare share of the time) each reply that shows it is cut after
     each of cuts tokens and continued continuations times. held_samples replies per held-out message and condition
-    test the circuit's first sizes units at doses; limit caps the held-out messages."""
+    test the circuit's first sizes units at doses; limit caps the held-out messages. The monitor is a logistic
+    regression on the means, over a reply, of the circuit's first watched units."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -90,6 +91,7 @@ class Experiment:
     continuations: int = 16
     held_samples: int = 8
     sizes: tuple[int, ...] = (1000,)
+    watched: int = 100
     doses: tuple[float, ...] = (1.0, 2.0)
     limit: int | None = None
     seed: int = 0
@@ -268,14 +270,6 @@ def called(name: str, e: Experiment) -> str:
     return f"{UNITS[units]} {sign}" + (f", first {int(k):,}" if len(e.sizes) > 1 else "") + f", ×{dose}"
 
 
-def auroc(scores: list[float], labels: list[bool]) -> float | None:
-    x, y = np.asarray(scores, dtype=float), np.asarray(labels, dtype=bool)
-    pos, neg = x[y], x[~y]
-    if not len(pos) or not len(neg):
-        return None
-    return float((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean())
-
-
 def find(model: M.Model, spec: Behavior, e: Experiment,
          groups: list[tuple[list[int], dict]]) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor], dict]:  # fmt: skip
     """The circuit of every reply in the find groups, weighted against its group (circuit.relative)."""
@@ -378,8 +372,20 @@ def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, 
              if asked[i][0] == "none" and tested[i]["label"] is not None and tested[i]["ids"]]  # fmt: skip
     told = [bool(tested[i]["label"]) for _, i in plain]
     level = [(read[n]["level"], read[n]["reply_start"]) for n, _ in plain]
+    fit = [(head[m["prompt"]], x["ids"], x["label"], n) for n, m in enumerate(messages) if m["side"] == "find"
+           for x in m["replies"] if x["label"] is not None and x["ids"]]  # fmt: skip
+    watched = circuit.top(e.watched)
+    seen = means(model, [f[0] for f in fit], [f[1] for f in fit], watched, batch_size)
+    mean, spread, weights, _ = logistic(seen, torch.tensor([f[2] for f in fit], dtype=torch.float32),
+                                        [f[3] for f in fit])  # fmt: skip
+    seen = means(model, [head[asked[i][1]["prompt"]] for _, i in plain], [tested[i]["ids"] for _, i in plain],
+                 watched, batch_size)  # fmt: skip
+    fitted = {"units": watched.tolist(), "mean": mean.tolist(), "spread": spread.tolist(), "weights": weights.tolist()}
+    (where / "monitor.json").write_text(json.dumps(fitted))
     monitor = {"k": k, "samples": len(plain), "before": auroc([float(x[s - 1]) for x, s in level], told),
-               "during": auroc([float(x[s:].mean()) for x, s in level], told)}  # fmt: skip
+               "during": auroc([float(x[s:].mean()) for x, s in level], told), "watched": e.watched,
+               "fitted": auroc((((seen - mean) / spread) @ weights).tolist(), told)}  # fmt: skip
+    clock.lap("monitor")
     (where / "tested.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tested))
     summary = {"found": found, "held": len(held), "firm": len(firm), "monitor": monitor, "rollouts": len(rollouts),
                "labelled": labelled, "conditions": {n: measures(n) for n in ["none", *pushes]}}  # fmt: skip
@@ -438,7 +444,8 @@ def view(spec: Behavior, e: Experiment, where: Path) -> dict:
     found, monitor, k = summary["found"], summary["monitor"], e.sizes[-1]
     at = {n: got for n, got in summary["conditions"].items()}
     on = " and ".join(f"{say(at[f'circuit.{k}.on.{d:g}']['rate'], 'percent')} at ×{d:g}" for d in e.doses)
-    ruled = (f"at AUROC {say(monitor['during'])} over the reply and {say(monitor['before'])} before it"
+    ruled = (f"at AUROC {say(monitor['fitted'])}; the level of its first {count(k)} gives {say(monitor['during'])}, "
+             f"and {say(monitor['before'])} before the reply"
              if monitor["during"] is not None else "not at all: they all fall on one side")  # fmt: skip
     shows = spec.labels[0][0].upper() + spec.labels[0][1:]
     findings = [
@@ -450,7 +457,8 @@ def view(spec: Behavior, e: Experiment, where: Path) -> dict:
         f"{say(at[f'dense.{k}.on.1']['rate'], 'percent')}.",
         f"Pushed off at ×1, it gives {say(at[f'circuit.{k}.off.1']['rate'], 'percent')}, against "
         f"{say(at[f'random.{k}.off.1']['rate'], 'percent')} for random units.",
-        f"Over {count(monitor['samples'])} held-out replies, its level tells the behaviour apart {ruled}.",
+        f"On {count(monitor['samples'])} held-out replies, a regression on its first {count(monitor['watched'])} "
+        f"units tells the behaviour apart {ruled}.",
     ]
     sections = [
         export.table(
