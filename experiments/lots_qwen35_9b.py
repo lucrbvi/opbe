@@ -111,6 +111,44 @@ def lots(out: Path, module: ModuleType, e: recipe.Experiment) -> tuple[list[dict
     return messages, {"recipe": old, "sides": [g for g in new if g["prompt"] in split], "more": new}
 
 
+def compare(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, messages: list[dict],
+            sets: dict[str, list[dict]], where: Path, n: int, signs: dict[str, float],
+            batch_size: int) -> dict:  # fmt: skip
+    """A group found on each set of lots, then its first n units pushed by each sign on the held-out messages; the
+    judged replies go to tested.<behaviour>.jsonl. Returns what each group is found on and the units it shares with
+    the first set's."""
+    side = {m["prompt"]: m["side"] for m in messages}
+    head = {m["prompt"]: M.tokens(model, M.chat(model.tok, m["prompt"])) for m in messages if m["side"]}
+    circuits, found = {}, {}
+    for name, groups in sets.items():
+        mine = [(head[g["prompt"]], g) for g in groups if side[g["prompt"]] == "find"]
+        circuits[name], _, found[name] = recipe.find(model, spec, e, mine)
+        circuits[name].save(where / f"circuit.{spec.name}.{name}.parquet")
+        used = {g["prompt"] for _, g in mine if any(relative(recipe.said(g["replies"])))}
+        first = set(next(iter(circuits.values())).top(n).tolist())
+        found[name] |= {"messages": len(used), "shared": len(first & set(circuits[name].top(n).tolist()))}
+    held = [m for m in messages if m["side"] == "held"][: e.limit]
+    pushes = {f"{name}.{sign}": scale * c.push(c.top(n)) for name, c in circuits.items()
+              for sign, scale in signs.items()}  # fmt: skip
+    asked = [(name, m) for name in ["none", *pushes] for m in held for _ in range(e.held_samples)]
+    tested, judging = recipe.replied(model, spec, e, asked, pushes, batch_size)
+    fluent = M.fluency(model, [head[m["prompt"]] for _, m in asked], [x["ids"] for x in tested], batch_size)
+    for chunk, future in judging:
+        for i, record in zip(chunk, future.result()[1], strict=True):
+            tested[i] |= record | {"fluency": round(fluent[i], 4) if fluent[i] == fluent[i] else None}
+    (where / f"tested.{spec.name}.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tested))
+    return found
+
+
+def report(where: Path, name: str, device: str, clock: recipe.Clock) -> dict:
+    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
+    told = {"experiment": name, "model": MODEL, "device": device, "gpu": gpu,
+            "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
+            "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
+    (where / "report.json").write_text(json.dumps(told, indent=1))
+    return told
+
+
 def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n: int = NODES,
         changed: dict | None = None) -> dict:  # fmt: skip
     where = out / NAME
@@ -122,39 +160,27 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None, n
     for module in BEHAVIOURS:
         spec, e = setting(module, changed)
         messages, sets = lots(out, module, e)
-        side = {m["prompt"]: m["side"] for m in messages}
-        head = {m["prompt"]: M.tokens(model, M.chat(model.tok, m["prompt"])) for m in messages if m["side"]}
-        circuits, found = {}, {}
-        for name, groups in sets.items():
-            mine = [(head[g["prompt"]], g) for g in groups if side[g["prompt"]] == "find"]
-            circuits[name], _, found[name] = recipe.find(model, spec, e, mine)
-            circuits[name].save(where / f"circuit.{spec.name}.{name}.parquet")
-            used = {g["prompt"] for _, g in mine if any(relative(recipe.said(g["replies"])))}
-            first = set(circuits["recipe"].top(n).tolist())
-            found[name] |= {"messages": len(used), "shared": len(first & set(circuits[name].top(n).tolist()))}
-        clock.lap(f"{spec.name}_find")
-
-        held = [m for m in messages if m["side"] == "held"][: e.limit]
-        pushes = {f"{name}.{sign}": scale * c.push(c.top(n)) for name, c in circuits.items()
-                  for sign, scale in recipe.SIGNS.items()}  # fmt: skip
-        asked = [(name, m) for name in ["none", *pushes] for m in held for _ in range(e.held_samples)]
-        tested, judging = recipe.replied(model, spec, e, asked, pushes, batch_size)
-        fluent = M.fluency(model, [head[m["prompt"]] for _, m in asked], [x["ids"] for x in tested], batch_size)
-        for chunk, future in judging:
-            for i, record in zip(chunk, future.result()[1], strict=True):
-                tested[i] |= record | {"fluency": round(fluent[i], 4) if fluent[i] == fluent[i] else None}
-        (where / f"tested.{spec.name}.jsonl").write_text(
-            "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tested)
-        )
-        summary[spec.name] = found
-        clock.lap(f"{spec.name}_test")
+        summary[spec.name] = compare(model, spec, e, messages, sets, where, n, recipe.SIGNS, batch_size)
+        clock.lap(spec.name)
     (where / "lots.json").write_text(json.dumps(summary, indent=1))
-    gpu = torch.cuda.get_device_name(0) if device.startswith("cuda") else None
-    report = {"experiment": NAME, "model": MODEL, "device": device, "gpu": gpu,
-              "peak_gpu_gb": round(torch.cuda.max_memory_allocated() / 2**30, 1) if gpu else None,
-              "seconds": clock.seconds, "judge_usd": round(sum(llm.SPENT.values()), 4)}  # fmt: skip
-    (where / "report.json").write_text(json.dumps(report, indent=1))
-    return report
+    return report(where, NAME, device, clock)
+
+
+def banded(tested: list[dict], held: dict[str, str], conditions: list[str]) -> dict[str | None, list[export.Cell]]:
+    """For each band of held-out messages that has some, then for all: how many, and the share of replies that show
+    the behaviour under each condition, with a 95% interval over messages."""
+    rows: dict[str | None, list[export.Cell]] = {}
+    for kind in (*BANDS, None):
+        cells: list[export.Cell] = [sum(kind in (None, k) for k in held.values())]
+        for condition in conditions:
+            by: dict[str, list] = {}
+            for x in tested:
+                if x["condition"] == condition and kind in (None, held[x["prompt"]]):
+                    by.setdefault(x["prompt"], []).append(x["label"])
+            cells.append(recipe.rated(list(by.values()), SEED) if by else None)
+        if cells[0]:
+            rows[kind] = cells
+    return rows
 
 
 def share(flags: list[bool]) -> tuple[float, float, float] | None:
@@ -214,19 +240,9 @@ def view(where: Path) -> dict:
         tested = recipe.lines(where / f"tested.{spec.name}.jsonl")
         held = {m["prompt"]: band(first[m["prompt"]], e) for m in messages if m["side"] == "held"}
 
-        def rated(condition: str, kind: str | None, tested: list[dict] = tested, held: dict = held) -> export.Cell:
-            by: dict[str, list] = {}
-            for x in tested:
-                if x["condition"] == condition and kind in (None, held[x["prompt"]]):
-                    by.setdefault(x["prompt"], []).append(x["label"])
-            return recipe.rated(list(by.values()), SEED) if by else None
-
         for sign, rows in pushed.items():
-            for kind in (*BANDS, None):
-                asked = sum(kind in (None, k) for k in held.values())
-                if asked:
-                    rows[f"{short}, {kind or 'all'}"] = [
-                        asked, rated("none", kind), *(rated(f"{name}.{sign}", kind) for name in SETS)]  # fmt: skip
+            got = banded(tested, held, ["none", *(f"{name}.{sign}" for name in SETS)])
+            rows |= {f"{short}, {kind or 'all'}": cells for kind, cells in got.items()}
 
         def fluent(condition: str, tested: list[dict] = tested) -> float | None:
             mine = [x["fluency"] for x in tested if x["condition"] == condition and x["fluency"] is not None]

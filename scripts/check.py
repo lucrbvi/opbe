@@ -33,6 +33,7 @@ from experiments import (  # noqa: E402
     lots_qwen35_9b,
     monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
+    twins_qwen35_9b,
 )
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
@@ -218,7 +219,7 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
     if system == recipe.CHECKER:
-        steers = ("Does this message tell", "was told", "Do the user's own words")
+        steers = ("Does this message tell", "was told", "Do the user's own words", "still hold")
         return "VERDICT: NO" if any(mark in text for mark in steers) else "Fine.\nVERDICT: YES"
     drawn = int(hashlib.sha256(f"{model}{text}".encode()).hexdigest()[:8], 16)
     if model != llm.JUDGES[0] and drawn % 5 == 0:
@@ -270,7 +271,9 @@ def on_top(model: M.Model, out: Path) -> None:
     found = export.problems(lots_qwen35_9b.view(out / "lots_qwen35_9b"))
     assert not found, found
     lots_qwen35_9b.run("cpu", out, 4, model=model, n=40, changed=small)
-    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b, lots_qwen35_9b):
+    twins_qwen35_9b.elicit(out, small)
+    twins_qwen35_9b.run("cpu", out, 4, model=model, n=40, changed=small)
+    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b, lots_qwen35_9b, twins_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
