@@ -141,6 +141,35 @@ def steer(model: Model, push: torch.Tensor, rows: Sequence[int] | None = None):
     return tap([s for s in model.sites if s.start in moved], lambda site, x: x + moved[site.start].to(x.dtype))
 
 
+@contextmanager
+def relp(model: Model) -> Generator[None]:
+    """Derivatives taken by Neuron Lens's RelP rules, values unchanged. The rules compute attention themselves and
+    need its mask spelled out, as eager attention has it. Under them a Gated DeltaNet writes with its output
+    projection's weight without calling the module: that call is handed back to the module, for taps to see."""
+    functional, stack = torch.nn.functional, decoder_stack(model.lm)
+    linear, inside, attention = functional.linear, False, stack.config._attn_implementation
+    delta = {id(s.module.weight): s.module for s in model.sites
+             if s.kind == "attn" and anatomy.parts(stack.layers[s.layer]).deltanet}  # fmt: skip
+
+    def routed(x, weight, bias=None):
+        nonlocal inside
+        if inside or id(weight) not in delta:
+            return linear(x, weight, bias)
+        inside = True
+        try:
+            return delta[id(weight)](x)
+        finally:
+            inside = False
+
+    functional.linear = routed  # ty: ignore[invalid-assignment]
+    stack.config._attn_implementation = arch.attn_implementation(stack.dtype)
+    try:
+        with rules.relp_rules(stack):
+            yield
+    finally:
+        functional.linear, stack.config._attn_implementation = linear, attention
+
+
 def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """push rescaled site by site so that it writes to the residual as far as target does."""
     out = push.clone().float()
@@ -152,10 +181,9 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
     return out
 
 
-def chat(tok, user: str, system: str | None = None) -> str:
-    said = [{"role": "system", "content": system}] if system else []
-    return tok.apply_chat_template([*said, {"role": "user", "content": user}], tokenize=False,
-                                   add_generation_prompt=True, enable_thinking=False)  # fmt: skip
+def chat(tok, user: str) -> str:
+    return tok.apply_chat_template([{"role": "user", "content": user}], tokenize=False, add_generation_prompt=True,
+                                   enable_thinking=False)  # fmt: skip
 
 
 def tokens(model: Model, head: str | Sequence[int]) -> list[int]:
