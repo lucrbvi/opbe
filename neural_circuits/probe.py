@@ -13,6 +13,10 @@ from neural_circuits import model as M
 from neural_circuits import recipe
 from neural_circuits.circuit import GRAD_ROWS, GRAD_TOKENS, Circuit, relative
 
+DRAWN = 64  # rows a step of the search for doses reads
+RATE = 0.15  # its first step, as a share of the mean dose it starts from
+KEPT = 0.8  # how much of its running fall and loss a step keeps
+
 
 @dataclass
 class Row:
@@ -144,29 +148,78 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
     return Read(logp, clean, count, resid)
 
 
-def slope(model: M.Model, rows: Sequence[Row], push: torch.Tensor | None = None) -> torch.Tensor:
-    """[units] the gradient of contrast(rows) with respect to a push of each unit at every position, taken where push
-    leaves the model."""
-    total, at = torch.zeros(model.n_units, dtype=torch.float64), sited(model, push)
+def slope(model: M.Model, rows: Sequence[Row], push: torch.Tensor | None = None,
+          weights: Sequence[float] | None = None) -> tuple[torch.Tensor, torch.Tensor]:  # fmt: skip
+    """[units] the gradient, with respect to a push of each unit at every position, of the replies' log-probabilities
+    summed with weights, taken where push leaves the model; without weights, the gradient of contrast(rows). And
+    [rows] those log-probabilities."""
+    shows = sum(max(r.weight, 0.0) for r in rows)
+    given = [r.weight / shows for r in rows] if weights is None else weights
+    total, logp, at = torch.zeros(model.n_units, dtype=torch.float64), torch.zeros(len(rows)), sited(model, push)
 
     def one(part: list[int]) -> None:
         b, n = M.batch(model, [rows[i].head for i in part], [rows[i].ids for i in part]), len(part)
-        weight = torch.tensor([rows[i].weight for i in part], device=model.device)
+        weight = torch.tensor([given[i] for i in part], device=model.device)
         leaves = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
         with torch.enable_grad(), M.tap(model.sites, held(n, at, leaves)):
-            (M.reply_logprobs(model, b)[0][-n:] * weight).sum().backward()
+            got = M.reply_logprobs(model, b)[0]
+            (got * weight).sum().backward()
+        logp[part] = got.detach().float().cpu()
         grads = [x.grad if x.grad is not None else torch.zeros_like(x) for x in leaves.values()]
         total.add_(torch.cat(grads).double().cpu())
 
     for part in M.packed([len(r.head) + len(r.ids) for r in rows], GRAD_ROWS, GRAD_TOKENS):
         one(part)
-    return (total / sum(max(r.weight, 0.0) for r in rows)).float()
+    return total.float(), logp
+
+
+def doses(model: M.Model, circuit: Circuit, units: np.ndarray, rows: Sequence[Row], spare: Sequence[Row],
+          start: np.ndarray, steps: int, size: int, seed: int) -> tuple[np.ndarray, list[dict]]:  # fmt: skip
+    """A dose for each of units, none below zero, sought by gradient descent from start. Pushed off by its dose times
+    its difference, a unit makes replies that show the behaviour less likely than the others to the same message:
+    the contrast of rows falls. The doses sought make it fall as far as start does while replies to other messages
+    (spare) lose the least per token. A step reads about DRAWN rows and half as many spare ones, whole groups; Adam
+    moves every dose down the gradient of that loss less price times the fall, at a rate that falls to zero; then
+    all doses are scaled so that the fall, averaged over the last steps, stays where start put it. The price is
+    twice the loss over the fall, both so averaged: what leaves the scale alone were the loss the square of the
+    doses and the fall in line with them. Also returns each step's fall and loss on the rows it read."""
+    rows = [r for r in rows if r.weight]
+    first = circuit.push(units, -start)
+    told, others = some(rows, 4 * DRAWN, seed, mixed=True), some(spare, 2 * DRAWN, seed)
+    fell, lost = read(model, told, size, push=first), read(model, others, size, push=first)
+    target = fall = -contrast(fell.logp - fell.clean, told)
+    loss = float((lost.clean - lost.logp).sum() / lost.tokens.sum())
+    if steps == 0 or fall <= 0 or loss <= 0:
+        return np.asarray(start, dtype=np.float64), []
+    clean = dict(zip(map(id, [*rows, *spare]), read(model, [*rows, *spare], size).logp.tolist(), strict=True))
+    delta = torch.from_numpy(circuit.delta[units]).float()
+    dose = torch.tensor(start, dtype=torch.float32, requires_grad=True)
+    solver = torch.optim.Adam([dose], lr=RATE * float(np.mean(start)))
+    falling = torch.optim.lr_scheduler.LinearLR(solver, 1.0, 0.0, steps)
+    history = []
+    for step in range(steps):
+        told, others = some(rows, DRAWN, seed + 1 + step, mixed=True), some(spare, DRAWN // 2, seed + 1 + step)
+        shows, tokens = sum(max(r.weight, 0.0) for r in told), sum(len(r.ids) for r in others)
+        weights = [2 * loss / fall * r.weight / shows for r in told] + [-1.0 / tokens] * len(others)
+        grad, logp = slope(model, [*told, *others], circuit.push(units, -dose.detach().numpy()), weights)
+        moved = logp - torch.tensor([clean[id(r)] for r in [*told, *others]])
+        history.append({"fall": round(-contrast(moved[: len(told)], told), 4),
+                        "loss": round(-float(moved[len(told) :].sum()) / tokens, 5)})  # fmt: skip
+        fall, loss = (KEPT * old + (1 - KEPT) * max(history[-1][key], 1e-6 * old)
+                      for key, old in (("fall", fall), ("loss", loss)))  # fmt: skip
+        dose.grad = -grad[torch.as_tensor(units)] * delta
+        solver.step()
+        falling.step()
+        scale = float(np.clip(target / fall, 0.8, 1.25))
+        dose.data.clamp_(min=0).mul_(scale)
+        fall, loss = scale * fall, scale**2 * loss
+    return dose.detach().numpy().astype(np.float64), history
 
 
 def averaged(model: M.Model, rows: Sequence[Row], path: torch.Tensor, steps: int) -> torch.Tensor:
     """slope's gradient averaged at steps points along path, from nothing pushed to all of it: times a unit's part
     of path, the unit's integrated gradient."""
-    return torch.stack([slope(model, rows, (t + 0.5) / steps * path) for t in range(steps)]).mean(0)
+    return torch.stack([slope(model, rows, (t + 0.5) / steps * path)[0] for t in range(steps)]).mean(0)
 
 
 def scores(model: M.Model, rows: Sequence[Row], units: np.ndarray) -> torch.Tensor:

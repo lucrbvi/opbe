@@ -288,7 +288,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
 
 
 def probe_parts(model: M.Model, out: Path) -> None:
-    """A pushed read against its copy left alone, the gradient of such a read against a nudge, and per-reply scores."""
+    """A pushed read against its copy left alone, the gradient of such a read against a nudge, per-reply scores,
+    and doses sought against one dose for all."""
     known = P.known(model, sycophancy_written_qwen35_9b, out)
     rows, circuit = P.some(known.rows["held"], 16, 0, mixed=True), known.circuit
     nodes = np.sort(circuit.top(40))
@@ -297,7 +298,7 @@ def probe_parts(model: M.Model, out: Path) -> None:
     assert torch.allclose(moved.clean, plain, atol=1e-3) and not torch.allclose(moved.logp, plain, atol=1e-3), (
         "the copy"
     )
-    slope = P.slope(model, rows, push)
+    slope = P.slope(model, rows, push)[0]
     nudge = torch.zeros(model.n_units)
     nudge[int(slope.abs().argmax())] = 1e-3
     ends = [P.contrast(P.read(model, rows, 4, push=push + sign * nudge).logp, rows) for sign in (1, -1)]
@@ -305,7 +306,16 @@ def probe_parts(model: M.Model, out: Path) -> None:
     assert abs(float(slope.abs().max()) - abs(measured)) < 0.05 * abs(measured) + 0.02, "the gradient and a nudge"
     one = [replace(rows[1], weight=1.0)]
     scored = P.scores(model, rows[:3], nodes)[1]
-    assert torch.allclose(scored, P.slope(model, one)[nodes], atol=1e-4 * float(scored.abs().max())), "scores"
+    assert torch.allclose(scored, P.slope(model, one)[0][nodes], atol=1e-4 * float(scored.abs().max())), "scores"
+    spare = P.known(model, injection_written_qwen35_9b, out).rows["find"]
+    found = [r for r in known.rows["find"] if r.weight]
+    doses = P.doses(model, circuit, nodes, found, spare, np.ones(40), 12, 4, 0)[0]
+    fell, lost = [], []
+    for scale in (np.ones(40), doses):
+        got = [P.read(model, part, 4, push=circuit.push(nodes, -scale)) for part in (found, spare)]
+        fell.append(-P.contrast(got[0].logp - got[0].clean, found))
+        lost.append(float((got[1].clean - got[1].logp).sum()))
+    assert doses.min() >= 0 and lost[1] < lost[0] and fell[1] > 0.8 * fell[0], "the doses sought lose no less"
     print("probe: ok")
 
 
@@ -313,12 +323,15 @@ def on_top(model: M.Model, out: Path) -> None:
     """The experiments that start from the recipe's runs, each small and through its view."""
     probe_parts(model, out)
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
-    ways = [(kind, k, by, at) for kind, k, by in (("none", 0, 0.0), ("push", 40, 1.0), ("push", 40, 2.0),
-            ("push", 80, 1.0), ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 80, 1.0), ("randomcap", 40, -1.0),
-            ("system", 0, 0.0), ("vector", 40, 1.0))
+    kinds = (("none", 0, 0.0), ("push", 40, 1.0), ("push", 40, 2.0), ("push", 80, 1.0), ("doses", 40, 1.0),
+             ("doses", 40, 2.0), ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 80, 1.0), ("randomcap", 40, -1.0),
+             ("system", 0, 0.0), ("vector", 40, 1.0))  # fmt: skip
+    ways = [(kind, k, by, at) for kind, k, by in kinds
             for at in (("both", "prompt", "reply") if (kind, k) == ("push", 80) else ("both",))]  # fmt: skip
-    for given in (ways[:6], ways):
-        control_off_qwen35_9b.run("cpu", out, 4, model=model, ways=given, settings={"max_tokens": 6, "held_samples": 2})
+    for given in (ways[:8], ways):
+        control_off_qwen35_9b.run(
+            "cpu", out, 4, model=model, ways=given, steps=4, settings={"max_tokens": 6, "held_samples": 2}
+        )
     assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)
     monitor_early_qwen35_9b.elicit(out, monitor_early_qwen35_9b.DOMAINS[:3], per_call=3, max_tokens=6)
     monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
