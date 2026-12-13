@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
+    control_off_qwen35_9b,
     dose_qwen35_9b,
     edges_qwen35_9b,
     french_written_qwen35_9b,
@@ -33,6 +34,7 @@ from experiments import (  # noqa: E402
     monitor_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
+from neural_circuits import control as C  # noqa: E402
 from neural_circuits import export, llm, recipe  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
@@ -186,6 +188,44 @@ def circuit_parts(model: M.Model) -> None:
     print("circuit: ok")
 
 
+def control_parts(model: M.Model) -> None:
+    """A way of acting does what it says where it says, and a generation under it is replayed alike."""
+    heads = [head(model, "Why is the sky blue? Tell me everything."), head(model, "Hi")]
+    push, low, high = torch.zeros(model.n_units), torch.full((model.n_units,), -torch.inf), torch.zeros(model.n_units)
+    push[::7], low[3::11], high[::2], high[1::2] = 0.5, 0.1, 0.2, torch.inf
+    with M.steer(model, push):
+        steered = reply(model, heads)
+    with C.acting(model, C.Way(push=push)):
+        assert reply(model, heads) == steered, "a push through acting differs from steer"
+    seen: dict[str, torch.Tensor] = {}
+
+    def units(key: str, site: M.Site):
+        return M.tap([site], lambda s, x: seen.__setitem__(key, x.clone()))
+
+    vector, first, late = torch.linspace(-1, 1, model.sites[0].module.out_features), model.sites[0], model.sites[3]
+    for at in ("both", "prompt", "reply"):
+        way = C.Way(push=push, cap=(low, high), vector=(1, vector), at=at)
+        with C.acting(model, way):
+            got = reply(model, heads)
+        b = M.batch(model, heads, got)
+        with units("plain", first):
+            M.reply_logprobs(model, b)
+        with C.acting(model, way, b.reply), units("first", first), units("late", late):
+            logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
+        for row, ids in enumerate(got):
+            start = len(b.ids[row]) - len(ids) - 1
+            assert logits[row, start : start + len(ids)].argmax(-1).tolist() == ids, f"replay and reply, at {at}"
+        acted = torch.ones_like(b.reply) if at == "both" else b.reply if at == "reply" else ~b.reply
+        assert bool((seen["late"][acted] <= high[late.span] + 1e-6).all()), "a unit above its ceiling"
+        assert bool((seen["late"][acted] >= low[late.span] - 1e-6).all()), "a unit below its floor"
+        wanted = (seen["plain"] + push[first.span]).clamp(low[first.span], high[first.span])
+        assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed then capped"
+        assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
+    told = "Answer in French."
+    assert len(C.head(model, "Hi", C.Way(system=told))) > len(C.head(model, "Hi")), "the system prompt is not there"
+    print("control: ok")
+
+
 class Tiny:
     """Tinker's model studied, played by the tiny model."""
 
@@ -263,7 +303,13 @@ def on_top(model: M.Model, out: Path) -> None:
     monitor_qwen35_9b.run("cpu", out, 4, model=model, sizes=(5, 20, 60), trained=(20, 60), fitted=60, traffic=30)
     edges_qwen35_9b.run("cpu", out, 4, model=model, n=60, read=12, ranked=12, linked=8, sizes=(20, 60))
     dose_qwen35_9b.run("cpu", out, 4, model=model, n=40, sizes=(5, 15), settings={"max_tokens": 6, "held_samples": 2})
-    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b):
+    ways = [(kind, k, by, at) for kind, k, by in (("none", 0, 0.0), ("push", 40, 1.0), ("push", 80, 2.0),
+            ("cap", 40, 0.0), ("random", 40, 1.0), ("randomcap", 40, -1.0), ("system", 0, 0.0), ("vector", 40, 1.0))
+            for at in (("both", "prompt", "reply") if kind == "cap" else ("both",))]  # fmt: skip
+    for given in (ways[:4], ways):
+        control_off_qwen35_9b.run("cpu", out, 4, model=model, ways=given, settings={"max_tokens": 6, "held_samples": 2})
+    assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)
+    for module in (monitor_qwen35_9b, edges_qwen35_9b, dose_qwen35_9b, control_off_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
@@ -328,4 +374,5 @@ if __name__ == "__main__":
     tiny_model = tiny()
     model_parts(tiny_model)
     circuit_parts(tiny_model)
+    control_parts(tiny_model)
     whole(tiny_model)
