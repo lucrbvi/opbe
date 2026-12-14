@@ -112,7 +112,7 @@ container_seconds = { sycophancy = 2494.6, injection = 2265.4, french = 1980.9 }
 gpu_usd = { sycophancy = 1.687, injection = 1.532, french = 1.34 }
 judge_usd = { sycophancy = 8.22, injection = 6.48, french = 5.46 }
 sycophancy_seconds = { control_generate = 729, monitor_text = 609, control_read = 574, record = 176, monitor_read = 158, find = 120, control_ways = 92 }
-verdict = "33 to 42 minutes and $7 to $10 a behaviour, four fifths of it the judges, not the GPU. Three stages take three quarters of the time: writing the control's replies (39 ways), reading their fluency and their damage, and the model re-reading for the monitor. Behaviours wait for nothing from each other: name them together to the launcher, which gives each its container."
+verdict = "33 to 42 minutes and $7 to $10 a behaviour, four fifths of it the judges, not the GPU. Three stages take three quarters of the time: writing the control's replies (39 ways), reading their fluency and their damage, and the model re-reading for the monitor. Behaviours wait for nothing from each other, and the launcher gives those named together a container each: not run together yet, so no time is claimed for it, and how the judges take three runs at once is not known."
 
 # vLLM 0.35.0, measured on 2026-12-11 with vllm_qwen35_9b on an L40S (864 replies of 24 tokens, no push).
 [vllm."Qwen3.5-9B".L40S]

@@ -75,7 +75,9 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
     if git("status", "--porcelain").strip():
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
-    names = experiment.split(",")
+    names = [name.strip() for name in experiment.split(",")]
+    for name in names:  # a name that is no experiment fails here, before a GPU starts
+        importlib.import_module(f"experiments.{name}")
     sent = (*names, importlib.import_module("neural_circuits.ordinary").NAME)
     with results.batch_upload(force=True) as batch:
         for name in sent:
