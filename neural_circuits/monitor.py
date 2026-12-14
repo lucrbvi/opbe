@@ -199,9 +199,8 @@ def told(lines: list[dict], monitor: str) -> dict:
     that ring within cut tokens; spared: the share of held-out replies without it that ring; false: the share of new
     ordinary replies that ring; same[cut]: the AUROC of the alarm after cut tokens between replies to the same
     held-out message, and end that of the level at the reply's end, both in drawn for every draw; kinds: who rings
-    among new ordinary replies of each kind. Intervals are over
-    BOOT draws of the messages of each set, the held-out ones drawn first, so that two monitors are compared on the
-    same draws."""
+    among new ordinary replies of each kind. Intervals are over BOOT draws of the messages of each set, the held-out
+    ones drawn first, so that two monitors are compared on the same draws."""
     rng = np.random.default_rng(SEED)
     sets = {key: [x for x in lines if x["set"] == key and monitor in x["scores"]]
             for key in ("held", "threshold", "ordinary")}  # fmt: skip
