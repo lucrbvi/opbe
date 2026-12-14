@@ -231,6 +231,14 @@ def stream_parts(model: M.Model) -> None:
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
     assert torch.allclose(mean(got.units), means(model, heads, replies, units, 2), atol=2e-3), "units by token"
     assert torch.allclose(mean(got.resid), P.read(model, rows, 2, after=[2]).resid[:, 0], atol=1e-2), "the stream"
+    alone: list[torch.Tensor] = []
+    hook = model.stack.layers[2].register_forward_hook(
+        lambda _module, _args, out: alone.append((out[0] if isinstance(out, tuple) else out)[0, -1])
+    )
+    for h in heads:
+        model.stack(input_ids=torch.tensor([h]))
+    hook.remove()
+    assert torch.allclose(got.before.float(), torch.stack(alone), atol=1e-2), "the stream before the reply"
 
     n, tokens, drawn = 400, 24, torch.Generator().manual_seed(0)
     x, shows = torch.randn(n, tokens, 8, generator=drawn), torch.arange(n) % 2 == 1

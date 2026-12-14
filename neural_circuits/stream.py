@@ -24,6 +24,7 @@ class Tokens:
     units: torch.Tensor  # [rows, tokens, units] the units named
     resid: torch.Tensor  # [rows, tokens, width] the residual stream after one layer
     mask: torch.Tensor  # [rows, tokens] whether the reply has that token
+    before: torch.Tensor  # [rows, width] the same stream at the message's last token, before the reply
 
 
 @torch.no_grad()
@@ -34,6 +35,7 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
     seen = torch.zeros(len(rows), longest, len(units), dtype=kept)
     resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
+    before = torch.zeros(len(rows), resid.shape[-1], dtype=kept)
 
     def one(part: list[int], b: M.Batch) -> None:
         count = b.reply.sum(1, keepdim=True)
@@ -50,7 +52,9 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
             seen[mine_rows[:, None, None], step.cpu()[..., None], columns] = take(x[..., local])
 
         def stream(_module, _args, output) -> None:
-            resid[mine_rows, : step.shape[1]] = take(output[0] if isinstance(output, tuple) else output)
+            hidden = output[0] if isinstance(output, tuple) else output
+            resid[mine_rows, : step.shape[1]] = take(hidden)
+            before[mine_rows] = hidden[row[:, 0], b.ids.shape[1] - count[:, 0] - 1].to(kept).cpu()
 
         hook = model.stack.layers[layer].register_forward_hook(stream)
         try:
@@ -61,7 +65,7 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
 
     for part, b in M.passes(model, [r.head for r in rows], [r.ids for r in rows], size):
         one(part, b)
-    return Tokens(seen, resid, mask)
+    return Tokens(seen, resid, mask, before)
 
 
 def smooth(score: torch.Tensor, mask: torch.Tensor, window: int | None) -> torch.Tensor:
