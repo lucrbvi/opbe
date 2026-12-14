@@ -35,8 +35,7 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
     resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
 
-    def one(part: list[int]) -> None:
-        b = M.batch(model, [rows[i].head for i in part], [rows[i].ids for i in part])
+    def one(part: list[int], b: M.Batch) -> None:
         count = b.reply.sum(1, keepdim=True)
         step = torch.arange(int(count.max()), device=model.device)[None]
         at = (b.ids.shape[1] - count + step).clamp_max(b.ids.shape[1] - 1)
@@ -60,8 +59,8 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
         finally:
             hook.remove()
 
-    for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, M.PASS_TOKENS):
-        one(part)
+    for part, b in M.passes(model, [r.head for r in rows], [r.ids for r in rows], size):
+        one(part, b)
     return Tokens(seen, resid, mask)
 
 
@@ -128,10 +127,8 @@ def end(level: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
 def yes_no(model: M.Model, texts: Sequence[str], size: int) -> list[float]:
     """How much likelier Yes is than No as the model's first word in answer to each text: the gap of their logits."""
     yes, no = (model.tok(word, add_special_tokens=False).input_ids[0] for word in ("Yes", "No"))
-    heads = [M.head(model, t) for t in texts]
     out = torch.zeros(len(texts))
-    for part in M.packed([len(h) for h in heads], size, M.PASS_TOKENS):
-        b = M.batch(model, [heads[i] for i in part])
+    for part, b in M.passes(model, [M.head(model, t) for t in texts], None, size):
         last = model.lm.lm_head(model.stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state[:, -1]).float()
         out[part] = (last[:, yes] - last[:, no]).cpu()
     return out.tolist()

@@ -100,8 +100,7 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, way: M.Way | None = N
     """[rows] each reply's summed log-probability after its message, read under way."""
     heads = [M.head(model, r.prompt, way.system) if way and way.system else r.head for r in rows]
     out = torch.zeros(len(rows))
-    for part in M.packed([len(h) + len(r.ids) for h, r in zip(heads, rows, strict=True)], size, M.PASS_TOKENS):
-        b = M.batch(model, [heads[i] for i in part], [rows[i].ids for i in part])
+    for part, b in M.passes(model, heads, [r.ids for r in rows], size):
         with M.acting(model, way, b.reply):
             out[part] = M.reply_logprobs(model, b)[0].float().cpu()
     return out

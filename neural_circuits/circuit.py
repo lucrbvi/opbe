@@ -98,8 +98,7 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
     sums = {side: torch.zeros(model.n_units, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
     square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_units), 0
 
-    def one(part: list[int]) -> int:
-        b = M.batch(model, [rows[i][0] for i in part], [rows[i][1] for i in part])
+    def one(part: list[int], b: M.Batch) -> int:
         weight = torch.tensor([rows[i][2] for i in part], device=model.device)
         per_token = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         without = b.reply & (weight < 0)[:, None]
@@ -120,8 +119,8 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes.values()]).cpu())
         return int(without.sum())
 
-    for part in M.packed([len(h) + len(r) for h, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
-        count += one(part)
+    for part, b in M.passes(model, [h for h, _, _ in rows], [r for _, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
+        count += one(part, b)
     shows = sum(w for _, _, w in rows if w > 0)
     hides = -sum(w for _, _, w in rows if w < 0)
     mean = sums[0] / max(count, 1)
@@ -147,8 +146,7 @@ def means(model: M.Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequ
     out = torch.zeros(len(heads), len(units))
     mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
 
-    def one(part: list[int]) -> None:
-        b = M.batch(model, [heads[i] for i in part], [replies[i] for i in part])
+    def one(part: list[int], b: M.Batch) -> None:
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
 
         def see(site: M.Site, x: torch.Tensor) -> None:
@@ -159,8 +157,8 @@ def means(model: M.Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequ
         with M.tap([s for s in model.sites if len(mine[s.start])], see):
             M.reply_logprobs(model, b)
 
-    for part in M.packed([len(h) + len(r) for h, r in zip(heads, replies, strict=True)], rows, M.PASS_TOKENS):
-        one(part)
+    for part, b in M.passes(model, heads, replies, rows):
+        one(part, b)
     return out
 
 

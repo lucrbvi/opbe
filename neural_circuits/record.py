@@ -50,8 +50,7 @@ def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence
     reply's fluency from the same pass: its mean log-probability per token, NaN when empty."""
     mean, spread = (t.to(model.device) for t in reference)
 
-    def one(part: list[int], push: str) -> list[dict]:
-        b = M.batch(model, [rollouts[i].head for i in part], [rollouts[i].reply for i in part])
+    def one(part: list[int], b: M.Batch, push: str) -> list[dict]:
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         found: dict[str, list] = {"up": [], "down": [], "over_up": [], "over_down": []}
 
@@ -84,9 +83,9 @@ def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence
     got: list[dict] = [{} for _ in rollouts]
     for key in dict.fromkeys(r.push for r in rollouts):
         mine = [i for i, r in enumerate(rollouts) if r.push == key]
-        for p in M.packed([len(rollouts[i].head) + len(rollouts[i].reply) for i in mine], rows, TOKENS):
+        for p, b in M.passes(model, [rollouts[i].head for i in mine], [rollouts[i].reply for i in mine], rows, TOKENS):
             part = [mine[j] for j in p]
-            for i, row in zip(part, one(part, key), strict=True):
+            for i, row in zip(part, one(part, b, key), strict=True):
                 got[i] = row
     return got
 

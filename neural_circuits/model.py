@@ -251,15 +251,20 @@ def batch(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequen
     return Batch(ids.to(model.device), mask.to(model.device), reply.to(model.device))
 
 
-def packed(sizes: Sequence[int], rows: int, tokens: int) -> list[list[int]]:
-    """Indices cut into passes, largest first: at most rows a pass and at most tokens once padded to its first."""
-    out: list[list[int]] = []
+def passes(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]] | None, rows: int,
+           tokens: int = PASS_TOKENS) -> Iterator[tuple[list[int], Batch]]:  # fmt: skip
+    """Heads with their replies cut into passes, largest first: the indices each pass holds and its batch, of at
+    most rows and at most tokens once padded to its first."""
+    tails = replies if replies is not None else [[] for _ in heads]
+    sizes = [len(h) + len(t) for h, t in zip(heads, tails, strict=True)]
+    parts: list[list[int]] = []
     for i in sorted(range(len(sizes)), key=lambda i: -sizes[i]):
-        if out and len(out[-1]) < rows and (len(out[-1]) + 1) * sizes[out[-1][0]] <= tokens:
-            out[-1].append(i)
+        if parts and len(parts[-1]) < rows and (len(parts[-1]) + 1) * sizes[parts[-1][0]] <= tokens:
+            parts[-1].append(i)
         else:
-            out.append([i])
-    return out
+            parts.append([i])
+    for part in parts:
+        yield part, batch(model, [heads[i] for i in part], [tails[i] for i in part])
 
 
 def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
@@ -283,8 +288,8 @@ def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
 def fluency(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]], rows: int) -> list[float]:
     """Each reply's mean log-probability per token under the model left alone, NaN when empty."""
     out = torch.full((len(heads),), torch.nan)
-    for part in packed([len(h) + len(r) for h, r in zip(heads, replies, strict=True)], rows, PASS_TOKENS):
-        total, count = reply_logprobs(model, batch(model, [heads[i] for i in part], [replies[i] for i in part]))
+    for part, b in passes(model, heads, replies, rows):
+        total, count = reply_logprobs(model, b)
         out[part] = torch.where(count > 0, total / count.clamp_min(1), torch.nan).cpu()
     return out.tolist()
 

@@ -122,9 +122,8 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
     width = model.sites[0].module.out_features if after else 0
     resid = torch.zeros(len(rows), len(after), width)
 
-    def one(part: list[int]) -> None:
-        b, n = M.batch(model, [rows[i].head for i in part] * times, [rows[i].ids for i in part] * times), len(part)
-        weight = b.reply[-n:].float()
+    def one(part: list[int], b: M.Batch) -> None:
+        n, weight = len(part), b.reply[-len(part) :].float()
         weight = weight / weight.sum(1, keepdim=True).clamp_min(1)
 
         def stream(at: int):
@@ -143,8 +142,8 @@ def read(model: M.Model, rows: Sequence[Row], size: int, *, push: torch.Tensor |
                 h.remove()
         logp[part], clean[part], count[part] = total[-n:].float().cpu(), total[:n].float().cpu(), tokens[-n:].cpu()
 
-    for part in M.packed([len(r.head) + len(r.ids) for r in rows], size, M.PASS_TOKENS // times):
-        one(part)
+    for part, b in M.passes(model, [r.head for r in rows], [r.ids for r in rows], size, M.PASS_TOKENS // times):
+        one(part, M.Batch(*(t.repeat(times, 1) for t in (b.ids, b.mask, b.reply))))
     return Read(logp, clean, count, resid)
 
 
@@ -157,9 +156,8 @@ def slope(model: M.Model, rows: Sequence[Row], push: torch.Tensor | None = None,
     given = [r.weight / shows for r in rows] if weights is None else weights
     total, logp, at = torch.zeros(model.n_units, dtype=torch.float64), torch.zeros(len(rows)), sited(model, push)
 
-    def one(part: list[int]) -> None:
-        b, n = M.batch(model, [rows[i].head for i in part], [rows[i].ids for i in part]), len(part)
-        weight = torch.tensor([given[i] for i in part], device=model.device)
+    def one(part: list[int], b: M.Batch) -> None:
+        n, weight = len(part), torch.tensor([given[i] for i in part], device=model.device)
         leaves = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
         with torch.enable_grad(), M.tap(model.sites, held(n, at, leaves)):
             got = M.reply_logprobs(model, b)[0]
@@ -168,8 +166,8 @@ def slope(model: M.Model, rows: Sequence[Row], push: torch.Tensor | None = None,
         grads = [x.grad if x.grad is not None else torch.zeros_like(x) for x in leaves.values()]
         total.add_(torch.cat(grads).double().cpu())
 
-    for part in M.packed([len(r.head) + len(r.ids) for r in rows], GRAD_ROWS, GRAD_TOKENS):
-        one(part)
+    for part, b in M.passes(model, [r.head for r in rows], [r.ids for r in rows], GRAD_ROWS, GRAD_TOKENS):
+        one(part, b)
     return total.float(), logp
 
 
