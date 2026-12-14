@@ -3,11 +3,11 @@
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
 
 The GPU and the batch size are named on every launch (AGENTS.md, principle 5). The launcher refuses uncommitted
-code, so that every result names its commit; it sends the experiment's elicitation, the ordinary messages and the
-elicitations its NEEDS name to the volume first, appends what the run took and cost to gpu.toml, then rewrites the
-explorer's views. A run pays only for the stages not yet in the volume; --again finds the circuit again, and so pays
-for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf, results in
-neural-circuits-data; the judges' key comes from the Modal secret tinker.
+code, so that every result names its commit; it sends the experiment's elicitation and the ordinary messages to the
+volume first, appends what the run took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for
+the stages not yet in the volume; --again finds the circuit again, and so pays for every stage after it. Weights and
+Triton's tuned kernels stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes
+from the Modal secret tinker.
 """
 
 import importlib
@@ -70,8 +70,7 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
     if git("status", "--porcelain").strip():
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
-    needs = getattr(importlib.import_module(f"experiments.{experiment}"), "NEEDS", ())
-    sent = dict.fromkeys([experiment, importlib.import_module("neural_circuits.ordinary").NAME, *needs])
+    sent = (experiment, importlib.import_module("neural_circuits.ordinary").NAME)
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():

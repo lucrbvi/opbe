@@ -27,7 +27,6 @@ sys.path.insert(0, str(ROOT))
 from experiments import (  # noqa: E402
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
-    monitor_early_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
 from neural_circuits import control, experiment, export, llm, ordinary, recipe, stream  # noqa: E402
@@ -315,14 +314,6 @@ def control_parts(model: M.Model, out: Path) -> None:
     print("control: ok")
 
 
-def on_top(model: M.Model, out: Path) -> None:
-    """What starts from the experiments' runs, small and through its view."""
-    control_parts(model, out)
-    monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
-    found = export.problems(monitor_early_qwen35_9b.view(out / monitor_early_qwen35_9b.NAME))
-    assert not found, found
-
-
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
@@ -337,7 +328,7 @@ def whole(model: M.Model) -> None:
                 spec = module.BEHAVIOR
                 e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
-                                      units=40, doses=(1.0, 2.0), limit=3)  # fmt: skip
+                                      units=40, doses=(1.0, 2.0), watched=20, limit=3)  # fmt: skip
                 where = out / e.name
                 recipe.elicit(spec, e, out)
                 stages = [json.loads(line)["stage"] for line in (where / "elicit" / "stages.jsonl").open()]
@@ -371,10 +362,14 @@ def whole(model: M.Model) -> None:
                     assert len(got["replies"]) == held and got["damage"] == got["damage"], path.stem
                     assert all(x["fluency"] is not None or not x["ids"] for x in got["replies"]), path.stem
                     assert all(("refuses" in x) <= (got["way"][2] <= 0) for x in got["replies"]), path.stem
+                scored = recipe.lines(where / "monitor" / "scores.jsonl")
+                names = {"group", "apart", "resid", "message", "words", "reread"} | {f"random.{n}" for n in range(10)}
+                assert scored and all(set(x["scores"]) == names for x in scored), "the monitors"
+                assert all(len(set(x["scores"]["message"])) == 1 for x in scored), "the message alone is one score"
                 found = export.problems(experiment.view(spec, e, where))
                 assert not found, found
 
-                kept = [where / "circuit.parquet", where / "summary.json", *files]
+                kept = [where / "circuit.parquet", where / "summary.json", where / "monitor" / "monitor.json", *files]
                 stamps, before = [path.stat().st_mtime_ns for path in kept], dict(ASKED)
                 experiment.run(spec, e, "cpu", out, 4, model=model)
                 assert stamps == [path.stat().st_mtime_ns for path in kept] and before == dict(ASKED), "a stage again"
@@ -382,7 +377,7 @@ def whole(model: M.Model) -> None:
             (where / "circuit.parquet").unlink()
             experiment.run(spec, e, "cpu", out, 4, model=model)
             assert all(a < path.stat().st_mtime_ns for a, path in zip(stamps, kept, strict=True)), "a stage is kept"
-            on_top(model, out)
+            control_parts(model, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

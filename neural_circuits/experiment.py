@@ -8,7 +8,11 @@ vector, the stream's difference of means between such replies added after the la
 pushed alike: random ones of its sites rescaled to write as far, those whose difference writes farthest to the residual
 stream, and the circuit's last, where the gradient says the push does the opposite. Damage is replies that refuse or
 that the judges cannot place, fluency, and how much less likely ordinary replies become per token; a way is set against
-the group's loss at its dose that gives as many replies with the behaviour, read in a straight line between doses."""
+the group's loss at its dose that gives as many replies with the behaviour, read in a straight line between doses.
+
+The monitor reads the group's units at every reply token and rings above a threshold set on ordinary replies. It must
+beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the reply
+shows the behaviour."""
 
 import json
 import shutil
@@ -16,12 +20,12 @@ from pathlib import Path
 
 import torch
 
-from neural_circuits import control, export, ordinary, recipe
+from neural_circuits import control, export, monitor, ordinary, recipe
 from neural_circuits import model as M
 from neural_circuits import probe as P
 from neural_circuits import record as R
 
-LATER = ("control", "rollouts", "summary.json")  # what a circuit found again clears: the stages that start from it
+LATER = ("control", "monitor", "rollouts", "summary.json")  # the stages a circuit found again clears
 
 
 def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) -> None:
@@ -69,8 +73,8 @@ def record(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, ba
 def run(spec: recipe.Behavior, e: recipe.Experiment, device: str, out: Path, batch_size: int,
         model: M.Model | None = None) -> dict:  # fmt: skip
     """On the GPU, from the elicitation the launcher sent, each stage not yet on disk: the circuit, found on the
-    find topics; then, on held-out topics, the control; then the rollouts. A circuit found again clears the later
-    stages, which belonged to the one before."""
+    find topics; then, on held-out topics, the control and the monitor; then the rollouts. A circuit found again
+    clears the later stages, which belonged to the one before."""
     where = out / e.name
     clock = recipe.Clock(e.name)
     model = model or M.load(e.model, device)
@@ -88,6 +92,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, device: str, out: Path, bat
     clock.lap("find")
     spare = P.some(ordinary.ordinary(model, out)["test"], control.SPARE, e.seed)
     control.run(model, known, e, where / "control", spare, batch_size, clock)
+    monitor.run(model, known, e, where / "monitor", out, batch_size, clock)
     if not (where / "summary.json").exists():
         record(model, known, e, where, batch_size)
     clock.lap("record")
@@ -125,13 +130,8 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
         ]
         return export.view(e.model, f"Which prompts bring out {title}?", findings[: 1 + bool(begun)], [writers])
 
-    found = json.loads((where / "summary.json").read_text())["found"]
     findings, tables = control.page(where / "control")
-    findings.insert(
-        0,
-        f"The circuit is found on {count(found['replies'])} replies in {count(found['groups'])} groups with replies of "
-        f"both kinds, {count(found['starts'])} of them continuing the start of a reply.",
-    )
+    told, watched = monitor.page(where / "monitor")
     rollouts = export.rollouts(
         "Every rollout, token by token",
         {spec.name: spec.title},
@@ -141,5 +141,5 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
         f"the reply. Tint: that level, 0 at replies labelled “{spec.labels[1]}”, 1 at those labelled "
         f"“{spec.labels[0]}”. Units move in deviations from the former.",
     )
-    question = f"Does a group control {title} better than its baselines?"
-    return export.view(e.model, question, findings, [*tables, writers, rollouts])
+    question = f"Does a group beat its baselines on {title}?"
+    return export.view(e.model, question, [*findings, *told], [*tables, *watched, writers, rollouts])
