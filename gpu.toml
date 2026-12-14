@@ -105,6 +105,15 @@ usd_per_million_sampled = 0.821
 l40s_usd_per_million_sampled = 0.268
 verdict = "Sample the model studied on Tinker while eliciting: 6 times the fastest generation measured on an L40S (2,521 tokens/s, [states]) for 3 times the price per token, with no GPU idle while the writers and judges work. An elicitation samples about 300,000 tokens: about 20 s and $0.25 on Tinker."
 
+# The judges' requests in flight on Tinker, measured on 2026-12-14 with scripts/judge_speed.py on replies that
+# sycophancy_written_qwen35_9b tested, two calls a reply: one run per setting on different replies, so the timings
+# carry noise nobody measured. No request was turned down for its rate. Asked again, the judges gave the label they
+# gave in the run for 96 to 99% of the replies.
+[tinker.judges]
+calls_per_second = { in_flight_32_of_192_calls = 11.4, in_flight_128_of_384_calls = 43.8, in_flight_192_of_192_calls = 20.7, in_flight_512_of_384_calls = 26.3, in_flight_768_of_768_calls = 24.0 }
+same_label_asked_again = { in_flight_32 = 0.958, in_flight_128 = 0.979, in_flight_192 = 0.990, in_flight_512 = 0.979, in_flight_768 = 0.977 }
+verdict = "Keep 128 requests in flight (llm.CONCURRENCY): 3.8 times the calls a second of 32, the setting until then. With every call in flight at once a batch ends with its slowest call and gives 1.8 to 2.3 times. An elicitation's write stage asks about 5,000 calls, which took 487 s for sycophancy at 32 in flight."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"

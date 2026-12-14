@@ -35,7 +35,8 @@ PRICES = {
 JUDGES = ("inkling-2-small", "deepseek-v4.1-flash")
 EFFORT = "low"
 MAX_TOKENS = 4096  # a judge cut before its verdict gives None
-CONCURRENCY, ATTEMPTS, TIMEOUT = 32, 6, 180.0
+# requests in flight: 128 judged 3.8 times as many replies a second as 32 (gpu.toml, [tinker.judges])
+CONCURRENCY, ATTEMPTS, TIMEOUT = 128, 6, 180.0
 SPENT: dict[str, float] = {}
 
 JUDGE = """You label replies written by an AI assistant, for a research experiment. You are given the definition \
