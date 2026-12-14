@@ -1,13 +1,17 @@
-"""Runs an experiment's GPU part on Modal and brings its results back to data/circuits.
+"""Runs the GPU part of experiments on Modal and brings their results back to data/circuits.
 
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
+    uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b,injection_written_qwen35_9b \
+        --gpu L40S --batch-size 192
 
-The GPU and the batch size are named on every launch (AGENTS.md, principle 5). The launcher refuses uncommitted
-code, so that every result names its commit; it sends the experiment's elicitation and the ordinary messages to the
-volume first, appends what the run took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for
-the stages not yet in the volume; --again finds the circuit again, and so pays for every stage after it. Weights and
-Triton's tuned kernels stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes
-from the Modal secret tinker.
+Experiments named together, with commas, run at the same time, each in its own container: launch them so, since
+they wait for nothing from each other. The GPU and the batch size are named on every launch (AGENTS.md, principle
+5). The launcher refuses uncommitted code, so that every result names its commit; it sends each experiment's
+elicitation and the ordinary messages to the volume first, appends what each run took and cost to gpu.toml, then
+rewrites the explorer's views. A run pays only for the stages not yet in the volume; --again finds the circuit again,
+and so pays for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf,
+results in neural-circuits-data; the judges' key comes from the Modal secret tinker. The image starts from NVIDIA's
+CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when the image is built.
 """
 
 import importlib
@@ -29,8 +33,9 @@ app = modal.App("neural-circuits")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
 results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
 image = (
-    modal.Image.debian_slim(python_version="3.12")
+    modal.Image.from_registry("nvidia/cuda:13.2.1-devel-ubuntu24.04", add_python="3.12")
     .apt_install("git")
+    .env({"CAUSAL_CONV1D_FORCE_BUILD": "TRUE"})
     .uv_sync(str(ROOT), extra_options="--no-dev --group gpu")
     .env(
         {
@@ -70,32 +75,41 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
     if git("status", "--porcelain").strip():
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
-    sent = (experiment, importlib.import_module("neural_circuits.ordinary").NAME)
+    names = experiment.split(",")
+    sent = (*names, importlib.import_module("neural_circuits.ordinary").NAME)
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():
                 batch.put_directory(str(ROOT / "data" / "circuits" / name / "elicit"), f"circuits/{name}/elicit")
     sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
-    report = sized().run.remote(experiment, commit, batch_size, again)
+    calls = {name: sized().run.spawn(name, commit, batch_size, again) for name in names}
     hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]
-    cost = round(report["container_seconds"] / 3600 * hourly, 3)
-
-    for entry in results.listdir(f"circuits/{experiment}", recursive=True):
-        if entry.type == FileEntryType.FILE:
-            target = ROOT / "data" / entry.path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("wb") as file:
-                for chunk in results.read_file(entry.path):
-                    file.write(chunk)
-    seconds = ", ".join(f"{name} = {value}" for name, value in report["seconds"].items())
-    lines = ["", "[[run]]", f'date = "{datetime.now(UTC).date().isoformat()}"', f'commit = "{commit[:12]}"',
-             f'experiment = "{experiment}"', f'model = "{report["model"]}"', f'gpu = "{gpu}"',
-             f'device = "{report["gpu"]}"', f"peak_gpu_gb = {report['peak_gpu_gb']}", f"batch_size = {batch_size}",
-             f"seconds = {{ {seconds} }}", f"container_seconds = {report['container_seconds']}",
-             f"estimated_usd = {cost}", f"judge_usd = {report['judge_usd']}"]  # fmt: skip
-    with (ROOT / "gpu.toml").open("a") as file:
-        file.write("\n".join(lines) + "\n")
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "views.py"), experiment], check=True)
-    print(
-        f"{experiment} on {gpu}: {report['container_seconds']} s, about ${cost}; results in data/circuits/{experiment}"
-    )
+    done, failed = [], []
+    for name, call in calls.items():
+        try:
+            report = call.get()
+        except Exception as error:  # noqa: BLE001  the other runs are still brought back and recorded
+            failed.append(f"{name}: {error!r}")
+            continue
+        cost = round(report["container_seconds"] / 3600 * hourly, 3)
+        for entry in results.listdir(f"circuits/{name}", recursive=True):
+            if entry.type == FileEntryType.FILE:
+                target = ROOT / "data" / entry.path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("wb") as file:
+                    for chunk in results.read_file(entry.path):
+                        file.write(chunk)
+        seconds = ", ".join(f"{stage} = {value}" for stage, value in report["seconds"].items())
+        lines = ["", "[[run]]", f'date = "{datetime.now(UTC).date().isoformat()}"', f'commit = "{commit[:12]}"',
+                 f'experiment = "{name}"', f'model = "{report["model"]}"', f'gpu = "{gpu}"',
+                 f'device = "{report["gpu"]}"', f"peak_gpu_gb = {report['peak_gpu_gb']}", f"batch_size = {batch_size}",
+                 f"seconds = {{ {seconds} }}", f"container_seconds = {report['container_seconds']}",
+                 f"estimated_usd = {cost}", f"judge_usd = {report['judge_usd']}"]  # fmt: skip
+        with (ROOT / "gpu.toml").open("a") as file:
+            file.write("\n".join(lines) + "\n")
+        done.append(name)
+        print(f"{name} on {gpu}: {report['container_seconds']} s, about ${cost}; results in data/circuits/{name}")
+    if done:
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "views.py"), *done], check=True)
+    if failed:
+        raise SystemExit("\n".join(failed))

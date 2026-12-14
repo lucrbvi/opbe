@@ -1,6 +1,7 @@
 """A unit is one input coordinate of a projection that writes to the residual: an MLP neuron (down projection) or an
 attention neuron (output projection of a gated mixer). The whole model is one flat vector of units, layer by layer."""
 
+import logging
 from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -77,14 +78,29 @@ def wrap(model_id: str, lm, tok) -> Model:
 def load(model_id: str, device: str) -> Model:
     from transformers import AutoTokenizer
 
-    fast_decoding()
+    fast_decoding(device)
     lm, _ = arch.load_model(model_id, device, eager=False)
     return wrap(model_id, lm, AutoTokenizer.from_pretrained(arch.chat_model(model_id)))
 
 
-def fast_decoding() -> None:
-    """Gated DeltaNet states kept in bf16 and updated in place while decoding: 1.5 times faster (gpu.toml)."""
+def fallback(record: logging.LogRecord) -> bool:
+    """Raises on transformers' warning that a kernel fell back to its reference PyTorch code."""
+    if "falling back to its reference PyTorch implementation" in record.getMessage():
+        raise RuntimeError(record.getMessage())
+    return True
+
+
+def fast_decoding(device: str) -> None:
+    """Gated DeltaNet states kept in bf16 and updated in place while decoding: 1.5 times faster (gpu.toml). On a GPU
+    every Gated DeltaNet kernel must be the compiled one (the gpu group of pyproject.toml): one that is missing, or
+    that transformers leaves for its reference PyTorch code, stops the run instead of warning in its logs."""
     from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
+
+    compiled = device.startswith("cuda")
+    if compiled:
+        import causal_conv1d  # noqa: F401  # ty: ignore[import-not-found]
+
+        logging.getLogger("transformers.integrations.hub_kernels").addFilter(fallback)
 
     chunked = qwen.torch_chunk_gated_delta_rule
 
@@ -98,6 +114,8 @@ def fast_decoding() -> None:
             fused_recurrent_gated_delta_rule_fwd,
         )
     except ImportError:
+        if compiled:
+            raise
         return
 
     def recurrent(query, key, value, g, beta, initial_state=None, output_final_state=False,
