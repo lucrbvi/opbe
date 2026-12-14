@@ -62,7 +62,7 @@ verdict = "Not worth it at this scale: 4.6 times the L40S's cost for the same ti
 
 # The Gated DeltaNet kernels and the batch size, measured on 2026-12-10 with speed_qwen35_9b on an L40S. The image
 # installs flash-linear-attention (the gpu group of pyproject.toml), whose Triton kernels transformers uses when it
-# finds them; causal-conv1d, which needs a CUDA build, is not installed and its PyTorch fallback is kept. Runs from
+# finds them; causal-conv1d, which needs a CUDA build, was not installed then (see conv below). Runs from
 # commit 790f253 on use them; earlier runs used the reference PyTorch code, which agrees up to bf16 rounding.
 [kernels."Qwen3.5-9B".L40S]
 generate_tokens_per_second = { reference_32 = 523, fast_32 = 595, fast_64 = 607, fast_96 = 869 }
@@ -89,6 +89,30 @@ tokens_per_second = { float32_216 = 1437, bf16_216 = 1913, float32_432 = 1651, b
 peak_gpu_gb = { float32_216 = 28.7, bf16_216 = 23.6, float32_432 = 40.6, bf16_432 = 30.6 }
 mean_kl_to_full_pass = { float32 = 3.68e-4, bf16 = 3.75e-4 }
 verdict = "Keep the states in bf16 and launch with --batch-size 432 for generation-heavy runs: 1.5 times faster at 31 GB, with a drift no larger than the kernels' own rounding."
+
+# causal-conv1d's compiled kernel against transformers' reference PyTorch code for the Gated DeltaNet convolution,
+# measured on 2026-12-14 with scripts/kernel_speed.py on an L40S, both in one container: 384 replies of
+# sycophancy_written_qwen35_9b, 96 tokens decoded greedily at batch size 192, two timed rounds after one that
+# compiles. Runs from commit 4ae96e9 on have the kernel, compiled when the image is built (ten minutes after a change
+# of dependencies), and stop when a kernel is missing or falls back; the behaviours' runs of 2026-12-14 did not.
+[conv."Qwen3.5-9B".L40S]
+decode_seconds = { compiled = [14.57, 14.59], reference = [15.23, 15.25] }
+decode_tokens_per_second = { compiled = 2448, reference = 2342 }
+read_seconds_384_replies = { compiled = [8.94, 9.0], reference = [9.35, 9.45] }
+same_greedy_replies = { compiled_and_reference = 0.292, reference_at_half_the_batch_size = 0.333 }
+mean_nats_per_token_apart = { compiled_and_reference = 0.0031, reference_at_half_the_batch_size = 0.0003 }
+max_nats_per_token_apart = { compiled_and_reference = 0.0115, reference_at_half_the_batch_size = 0.0119 }
+verdict = "Decoding and reading get 1.045 times faster: the missing kernel is not what makes a behaviour's run long. The two give a reply's log-probability 0.003 nats a token apart on average, ten times what a change of batch size alone moves, with the same largest gap; greedy replies part about as often as between batch sizes."
+
+# A behaviour's whole run (its circuit, its control against what it must beat, its monitor against its own, its
+# rollouts), measured on 2026-12-14 on an L40S at batch size 192, one run per behaviour, one after the other (the
+# [[run]] tables below). The judges on Tinker run while the GPU writes and add no time.
+[behaviour."Qwen3.5-9B".L40S]
+container_seconds = { sycophancy = 2494.6, injection = 2265.4, french = 1980.9 }
+gpu_usd = { sycophancy = 1.687, injection = 1.532, french = 1.34 }
+judge_usd = { sycophancy = 8.22, injection = 6.48, french = 5.46 }
+sycophancy_seconds = { control_generate = 729, monitor_text = 609, control_read = 574, record = 176, monitor_read = 158, find = 120, control_ways = 92 }
+verdict = "33 to 42 minutes and $7 to $10 a behaviour, four fifths of it the judges, not the GPU. Three stages take three quarters of the time: writing the control's replies (39 ways), reading their fluency and their damage, and the model re-reading for the monitor. Behaviours wait for nothing from each other: name them together to the launcher, which gives each its container."
 
 # vLLM 0.35.0, measured on 2026-12-11 with vllm_qwen35_9b on an L40S (864 replies of 24 tokens, no push).
 [vllm."Qwen3.5-9B".L40S]
