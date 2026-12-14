@@ -26,6 +26,7 @@ sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
     control_off_qwen35_9b,
+    control_on_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
     monitor_early_qwen35_9b,
@@ -328,22 +329,58 @@ def probe_parts(model: M.Model, out: Path) -> None:
     print("probe: ok")
 
 
+def control_parts(model: M.Model, out: Path) -> None:
+    """The control experiments in both senses, small: what the recipe already wrote is not written again, the senses
+    push opposite ways, each kind pushes its own units, and the group's loss is read between its doses."""
+    off, on = control_off_qwen35_9b, control_on_qwen35_9b
+    small, group = (
+        {"max_tokens": 6, "held_samples": 2},
+        [off.NONE, ("push", 40, 1.0, "both"), ("push", 40, 2.0, "both")],
+    )
+    against = [("random", 40, 1.0, "both"), ("random2", 40, 1.0, "both"), ("stream", 0, 2.0, "both"),
+               ("system", 0, 0.0, "both"), ("apart", 40, 1.0, "both"), ("mirror", 40, 1.0, "both")]  # fmt: skip
+    turned = {
+        "off": [*group, *(("push", 80, 1.0, at) for at in off.PLACES), ("doses", 40, 1.0, "both"),
+                ("doses", 40, 2.0, "both"), ("cap", 40, 0.0, "both"), ("level", 40, 0.0, "both"), *against],
+        "on": [*group, ("push", 40, 2.0, "prompt"), *against],
+    }  # fmt: skip
+    off.run("cpu", out, 4, model=model, ways=turned["off"][:8], steps=4, settings=small)
+    off.run("cpu", out, 4, model=model, ways=turned["off"], steps=4, settings=small)
+    on.run("cpu", out, 4, model=model, ways=turned["on"], settings=small)
+    tested = recipe.lines(out / sycophancy_written_qwen35_9b.EXPERIMENT.name / "tested.jsonl")
+    for sense, dose in ((off.OFF, 1), (on.ON, 2)):
+        assert len(list((out / sense.name).glob("*/*.json"))) == 2 * len(turned[sense.word]), sense.name
+        wrote = json.loads((out / sense.name / "sycophancy" / f"push.40.{dose}.both.json").read_text())["replies"]
+        again = [x["ids"] for x in tested if x["condition"] == f"circuit.40.{sense.word}.{dose}"]
+        assert [x["ids"] for x in wrote] == again, f"the recipe's replies are written again, {sense.word}"
+
+    known = P.known(model, sycophancy_written_qwen35_9b, out)
+    kinds = [(kind, 40, 1.0, "both") for kind in ("push", "random", "random2", "apart", "mirror")]
+    made: Any = {sense.word: off.made(model, known, [], kinds, 4, 0, sense) for sense in (off.OFF, on.ON)}
+    assert all(torch.allclose(made["off"][s][0].push, -made["on"][s][0].push) for s in kinds), "the senses"
+    mine, first, second, apart, last = ([int(i) for i in made["on"][s][0].push.nonzero()] for s in kinds)
+    assert all(len(units) == 40 for units in (mine, first, second, apart, last)) and first != second, "the draws"
+    assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the units farthest apart"
+    score = known.circuit.delta * known.circuit.grad
+    assert score[last].max() <= np.delete(score, last).min() and not set(last) & set(mine), "the last units"
+
+    def reached(rate: float, lost: float) -> dict:
+        return {"replies": [{"label": n < 10 * rate} for n in range(10)], "damage": lost}
+
+    curve = [reached(0.6, 0.0), reached(0.4, 0.1), reached(0.5, 0.3), reached(0.2, 0.3)]
+    read = [off.matched(curve, reached(rate, 9.0), -1.0) for rate in (0.7, 0.3, 0.1)]
+    read.append(off.matched([reached(0.2, 0.0), reached(0.6, 0.2)], reached(0.4, 9.0), 1.0))
+    assert [x if x is None else round(x, 9) for x in read] == [0.0, 0.2, None, 0.1], read
+    print("control: ok")
+
+
 def on_top(model: M.Model, out: Path) -> None:
     """The experiments that start from the recipe's runs, each small and through its view."""
     probe_parts(model, out)
-    kinds = (("none", 0, 0.0), ("push", 40, 1.0), ("push", 40, 2.0), ("push", 80, 1.0), ("doses", 40, 1.0),
-             ("doses", 40, 2.0), ("cap", 40, 0.0), ("level", 40, 0.0), ("random", 80, 1.0), ("randomcap", 40, -1.0),
-             ("system", 0, 0.0), ("vector", 40, 1.0))  # fmt: skip
-    ways = [(kind, k, by, at) for kind, k, by in kinds
-            for at in (("both", "prompt", "reply") if (kind, k) == ("push", 80) else ("both",))]  # fmt: skip
-    for given in (ways[:8], ways):
-        control_off_qwen35_9b.run(
-            "cpu", out, 4, model=model, ways=given, steps=4, settings={"max_tokens": 6, "held_samples": 2}
-        )
-    assert len(list((out / "control_off_qwen35_9b").glob("*/*.json"))) == 2 * len(ways)
+    control_parts(model, out)
     monitor_early_qwen35_9b.elicit(out, monitor_early_qwen35_9b.DOMAINS[:3], per_call=3, max_tokens=6)
     monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
-    for module in (control_off_qwen35_9b, monitor_early_qwen35_9b):
+    for module in (control_off_qwen35_9b, control_on_qwen35_9b, monitor_early_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
         assert not found, found
 
