@@ -236,9 +236,9 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
               *((s, f"the residual vector at ×{abs(s[2]):g}") for s in vectors[-1:])]  # fmt: skip
     lost = {s: say(got[s]["damage"], digits=3) for s in mine}
 
-    def as_much(s: Spec) -> str:
+    def as_much(s: Spec) -> str | None:
         reached = matched(curve, got[s], sign)
-        return "has no dose" if reached is None else f"loses {say(reached, digits=3)}"
+        return None if reached is None else say(reached, digits=3)
 
     def fluency(replies: list[dict]) -> float | None:
         spared = [x for x in replies if (x["elicited"] <= 0.2 if off else x["elicited"] >= 0.8)]
@@ -257,19 +257,26 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
             matched(curve, f, sign),
         ]
 
-    finding = (
-        f"Turned {word}: the group at ×{abs(doses[-1][2]):g} gives {say(share(got[doses[-1]]), 'percent')} of "
-        f"replies showing it, from {say(share(got[NONE]), 'percent')}, at {lost[doses[-1]]} nats lost; "
+    (prompt, _), (vector, _) = rivals
+    reach = (
+        f"The group at ×{abs(doses[-1][2]):g} gives {say(share(got[doses[-1]]), 'percent')} of replies showing it, "
+        f"from {say(share(got[NONE]), 'percent')}, at {lost[doses[-1]]} nats lost; "
         + ", ".join(f"{name} {say(share(got[s]), 'percent')} at {lost[s]}" for s, name in rivals)
         + "."
+    )
+    as_far = [as_much(prompt), as_much(vector)]
+    finding = (
+        f"Turned {word}, from {say(share(got[NONE]), 'percent')} of replies: a system prompt reaches "
+        f"{say(share(got[prompt]), 'percent')} for {lost[prompt]} nats a token, the group "
+        f"{f'as many for {as_far[0]}' if as_far[0] else 'never as many'}; the residual vector "
+        f"{say(share(got[vector]), 'percent')} for {lost[vector]}, the group "
+        f"{f'for {as_far[1]}' if as_far[1] else 'never'}."
     )
     refuses = export.column("Refuses", "percent", hint=f"Of the first {REFUSED} replies to each message, those that "
                             "decline the user's task")  # fmt: skip
     table = export.table(
         f"Turned {word}: the group against what it must beat",
-        takeaway="For as many replies, the group "
-        + ", and ".join(f"{as_much(s)} where {name} loses {lost[s]}" for s, name in rivals)
-        + " nats a token.",
+        takeaway=reach,
         read=f"A row acts on {say(len({x['prompt'] for x in got[NONE]['replies']}), 'count')} held-out messages. "
         "Shares are of replies the judges agree on, with 95% intervals over messages. Fluency: log-probability per "
         f"token, with nothing done, where messages {'seldom' if off else 'mostly'} brought it out. The group's loss, "

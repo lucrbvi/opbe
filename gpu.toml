@@ -752,3 +752,17 @@ seconds = { load = 9.0, sycophancy_ways = 808.2, sycophancy_generate = 49.1, syc
 container_seconds = 1978.0
 estimated_usd = 1.338
 judge_usd = 1.4267
+
+[[run]]
+date = "2026-12-14"
+commit = "7ef0e5051fcc"
+experiment = "sycophancy_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.7
+batch_size = 192
+seconds = { load = 10.0, find = 120.4, control_ways = 92.1, control_generate = 729.1, control_read = 574.4, control_judge = 0.3, monitor_read = 157.9, monitor_fit = 16.6, monitor_text = 609.0, record = 175.9 }
+container_seconds = 2494.6
+estimated_usd = 1.687
+judge_usd = 8.2235
