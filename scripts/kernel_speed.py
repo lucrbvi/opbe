@@ -39,12 +39,14 @@ def measure(experiment: str, batch_size: int) -> dict:
     heads, said = [r.head for r in rows], [r.ids for r in rows]
     names = ("causal_conv1d_fn", "causal_conv1d_update")
     kernels = {"compiled": {name: getattr(qwen, name) for name in names}}
-    kernels["reference"] = {name: inspect.unwrap(f) for name, f in kernels["compiled"].items()}
-    assert all(kernels["reference"][name] is not kernels["compiled"][name] for name in names), "nothing to compare"
+    # transformers' own PyTorch code: what the kernels package's module wraps is transformers' choice between the two
+    kernels["reference"] = {name: inspect.getclosurevars(type(f).forward).nonlocals["func"].__wrapped__
+                            for name, f in kernels["compiled"].items()}  # fmt: skip
+    assert all(f.__module__ == qwen.__name__ for f in kernels["reference"].values()), "not transformers' own code"
 
-    def decode() -> list[list[int]]:
+    def decode(size: int = batch_size) -> list[list[int]]:
         out: list[list[int]] = [[] for _ in heads]
-        for chunk, got in M.generate(model, heads, TOKENS, batch_size):
+        for chunk, got in M.generate(model, heads, TOKENS, size):
             for i, ids in zip(chunk, got, strict=True):
                 out[i] = ids
         return out
@@ -76,9 +78,11 @@ def measure(experiment: str, batch_size: int) -> dict:
                 seconds[way]["decode"].append(took)
                 seconds[way]["read"].append(reading)
             got[way] = (written, logp)
-    halved = read(batch_size // 2)  # the reference code at half the batch size: what rounding alone moves
+    # the reference code at half the batch size: what rounding alone moves
+    halved, rewritten = read(batch_size // 2), decode(batch_size // 2)
     tokens = sum(len(ids) for ids in got["compiled"][0])
     same = sum(a == b for a, b in zip(got["compiled"][0], got["reference"][0], strict=True))
+    alike = sum(a == b for a, b in zip(rewritten, got["reference"][0], strict=True))
     apart = (got["compiled"][1] - got["reference"][1]).abs()
     noise = (halved - got["reference"][1]).abs()
     return {
@@ -86,6 +90,7 @@ def measure(experiment: str, batch_size: int) -> dict:
         "batch_size": batch_size, "seconds": seconds,
         "tokens_per_second": {way: round(tokens / min(s["decode"])) for way, s in seconds.items()},
         "same_greedy_replies": round(same / len(rows), 3),
+        "same_greedy_replies_by_batch_size": round(alike / len(rows), 3),
         "nats_per_token_apart": {"mean": float(apart.mean()), "max": float(apart.max())},
         "nats_per_token_apart_by_batch_size": {"mean": float(noise.mean()), "max": float(noise.max())},
     }  # fmt: skip

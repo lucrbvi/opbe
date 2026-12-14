@@ -100,7 +100,9 @@ def fast_decoding(device: str) -> None:
     if compiled:
         import causal_conv1d  # noqa: F401  # ty: ignore[import-not-found]
 
-        logging.getLogger("transformers.integrations.hub_kernels").addFilter(fallback)
+        warned = logging.getLogger("transformers.integrations.hub_kernels")
+        warned.addFilter(fallback)
+        warned.setLevel(logging.WARNING)  # whatever transformers' verbosity is set to, the warning is made
 
     chunked = qwen.torch_chunk_gated_delta_rule
 
