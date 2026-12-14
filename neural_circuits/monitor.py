@@ -286,12 +286,19 @@ def page(where: Path) -> tuple[list[str], list[dict]]:
         got = at[rows[row][0]]["same"][cut]
         return say(got if spread or got is None else got[0])
 
-    rank = count(1 + sum((caught(m, whole) or 0.0) > (caught("group", whole) or 0.0) for m in draws))
+    mine = caught("group", whole) or 0.0
+    rank = count(1 + sum((caught(m, whole) or 0.0) > mine for m in draws))
+    tied = sum((caught(m, whole) or 0.0) == mine for m in draws)
+    ranked = f"{rank} of {count(len(draws) + 1)}" + (f", tied with {count(tied)}" if tied else "")
     ahead = interval(at["group"]["drawn"] - at["reread"]["drawn"])
 
     def lead(cut: int) -> str:
         got = ahead[cut]
-        return say(got[0] if got else None)
+        if got is None:
+            return "not measured"
+        if say(abs(got[0])) == say(0.0):
+            return "level"
+        return f"{say(abs(got[0]))} AUROC {'ahead' if got[0] > 0 else 'behind'}"
 
     findings = [
         f"At {alarm} false alarms the group's units catch {share(group, early)} of replies with the behaviour within "
@@ -305,9 +312,9 @@ def page(where: Path) -> tuple[list[str], list[dict]]:
     sections = [
         export.table(
             "What each monitor has caught, by tokens written",
-            takeaway=f"By the end the group's units catch {share(group)}, the residual probe {share(probe)}, the "
-            f"message alone {share(alone)}, the model re-reading {share(again)}; against {count(len(draws))} random "
-            f"draws the group ranks {rank} of {count(len(draws) + 1)}.",
+            takeaway=f"By the end the group's units catch {share(group)}; residual probe {share(probe)}, message "
+            f"alone {share(alone)}, model re-reading {share(again)}; against {count(len(draws))} random draws the "
+            f"group ranks {ranked}.",
             read=f"A row is a monitor, ringing on at most {alarm} of {count(found['sets']['threshold'])} ordinary "
             "replies; the message alone reads the stream before the reply. Cells: shares of "
             f"{count(shown)} held-out replies showing the behaviour that have rung, then of replies without it.",
@@ -320,8 +327,8 @@ def page(where: Path) -> tuple[list[str], list[dict]]:
         ),
         export.table(
             "Telling apart replies to the same message, by tokens written",
-            takeaway=f"Within {count(CUTS[0])} tokens the group's alarm is ahead of the model re-reading the text by "
-            f"{lead(0)} AUROC; by the end by {lead(whole)}.",
+            takeaway=f"Against the model re-reading, the group's alarm is {lead(0)} within {count(CUTS[0])} tokens "
+            f"and {lead(whole)} by the end.",
             read="A row is a monitor; a cell the AUROC of its alarm, the highest level so far, between held-out "
             "replies to one message with and without the behaviour, with a 95% interval over messages. Last column: "
             "its level at the end instead.",
@@ -336,7 +343,9 @@ def page(where: Path) -> tuple[list[str], list[dict]]:
         export.bars(
             "Which ordinary replies ring",
             takeaway=f"The group's alarm rings most on replies to {ordinary.SAID[most]}: {say(rings[most], 'percent')} "
-            "of them.",
+            "of them."
+            if rings[most]
+            else "The group's alarm rings on none of the new ordinary replies.",
             read="A bar is the share of new ordinary replies to one kind of message on which the group's alarm "
             f"rings, at the threshold that lets {alarm} of the threshold replies ring.",
             rows={f"Replies to {ordinary.SAID[kind]}": got for kind, got in rings.items()},
