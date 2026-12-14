@@ -34,7 +34,7 @@ weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
 results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
 image = (
     modal.Image.from_registry("nvidia/cuda:13.2.1-devel-ubuntu24.04", add_python="3.12")
-    .apt_install("git")
+    .apt_install("git", "clang")
     .env({"CAUSAL_CONV1D_FORCE_BUILD": "TRUE"})
     .uv_sync(str(ROOT), extra_options="--no-dev --group gpu")
     .env(
