@@ -158,6 +158,12 @@ def circuit_parts(model: M.Model) -> None:
         assert np.array_equal(getattr(circuit, name), getattr(again, name)), name
     assert again.info == circuit.info and len(circuit.random(50, 0)) == 50
     assert set(circuit.layer[circuit.random(50, 0)]) <= set(circuit.layer[circuit.top(50)])
+    norms = M.norms(model)
+    far = circuit.apart(50, norms)
+    home = next(s for s in model.sites if s.start <= far[0] < s.span.stop)
+    wrote = float((home.module.weight @ circuit.push(far[:1])[home.span]).norm())
+    assert abs(wrote - float((np.abs(circuit.delta) * norms).max())) < 1e-5, "the unit farthest apart is not first"
+    assert len(set(far.tolist())) == 50 and norms.shape == circuit.on.shape
 
     last = model.sites[-1]
     units = last.start + np.argsort(-(circuit.delta * circuit.grad)[last.span])[:10]

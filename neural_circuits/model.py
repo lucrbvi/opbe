@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import batched
 from typing import Any
 
+import numpy as np
 import torch
 from neuron_lens import anatomy, arch, rules
 from neuron_lens.transport import decoder_stack
@@ -212,6 +213,12 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
         want = float((w @ target[s.span].to(model.device, w.dtype)).float().norm())
         out[s.span] *= want / have if have > 0 else 0.0
     return out
+
+
+def norms(model: Model) -> np.ndarray:
+    """[units] how far each unit writes to the residual per unit of its activation: the norm of its column in its
+    site's projection."""
+    return torch.cat([s.module.weight.float().norm(dim=0) for s in model.sites]).cpu().numpy()
 
 
 def chat(tok, user: str, system: str | None = None) -> str:

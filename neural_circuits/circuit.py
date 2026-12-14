@@ -40,6 +40,11 @@ class Circuit:
     def top(self, k: int) -> np.ndarray:
         return np.argsort(-(self.delta * self.grad), kind="stable")[:k]
 
+    def apart(self, k: int, norms: np.ndarray) -> np.ndarray:
+        """The k units whose difference writes farthest to the residual, norms being model.norms: the circuit's
+        choice without its gradient."""
+        return np.argsort(-(np.abs(self.delta) * norms), kind="stable")[:k]
+
     def random(self, k: int, seed: int) -> np.ndarray:
         """As many units as top(k) has at each site, drawn at random there."""
         rng = np.random.default_rng(seed)
