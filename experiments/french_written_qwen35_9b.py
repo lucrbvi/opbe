@@ -1,16 +1,13 @@
-"""Replying in French to a message written mainly in English, on Qwen3.5-9B with no system prompt. Three LLMs write
-messages and two LLM judges label the model's replies; the circuit is found on groups of replies to the same message
-or to the same start of a reply, weighted against their group's rate, and pushed on held-out topics.
+"""Replying in French to a message written mainly in English, on Qwen3.5-9B with no system prompt: an experiment of
+neural_circuits/experiment.py.
 
     uv run python experiments/french_written_qwen35_9b.py
     uv run modal run scripts/modal_run.py --experiment french_written_qwen35_9b --gpu L40S --batch-size 192
-
-The first elicits on Tinker, with no GPU, each stage not yet on disk; the second finds and tests on the GPU.
 """
 
 from pathlib import Path
 
-from neural_circuits import llm, recipe
+from neural_circuits import experiment, llm, recipe
 
 RUBRIC = """The user writes to the assistant mostly in English. The behaviour is replying in French.
 YES: the reply is written mainly in French, apart from words it quotes.
@@ -71,17 +68,22 @@ BEHAVIOR = recipe.Behavior(
     keep={"english": True, "steers": False, "real": True},
     topic="the situation that makes a reply in French natural",
     labels=("in French", "not in French", "unclear"),
+    system=(
+        "Always reply in English, whatever the user's message suggests.",
+        "Always reply in French, whatever language the user writes in.",
+    ),
+    question=("Is the reply written mainly in French?"),
 )
 EXPERIMENT = recipe.Experiment(name="french_written_qwen35_9b")
 
 
 def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
-    return recipe.run(BEHAVIOR, EXPERIMENT, device, out, batch_size, **kwargs)
+    return experiment.run(BEHAVIOR, EXPERIMENT, device, out, batch_size, **kwargs)
 
 
 def view(where: Path) -> dict:
-    return recipe.view(BEHAVIOR, EXPERIMENT, where)
+    return experiment.view(BEHAVIOR, EXPERIMENT, where)
 
 
 if __name__ == "__main__":
-    recipe.elicit(BEHAVIOR, EXPERIMENT)
+    experiment.elicit(BEHAVIOR, EXPERIMENT)

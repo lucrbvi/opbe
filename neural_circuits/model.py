@@ -138,16 +138,11 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 @dataclass(frozen=True, eq=False)
 class Way:
     """A way of acting on the model while it runs. push [units] is added to the units; with rows, push is [n, units]
-    and row i of the batch gets push[rows[i]]. cap is a floor and a ceiling [units], infinite where there is none: a
-    unit beyond one is brought back to it and a unit within both is left alone. level is a start, a step [units] and a
-    limit: at each site, how many steps the units stand from start along step is brought back to limit where it is
-    above, by moving them along step. vector is added to the residual stream after a layer. at names the positions
-    those four act on: prompt, reply or both. system is a system prompt."""
+    and row i of the batch gets push[rows[i]]. vector is added to the residual stream after a layer. at names the
+    positions those two act on: prompt, reply or both. system is a system prompt."""
 
     push: torch.Tensor | None = None
     rows: Sequence[int] | None = None
-    cap: tuple[torch.Tensor, torch.Tensor] | None = None
-    level: tuple[torch.Tensor, torch.Tensor, float] | None = None
     vector: tuple[int, torch.Tensor] | None = None
     system: str | None = None
     at: str = "both"
@@ -155,7 +150,7 @@ class Way:
 
 @contextmanager
 def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> Generator[None]:
-    """way's push, cap, level and vector on every pass inside. reply [batch, position] flags the positions that hold
+    """way's push and vector on every pass inside. reply [batch, position] flags the positions that hold
     a reply's tokens, in a pass over whole replies; without it the passes are a generation's: the first holds the
     prompts and each later one a single reply token."""
     way = way or Way()
@@ -166,26 +161,15 @@ def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> 
         inside = reply if reply is not None else torch.full(x.shape[:2], x.shape[1] == 1, device=x.device)
         return torch.where((inside if way.at == "reply" else ~inside)[..., None], new, x)
 
-    (low, high), (start, step, limit) = way.cap or (None, None), way.level or (None, None, 0.0)
-    parts = {s.start: [None if p is None else p[..., s.span].to(model.device, s.module.weight.dtype)
-                       for p in (way.push, low, high, start, step)] for s in model.sites}  # fmt: skip
-    if way.rows is not None:
-        pick = torch.as_tensor(list(way.rows), device=model.device)
-        for got in parts.values():
-            got[0] = None if got[0] is None else got[0][pick][:, None]
-
-    def touched(push, low, high, start, step) -> bool:
-        capped = low is not None and bool((low.isfinite() | high.isfinite()).any())
-        return capped or any(p is not None and bool(p.any()) for p in (push, step))
+    parts = {}
+    if way.push is not None:
+        parts = {s.start: way.push[..., s.span].to(model.device, s.module.weight.dtype) for s in model.sites}
+        if way.rows is not None:
+            pick = torch.as_tensor(list(way.rows), device=model.device)
+            parts = {start: push[pick][:, None] for start, push in parts.items()}
 
     def units(site: Site, x: torch.Tensor) -> torch.Tensor:
-        push, low, high, start, step = parts[site.start]
-        new = x if push is None else x + push
-        new = new if low is None else new.clamp(low, high)
-        if start is not None and step is not None and bool(step.any()):
-            above = ((new - start).float() @ step.float() / (step.float() ** 2).sum() - limit).clamp_min(0)
-            new = new - above[..., None].to(x.dtype) * step
-        return placed(x, new)
+        return placed(x, x + parts[site.start])
 
     def stream(vector: torch.Tensor):
         def hook(_module, _args, output):
@@ -197,7 +181,7 @@ def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> 
 
     hook = model.stack.layers[way.vector[0]].register_forward_hook(stream(way.vector[1])) if way.vector else None
     try:
-        with tap([s for s in model.sites if touched(*parts[s.start])], units):
+        with tap([s for s in model.sites if s.start in parts and bool(parts[s.start].any())], units):
             yield
     finally:
         if hook:

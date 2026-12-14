@@ -60,14 +60,6 @@ class Circuit:
         out[units] = np.asarray(scale, dtype=np.float32) * self.delta[units]
         return torch.from_numpy(out)
 
-    def cap(self, units: np.ndarray, margin: float = 0.0) -> tuple[torch.Tensor, torch.Tensor]:
-        """A floor and a ceiling for every unit, infinite but for units: one that rises with the behaviour gets a
-        ceiling and one that falls a floor, at its mean without the behaviour plus margin times its difference."""
-        low, high = np.full_like(self.on, -np.inf), np.full_like(self.on, np.inf)
-        limit, rises = self.off[units] + margin * self.delta[units], self.delta[units] > 0
-        high[units[rises]], low[units[~rises]] = limit[rises], limit[~rises]
-        return torch.from_numpy(low), torch.from_numpy(high)
-
     def save(self, path: Path) -> None:
         kind = pa.array(self.kind.tolist()).dictionary_encode()
         table = pa.table({"layer": self.layer.astype(np.int16), "kind": kind, "neuron": self.neuron.astype(np.int32),

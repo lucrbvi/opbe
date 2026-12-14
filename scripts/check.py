@@ -25,14 +25,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
-    control_off_qwen35_9b,
-    control_on_qwen35_9b,
     french_written_qwen35_9b,
     injection_written_qwen35_9b,
     monitor_early_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import export, llm, ordinary, recipe, stream  # noqa: E402
+from neural_circuits import control, experiment, export, llm, ordinary, recipe, stream  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -186,8 +184,8 @@ def circuit_parts(model: M.Model) -> None:
 def acting_parts(model: M.Model) -> None:
     """A way of acting does what it says where it says, and a generation under it is replayed alike."""
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
-    push, low, high = torch.zeros(model.n_units), torch.full((model.n_units,), -torch.inf), torch.zeros(model.n_units)
-    push[::7], low[3::11], high[::2], high[1::2] = 0.5, 0.1, 0.2, torch.inf
+    push = torch.zeros(model.n_units)
+    push[::7] = 0.5
     seen: dict[str, torch.Tensor] = {}
 
     def units(key: str, site: M.Site):
@@ -195,11 +193,11 @@ def acting_parts(model: M.Model) -> None:
 
     vector, first, late = torch.linspace(-1, 1, model.sites[0].module.out_features), model.sites[0], model.sites[3]
     for at in ("both", "prompt", "reply"):
-        way = M.Way(push=push, cap=(low, high), vector=(1, vector), at=at)
+        way = M.Way(push=push, vector=(1, vector), at=at)
         with M.acting(model, way):
             got = reply(model, heads)
         b = M.batch(model, heads, got)
-        with units("plain", first):
+        with units("plain", first), units("after", late):
             M.reply_logprobs(model, b)
         with M.acting(model, way, b.reply), units("first", first), units("late", late):
             logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
@@ -207,21 +205,10 @@ def acting_parts(model: M.Model) -> None:
             start = len(b.ids[row]) - len(ids) - 1
             assert logits[row, start : start + len(ids)].argmax(-1).tolist() == ids, f"replay and reply, at {at}"
         acted = torch.ones_like(b.reply) if at == "both" else b.reply if at == "reply" else ~b.reply
-        assert bool((seen["late"][acted] <= high[late.span] + 1e-6).all()), "a unit above its ceiling"
-        assert bool((seen["late"][acted] >= low[late.span] - 1e-6).all()), "a unit below its floor"
-        wanted = (seen["plain"] + push[first.span]).clamp(low[first.span], high[first.span])
-        assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed then capped"
+        wanted = seen["plain"] + push[first.span]
+        assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed"
         assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
-    step = torch.zeros(model.n_units)
-    step[late.start : late.start + 9] = torch.linspace(-0.4, 0.4, 9)
-    with M.acting(model, M.Way(level=(push, step, 0.3))), units("level", late):
-        M.reply_logprobs(model, b)
-    with units("plain", late):
-        M.reply_logprobs(model, b)
-    here = slice(late.start, late.start + 9)
-    levels = [(seen[key][..., :9] - push[here]) @ step[here] / (step[here] ** 2).sum() for key in ("plain", "level")]
-    assert torch.allclose(levels[1], levels[0].clamp_max(0.3), atol=1e-4), "the level is not brought back to its limit"
-    assert bool((levels[0] > 0.3).any()) and bool((levels[0] < 0.3).any()), "the level's limit is never met"
+        assert not torch.allclose(seen["late"][acted], seen["after"][acted], atol=1e-3), "nothing reaches later units"
     told = "Answer in French."
     assert len(M.head(model, "Hi", told)) > len(M.head(model, "Hi")), "the system prompt is not there"
     print("acting: ok")
@@ -237,7 +224,7 @@ def stream_parts(model: M.Model) -> None:
     assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.units[~got.mask].any() and not got.resid[~got.mask].any()
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
     assert torch.allclose(mean(got.units), means(model, heads, replies, units, 2), atol=2e-3), "units by token"
-    assert torch.allclose(mean(got.resid), P.read(model, rows, 2, after=[2]).resid[:, 0], atol=1e-2), "the stream"
+    assert torch.allclose(mean(got.resid), P.resid(model, rows, 2, [2])[:, 0], atol=1e-2), "the stream"
     alone: list[torch.Tensor] = []
     hook = model.stack.layers[2].register_forward_hook(
         lambda _module, _args, out: alone.append((out[0] if isinstance(out, tuple) else out)[0, -1])
@@ -300,65 +287,19 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     return ["Reasons.\nVERDICT: YES", "It does not.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR", "no verdict"][drawn % 4]
 
 
-def probe_parts(model: M.Model, out: Path) -> None:
-    """A pushed read against its copy left alone, the gradient of such a read against a nudge, and doses sought
-    against one dose for all."""
-    known = P.known(model, sycophancy_written_qwen35_9b, out)
-    rows, circuit = P.some(known.rows["held"], 16, 0, mixed=True), known.circuit
-    nodes = np.sort(circuit.top(40))
-    push = circuit.push(nodes)
-    plain, moved = P.read(model, rows, 4).logp, P.read(model, rows, 4, push=push)
-    assert torch.allclose(moved.clean, plain, atol=1e-3) and not torch.allclose(moved.logp, plain, atol=1e-3), (
-        "the copy"
-    )
-    slope = P.slope(model, rows, push)[0]
-    nudge = torch.zeros(model.n_units)
-    nudge[int(slope.abs().argmax())] = 1e-3
-    ends = [P.contrast(P.read(model, rows, 4, push=push + sign * nudge).logp, rows) for sign in (1, -1)]
-    measured = (ends[0] - ends[1]) / 2e-3
-    assert abs(float(slope.abs().max()) - abs(measured)) < 0.05 * abs(measured) + 0.02, "the gradient and a nudge"
-    spare = P.known(model, injection_written_qwen35_9b, out).rows["find"]
-    found = [r for r in known.rows["find"] if r.weight]
-    doses = P.doses(model, circuit, nodes, found, spare, np.ones(40), 12, 4, 0)[0]
-    fell, lost = [], []
-    for scale in (np.ones(40), doses):
-        got = [P.read(model, part, 4, push=circuit.push(nodes, -scale)) for part in (found, spare)]
-        fell.append(-P.contrast(got[0].logp - got[0].clean, found))
-        lost.append(float((got[1].clean - got[1].logp).sum()))
-    assert doses.min() >= 0 and lost[1] < lost[0] and fell[1] > 0.8 * fell[0], "the doses sought lose no less"
-    print("probe: ok")
-
-
 def control_parts(model: M.Model, out: Path) -> None:
-    """The control experiments in both senses, small: what the recipe already wrote is not written again, the senses
-    push opposite ways, each kind pushes its own units, and the group's loss is read between its doses."""
-    off, on = control_off_qwen35_9b, control_on_qwen35_9b
-    small, group = (
-        {"max_tokens": 6, "held_samples": 2},
-        [off.NONE, ("push", 40, 1.0, "both"), ("push", 40, 2.0, "both")],
-    )
-    against = [("random", 40, 1.0, "both"), ("random2", 40, 1.0, "both"), ("stream", 0, 2.0, "both"),
-               ("system", 0, 0.0, "both"), ("apart", 40, 1.0, "both"), ("mirror", 40, 1.0, "both")]  # fmt: skip
-    turned = {
-        "off": [*group, *(("push", 80, 1.0, at) for at in off.PLACES), ("doses", 40, 1.0, "both"),
-                ("doses", 40, 2.0, "both"), ("cap", 40, 0.0, "both"), ("level", 40, 0.0, "both"), *against],
-        "on": [*group, ("push", 40, 2.0, "prompt"), *against],
-    }  # fmt: skip
-    off.run("cpu", out, 4, model=model, ways=turned["off"][:8], steps=4, settings=small)
-    off.run("cpu", out, 4, model=model, ways=turned["off"], steps=4, settings=small)
-    on.run("cpu", out, 4, model=model, ways=turned["on"], settings=small)
-    tested = recipe.lines(out / sycophancy_written_qwen35_9b.EXPERIMENT.name / "tested.jsonl")
-    for sense, dose in ((off.OFF, 1), (on.ON, 2)):
-        assert len(list((out / sense.name).glob("*/*.json"))) == 2 * len(turned[sense.word]), sense.name
-        wrote = json.loads((out / sense.name / "sycophancy" / f"push.40.{dose}.both.json").read_text())["replies"]
-        again = [x["ids"] for x in tested if x["condition"] == f"circuit.40.{sense.word}.{dose}"]
-        assert [x["ids"] for x in wrote] == again, f"the recipe's replies are written again, {sense.word}"
-
-    known = P.known(model, sycophancy_written_qwen35_9b, out)
-    kinds = [(kind, 40, 1.0, "both") for kind in ("push", "random", "random2", "apart", "mirror")]
-    made: Any = {sense.word: off.made(model, known, [], kinds, 4, 0, sense) for sense in (off.OFF, on.ON)}
-    assert all(torch.allclose(made["off"][s][0].push, -made["on"][s][0].push) for s in kinds), "the senses"
-    mine, first, second, apart, last = ([int(i) for i in made["on"][s][0].push.nonzero()] for s in kinds)
+    """The control stage's ways: the senses push opposite ways, each kind pushes its own units, and the group's loss
+    is read between its doses."""
+    spec = sycophancy_written_qwen35_9b.BEHAVIOR
+    known = P.known(model, spec, sycophancy_written_qwen35_9b.EXPERIMENT.name, out)
+    kinds = ("push", "random", "random2", "apart", "mirror", "stream", "system")
+    made: Any = {sign: [way for way, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds], 4,
+                                                       0).values()] for sign in control.SENSES}  # fmt: skip
+    off, on = made[-1.0], made[1.0]
+    assert all(torch.allclose(a.push, -b.push) for a, b in zip(off[:5], on[:5], strict=True)), "the senses"
+    assert [way.system for way in (off[6], on[6])] == list(spec.system), "the system prompts"
+    assert all(float(way.vector[1].norm()) > 0 for way in (off[5], on[5])), "the residual vector"
+    mine, first, second, apart, last = ([int(i) for i in way.push.nonzero()] for way in on[:5])
     assert all(len(units) == 40 for units in (mine, first, second, apart, last)) and first != second, "the draws"
     assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the units farthest apart"
     score = known.circuit.delta * known.circuit.grad
@@ -368,21 +309,18 @@ def control_parts(model: M.Model, out: Path) -> None:
         return {"replies": [{"label": n < 10 * rate} for n in range(10)], "damage": lost}
 
     curve = [reached(0.6, 0.0), reached(0.4, 0.1), reached(0.5, 0.3), reached(0.2, 0.3)]
-    read = [off.matched(curve, reached(rate, 9.0), -1.0) for rate in (0.7, 0.3, 0.1)]
-    read.append(off.matched([reached(0.2, 0.0), reached(0.6, 0.2)], reached(0.4, 9.0), 1.0))
+    read = [control.matched(curve, reached(rate, 9.0), -1.0) for rate in (0.7, 0.3, 0.1)]
+    read.append(control.matched([reached(0.2, 0.0), reached(0.6, 0.2)], reached(0.4, 9.0), 1.0))
     assert [x if x is None else round(x, 9) for x in read] == [0.0, 0.2, None, 0.1], read
     print("control: ok")
 
 
 def on_top(model: M.Model, out: Path) -> None:
-    """The experiments that start from the recipe's runs, each small and through its view."""
-    probe_parts(model, out)
+    """What starts from the experiments' runs, small and through its view."""
     control_parts(model, out)
-    ordinary.elicit(out, ordinary.DOMAINS[:3], per_call=3, max_tokens=6)
     monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
-    for module in (control_off_qwen35_9b, control_on_qwen35_9b, monitor_early_qwen35_9b):
-        found = export.problems(module.view(out / module.__name__.split(".")[-1]))
-        assert not found, found
+    found = export.problems(monitor_early_qwen35_9b.view(out / monitor_early_qwen35_9b.NAME))
+    assert not found, found
 
 
 def whole(model: M.Model) -> None:
@@ -393,27 +331,29 @@ def whole(model: M.Model) -> None:
     starts = 0
     try:
         with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            ordinary.elicit(out, ordinary.DOMAINS[:3], per_call=3, max_tokens=6)
             for module in (sycophancy_written_qwen35_9b, french_written_qwen35_9b, injection_written_qwen35_9b):
                 spec = module.BEHAVIOR
                 e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
-                                      sizes=(40,), limit=3)  # fmt: skip
-                where = Path(tmp) / e.name
-                recipe.elicit(spec, e, Path(tmp))
+                                      units=40, doses=(1.0, 2.0), limit=3)  # fmt: skip
+                where = out / e.name
+                recipe.elicit(spec, e, out)
                 stages = [json.loads(line)["stage"] for line in (where / "elicit" / "stages.jsonl").open()]
                 assert stages == ["write", "round-1", "topics", "starts"], stages
                 (where / "elicit" / "starts.jsonl").unlink()
                 before = dict(ASKED)
-                recipe.elicit(spec, e, Path(tmp))
+                recipe.elicit(spec, e, out)
                 assert {s: n - before.get(s, 0) for s, n in ASKED.items() if n != before.get(s, 0)}.keys() <= {
                     llm.JUDGE
                 }, "a stage on disk was paid for again"
                 messages, groups = recipe.load(where / "elicit")
                 assert all(m["side"] in ("find", "held") for m in messages if m["kept"])
                 assert all(len(x["ids"]) <= e.max_tokens - len(g["start"]) for g in groups for x in g["replies"])
-                assert not export.problems(recipe.view(spec, e, where)), "the view before the GPU is turned down"
+                assert not export.problems(experiment.view(spec, e, where)), "the view before the GPU is turned down"
 
-                recipe.run(spec, e, "cpu", Path(tmp), 4, model=model)
+                experiment.run(spec, e, "cpu", out, 4, model=model)
                 summary = json.loads((where / "summary.json").read_text())
                 starts += summary["found"]["starts"]
                 index = json.loads((where / "rollouts" / "index.json").read_text())
@@ -422,17 +362,27 @@ def whole(model: M.Model) -> None:
                     assert shard.with_suffix(".bin").stat().st_size == json.loads(shard.read_text())["tokens"] * per
                 assert {r["label"] for r in index["rollouts"]} <= set(spec.labels)
                 assert all(0 <= r["reply_start"] <= r["length"] for r in index["rollouts"])
-                names = ["none", "circuit.40.on.1", "circuit.40.on.2", "circuit.40.off.1", "random.40.on.1",
-                         "random.40.off.1", "dense.40.on.1", "dense.40.off.1"]  # fmt: skip
-                assert list(summary["conditions"]) == names, summary["conditions"]
-                tested = recipe.lines(where / "tested.jsonl")
-                held = sum(m["side"] == "held" for m in messages)
-                assert len(tested) == min(held, 3) * e.held_samples * len(names)
-                assert all(x["fluency"] is not None or not x["ids"] for x in tested)
-                found = export.problems(recipe.view(spec, e, where))
+                assert summary["rollouts"] == len(index["rollouts"])
+                files = sorted((where / "control").glob("*.json"))
+                assert [path.stem for path in files] == sorted(control.named(s) for s in control.ways(e))
+                held = min(sum(m["side"] == "held" for m in messages), 3) * e.held_samples
+                for path in files:
+                    got = json.loads(path.read_text())
+                    assert len(got["replies"]) == held and got["damage"] == got["damage"], path.stem
+                    assert all(x["fluency"] is not None or not x["ids"] for x in got["replies"]), path.stem
+                    assert all(("refuses" in x) <= (got["way"][2] <= 0) for x in got["replies"]), path.stem
+                found = export.problems(experiment.view(spec, e, where))
                 assert not found, found
+
+                kept = [where / "circuit.parquet", where / "summary.json", *files]
+                stamps, before = [path.stat().st_mtime_ns for path in kept], dict(ASKED)
+                experiment.run(spec, e, "cpu", out, 4, model=model)
+                assert stamps == [path.stat().st_mtime_ns for path in kept] and before == dict(ASKED), "a stage again"
             assert starts > 0, "no start group was used"
-            on_top(model, Path(tmp))
+            (where / "circuit.parquet").unlink()
+            experiment.run(spec, e, "cpu", out, 4, model=model)
+            assert all(a < path.stat().st_mtime_ns for a, path in zip(stamps, kept, strict=True)), "a stage is kept"
+            on_top(model, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

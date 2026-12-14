@@ -149,10 +149,10 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
     where.mkdir(parents=True, exist_ok=True)
     written, kinds = ordinary.ordinary(model, out), ordinary.kinds(out)
     after = tuple(range(2, model.n_layers, 4))
-    replies = {m.BEHAVIOR.name: P.replies(model, m, out)[1] for m in (*BEHAVIOURS, *OTHERS)}
+    replies = {m.BEHAVIOR.name: P.replies(model, m.EXPERIMENT.name, out)[1] for m in (*BEHAVIOURS, *OTHERS)}
     found, lines = {}, []
     for module in BEHAVIOURS:
-        known = P.known(model, module, out)
+        known = P.known(model, module.BEHAVIOR, module.EXPERIMENT.name, out)
         name, circuit = known.spec.name, known.circuit
         rest = {side: [r for other, got in replies.items() if other != name
                        for r in P.some(got[side], traffic // (len(replies) - 1), SEED)]
@@ -166,7 +166,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         groups = [names.setdefault(r.prompt, len(names)) for part in parts for r in part]
         label = torch.tensor([float(k == 0 and bool(r.label)) for k, part in enumerate(parts) for r in part])
 
-        seen, shows = P.read(model, find, batch_size, after=after).resid, label[: len(find)].bool()
+        seen, shows = P.resid(model, find, batch_size, after), label[: len(find)].bool()
         gaps = seen[shows].mean(0) - seen[~shows].mean(0)
         apart = [auroc((seen[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0 for n in range(len(after))]
         layer = after[int(np.argmax(apart))]

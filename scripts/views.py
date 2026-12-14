@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from neuron_lens import arch  # noqa: E402
 
-from neural_circuits import export  # noqa: E402
+from neural_circuits import experiment, export  # noqa: E402
 
 DATA = ROOT / "data" / "circuits"
 
@@ -36,15 +36,17 @@ def written(where: Path) -> float:
 
 
 def build(where: Path, runs: list[dict]) -> dict:
-    """The view of an experiment, dated by its last run in gpu.toml or, for a run off Modal, by its files."""
+    """The view of an experiment, dated by its last run in gpu.toml or, for a run off Modal, by its files. A
+    behaviour's method is its own docstring, then what every behaviour's experiment runs."""
     module = importlib.import_module(f"experiments.{where.name}")
     shown = module.view(where)
+    shared = method(experiment.__doc__ or "") if hasattr(module, "BEHAVIOR") else []
     mine = [run for run in runs if run["experiment"] == where.name]
     run = mine[-1] if mine else None
     keys = ("date", "commit", "gpu", "batch_size", "container_seconds", "estimated_usd")
     date = run["date"] if run else datetime.fromtimestamp(written(where)).date().isoformat()
     model = shown["model"]
-    return {"name": where.name, "date": date, "method": method(module.__doc__ or ""),
+    return {"name": where.name, "date": date, "method": method(module.__doc__ or "") + shared,
             "run": run and {key: run[key] for key in keys}, "slug": arch.stem(model) if model else None,
             **shown}  # fmt: skip
 

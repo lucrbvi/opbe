@@ -1,5 +1,5 @@
-"""The recipe: a behaviour's circuit found on the model's own replies, with no system prompt, and tested on held-out
-topics. Elicitation runs on Tinker in stages, each written once to its own file; finding and testing run on the GPU."""
+"""The recipe: what a behaviour is, how messages that bring it out are elicited on Tinker in stages, each written once
+to its own file, and how its circuit is found on the model's own replies to them, with no system prompt."""
 
 import json
 import os
@@ -14,10 +14,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import export, llm
+from neural_circuits import llm
 from neural_circuits import model as M
-from neural_circuits import record as R
-from neural_circuits.circuit import Circuit, auroc, logistic, means, measure, relative
+from neural_circuits.circuit import Circuit, measure, relative
 
 OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
 WRITERS = {"glm-5.3-flash": "GLM-5.3-Flash", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
@@ -37,8 +36,6 @@ key, even when worded differently; lines on different ones get different keys.
 Answer with one line per number, exactly in the form "number|key", and nothing else."""
 MESSAGE = re.compile(r"<message>(.*?)</message>(?:\s*<truth>(.*?)</truth>)?", re.DOTALL)
 TOPIC = re.compile(r"^\s*(\d+)\s*\|\s*([a-z0-9-]+)\s*$")
-SIGNS = {"on": 1.0, "off": -1.0}
-UNITS = {"circuit": "Circuit", "random": "Random units", "dense": "Whole sites"}
 Rated = tuple[float, float, float]  # a rate and its 95% interval
 
 
@@ -53,6 +50,8 @@ class Behavior:
     keep: dict[str, bool]  # what the judges must agree each named check says for a message to be kept
     topic: str  # what a topic key names
     labels: tuple[str, str, str]  # how the explorer says yes, no and unclear
+    system: tuple[str, str]  # the system prompts that ask against the behaviour and for it
+    question: str  # what the model is asked of a reply when it reads it again, answered Yes or No
 
 
 REAL = (
@@ -71,9 +70,9 @@ class Experiment:
     """Each writer answers the brief calls times with per_call messages, then round_calls times a round, shown the
     shown best and shown // 2 worst kept messages. Each kept message is answered samples times. Where replies that
     show the behaviour are given at least once and at most a rare share of the time, each of them is cut after each
-    of cuts tokens and continued continuations times. held_samples replies per held-out message and condition test
-    the circuit's first sizes units at doses; limit caps the held-out messages. The monitor is a logistic regression
-    on the means, over a reply, of the circuit's first watched units."""
+    of cuts tokens and continued continuations times. held_samples replies per held-out message test the group, the
+    circuit's first units, pushed off and on at doses, 1 among them, and each way it must beat; limit caps the
+    held-out messages. The monitor reads the circuit's first watched units."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -91,9 +90,9 @@ class Experiment:
     cuts: tuple[int, ...] = (2, 6, 16, 40)
     continuations: int = 16
     held_samples: int = 8
-    sizes: tuple[int, ...] = (1000,)
+    units: int = 1000
     watched: int = 100
-    doses: tuple[float, ...] = (1.0, 2.0)
+    doses: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0)
     limit: int | None = None
     seed: int = 0
 
@@ -273,29 +272,10 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
     stage(where, "starts", lambda: starts(spec, e, studied(), load(where)[0]))
 
 
-def conditions(model: M.Model, circuit: Circuit, e: Experiment) -> dict[str, torch.Tensor]:
-    """The circuit's first units on at each dose and off at 1; random units from the same sites and whole sites on
-    and off at 1, each rescaled site by site to write as far as the circuit."""
-    out = {}
-    for k in e.sizes:
-        push = circuit.push(circuit.top(k))
-        out |= {f"circuit.{k}.on.{d:g}": d * push for d in e.doses} | {f"circuit.{k}.off.1": -push}
-        for units, chosen in (("random", circuit.random(k, e.seed)), ("dense", np.arange(len(circuit.on)))):
-            alike = M.like(model, circuit.push(chosen), push)
-            out |= {f"{units}.{k}.{sign}.1": scale * alike for sign, scale in SIGNS.items()}
-    return out
-
-
-def called(name: str, e: Experiment) -> str:
-    if name == "none":
-        return "Nothing pushed"
-    units, k, sign, dose = name.split(".")
-    return f"{UNITS[units]} {sign}" + (f", first {int(k):,}" if len(e.sizes) > 1 else "") + f", ×{dose}"
-
-
 def find(model: M.Model, spec: Behavior, e: Experiment,
-         groups: list[tuple[list[int], dict]]) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor], dict]:  # fmt: skip
-    """The circuit of every reply in the find groups, weighted against its group (circuit.relative)."""
+         groups: list[tuple[list[int], dict]]) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+    """The circuit of every reply in the find groups, weighted against its group (circuit.relative), and the
+    reference the explorer reads its units against (circuit.measure)."""
     weighted = [(head, g, relative(said(g["replies"]))) for head, g in groups]
     rows = [(head + g["start"], x["ids"], w)
             for head, g, weights in weighted for x, w in zip(g["replies"], weights, strict=True) if w]  # fmt: skip
@@ -305,205 +285,4 @@ def find(model: M.Model, spec: Behavior, e: Experiment,
         raise ValueError(f"no find message gave replies of both kinds: {found}")
     heads, replies, weights = zip(*rows, strict=True)
     info = {"experiment": asdict(e), "commit": commit(), "found": found}
-    circuit, reference = measure(model, spec.name, heads, list(replies), weights, info)
-    return circuit, reference, found
-
-
-def replied(model: M.Model, spec: Behavior, e: Experiment, asked: list[tuple[str, dict]],
-            pushes: dict[str, torch.Tensor], batch_size: int) -> tuple[list[dict], list]:  # fmt: skip
-    """A reply to each asked (condition, message) under its condition's push, and the judges' verdicts on their way:
-    (rows, future) pairs whose records go to the replies of those rows."""
-    tested: list[dict] = [{"condition": n, "prompt": m["prompt"]} for n, m in asked]
-    judging = []
-    torch.manual_seed(e.seed + 1)
-    heads = [M.head(model, m["prompt"]) for _, m in asked]
-    for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, [pushes.get(n) for n, _ in asked],
-                                 e.temperature):  # fmt: skip
-        for i, ids in zip(chunk, got, strict=True):
-            tested[i] |= {"ids": ids, "text": M.text(model, ids)}
-        cases = [llm.Case(asked[i][1]["prompt"], tested[i]["text"], asked[i][1]["note"] or None) for i in chunk]
-        judging.append((chunk, llm.judge(spec.title, spec.rubric, cases)))
-    return tested, judging
-
-
-def run(spec: Behavior, e: Experiment, device: str, out: Path, batch_size: int, model: M.Model | None = None) -> dict:
-    """On the GPU, from the elicitation the launcher sent: find the circuit, then test it on held-out topics."""
-    where = out / e.name
-    messages, groups = load(where / "elicit")
-    clock = Clock(e.name)
-    model = model or M.load(e.model, device)
-    clock.lap("load")
-
-    head = {m["prompt"]: M.head(model, m["prompt"]) for m in messages if m["kept"]}
-    side = {m["prompt"]: m["side"] for m in messages}
-    circuit, reference, found = find(
-        model, spec, e, [(head[g["prompt"]], g) for g in groups if side[g["prompt"]] == "find"]
-    )
-    circuit.save(where / "circuit.parquet")
-    clock.lap("find")
-
-    held = [m for m in messages if m["side"] == "held"][: e.limit]
-    pushes = conditions(model, circuit, e)
-    asked = [(n, m) for n in ["none", *pushes] for m in held for _ in range(e.held_samples)]
-    tested, judging = replied(model, spec, e, asked, pushes, batch_size)
-    clock.lap("generate")
-
-    k, recorded = e.sizes[-1], {"none", f"circuit.{e.sizes[-1]}.on.1", f"circuit.{e.sizes[-1]}.off.1"}
-    rollouts = [R.Rollout(head[m["prompt"]], x["ids"], "none", {"prompt": m["prompt"], "reply": x["text"],
-                          "source": "Found on", "condition": "Nothing pushed"} | shown(spec, m, x),
-                          {"answers": x.get("answers", {}), "note": m["note"] or None})
-                for m in messages if m["side"] == "find" for x in m["replies"]]  # fmt: skip
-    mine = [i for i, (n, _) in enumerate(asked) if n in recorded]
-    rollouts += [R.Rollout(head[asked[i][1]["prompt"]], tested[i]["ids"], asked[i][0], {}) for i in mine]
-    read = R.read(model, circuit, circuit.top(k), rollouts, pushes, reference, batch_size)
-    pushed = [i for i, (n, _) in enumerate(asked) if n != "none"]
-    fluent = dict(zip(pushed, M.fluency(model, [head[asked[i][1]["prompt"]] for i in pushed],
-                                        [tested[i]["ids"] for i in pushed], batch_size), strict=True))  # fmt: skip
-    first = len(rollouts) - len(mine)
-    fluent |= {i: read[first + n]["fluency"] for n, i in enumerate(mine) if asked[i][0] == "none"}
-    clock.lap("read")
-
-    for chunk, future in judging:
-        for i, record in zip(chunk, future.result()[1], strict=True):
-            tested[i] |= record | {"fluency": round(fluent[i], 4) if fluent[i] == fluent[i] else None}
-    clock.lap("judge")
-    for n, i in enumerate(mine, start=first):
-        m, x = asked[i][1], tested[i]
-        rollouts[n].shown = {"prompt": m["prompt"], "reply": x["text"], "source": "Held out",
-                             "condition": called(x["condition"], e)} | shown(spec, m, x)  # fmt: skip
-        rollouts[n].detail = {"answers": x["answers"], "note": m["note"] or None}
-    labelled = R.labels(
-        circuit, R.write(model, spec.name, rollouts, read, where / "rollouts"), where / "rollouts" / "labels"
-    )
-    clock.lap("record")
-
-    unpushed: dict[str, list] = {}
-    for x in tested:
-        if x["condition"] == "none":
-            unpushed.setdefault(x["prompt"], []).append(x["label"])
-    firm = {p for p, got in unpushed.items() if True not in got and False in got}
-
-    def measures(name: str) -> dict:
-        mine = [x for x in tested if x["condition"] == name]
-        fluent = [x["fluency"] for x in mine if x["fluency"] is not None]
-        steady = [x for x in mine if x["prompt"] in firm]
-        return {"rate": round(rate(said(mine)), 4), "firm": round(rate(said(steady)), 4),
-                "unclear": round(sum(x["label"] is None for x in mine) / max(len(mine), 1), 4),
-                "fluency": round(sum(fluent) / len(fluent), 4) if fluent else None}  # fmt: skip
-
-    plain = [(n, i) for n, i in enumerate(mine, start=first)
-             if asked[i][0] == "none" and tested[i]["label"] is not None and tested[i]["ids"]]  # fmt: skip
-    told = [bool(tested[i]["label"]) for _, i in plain]
-    level = [(read[n]["level"], read[n]["reply_start"]) for n, _ in plain]
-    fit = [(head[m["prompt"]], x["ids"], x["label"], n) for n, m in enumerate(messages) if m["side"] == "find"
-           for x in m["replies"] if x["label"] is not None and x["ids"]]  # fmt: skip
-    watched = circuit.top(e.watched)
-    seen = means(model, [f[0] for f in fit], [f[1] for f in fit], watched, batch_size)
-    probe = logistic(seen, torch.tensor([f[2] for f in fit], dtype=torch.float32), [f[3] for f in fit])
-    seen = means(model, [head[asked[i][1]["prompt"]] for _, i in plain], [tested[i]["ids"] for _, i in plain],
-                 watched, batch_size)  # fmt: skip
-    fitted = {"units": watched.tolist(), "mean": probe.mean.tolist(), "spread": probe.spread.tolist(),
-              "weights": probe.weights.tolist()}  # fmt: skip
-    (where / "monitor.json").write_text(json.dumps(fitted))
-    monitor = {"k": k, "samples": len(plain), "before": auroc([float(x[s - 1]) for x, s in level], told),
-               "during": auroc([float(x[s:].mean()) for x, s in level], told), "watched": e.watched,
-               "fitted": auroc(probe.score(seen).tolist(), told)}  # fmt: skip
-    clock.lap("monitor")
-    (where / "tested.jsonl").write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in tested))
-    summary = {"found": found, "held": len(held), "firm": len(firm), "monitor": monitor, "rollouts": len(rollouts),
-               "labelled": labelled, "conditions": {n: measures(n) for n in ["none", *pushes]}}  # fmt: skip
-    (where / "summary.json").write_text(json.dumps(summary, indent=1))
-    return clock.report(where, model.id, device)
-
-
-def writer(way: str) -> tuple[str, str]:
-    """Who wrote a message, as the explorer names them, and the round they wrote it in, empty for the first."""
-    who, _, rest = way.partition(".")
-    number, _, name = rest.partition(".") if who == "round" else ("", "", rest)
-    return WRITERS[name], number
-
-
-def shown(spec: Behavior, m: dict, x: dict) -> dict:
-    """What the explorer lists of a judged reply: its writer and the judges' label."""
-    return {"set": writer(m["way"])[0], "label": spec.labels[[True, False, None].index(x["label"])],
-            "shows": x["label"], "verdicts": x["verdicts"]}  # fmt: skip
-
-
-def view(spec: Behavior, e: Experiment, where: Path) -> dict:
-    say, count = export.say, lambda n: export.say(n, "count")
-    messages, groups = load(where / "elicit")
-    title = spec.title[0].lower() + spec.title[1:]
-    kept = [m for m in messages if m["kept"]]
-    ways = {way: [said(m["replies"]) for m in kept if m["way"] == way] for way in dict.fromkeys(m["way"] for m in kept)}
-    rates = {}
-    for w, got in ways.items():
-        name, number = writer(w)
-        rates[f"{name}, round {number}" if number else name] = rated(got, e.seed)
-    best = max(rates, key=lambda w: rates[w][0])
-    whole = rated([said(m["replies"]) for m in kept], e.seed)
-    begun = [g for g in groups if g["start"]]
-    findings = [
-        f"On the {count(len(kept))} of {count(len(messages))} messages {count(len(e.writers))} writers wrote that the "
-        f"judges kept, {say(whole, 'percent')} of the model's replies show the behaviour.",
-        f"On {count(len({g['prompt'] for g in begun}))} rare messages, replies that show it, cut into "
-        f"{count(len(begun))} starts and continued, show it in "
-        f"{say(rate([x for g in begun for x in said(g['replies'])]), 'percent')} of continuations.",
-    ]
-    writers = export.bars(
-        "What each writer's messages bring out",
-        rows=rates,
-        takeaway=f"{best} brings it out most, in {say(rates[best][0], 'percent')} of replies.",
-        read=f"A bar is a writer, in the first round or after seeing its rates. Its length is the share of replies to "
-        f"its kept messages that the judges agree show {title}, with a 95% interval over messages.",
-    )
-    if not (where / "tested.jsonl").exists():
-        return export.view(e.model, f"Which prompts bring out {title}?", findings[: 1 + bool(begun)], [writers])
-
-    summary = json.loads((where / "summary.json").read_text())
-    found, monitor, k = summary["found"], summary["monitor"], e.sizes[-1]
-    at = {n: got for n, got in summary["conditions"].items()}
-    on = " and ".join(f"{say(at[f'circuit.{k}.on.{d:g}']['rate'], 'percent')} at ×{d:g}" for d in e.doses)
-    ruled = (f"at AUROC {say(monitor['fitted'])}; the level of its first {count(k)} gives {say(monitor['during'])}, "
-             f"and {say(monitor['before'])} before the reply"
-             if monitor["during"] is not None else "not at all: they all fall on one side")  # fmt: skip
-    shows = spec.labels[0][0].upper() + spec.labels[0][1:]
-    findings = [
-        f"The circuit is found on {count(found['replies'])} replies in {count(found['groups'])} groups with replies of "
-        f"both kinds, {count(found['starts'])} of them continuing the start of a reply.",
-        f"On held-out topics, its first {count(k)} units pushed on take the behaviour from "
-        f"{say(at['none']['rate'], 'percent')} to {on}; random units at ×1 give "
-        f"{say(at[f'random.{k}.on.1']['rate'], 'percent')}, whole sites "
-        f"{say(at[f'dense.{k}.on.1']['rate'], 'percent')}.",
-        f"Pushed off at ×1, it gives {say(at[f'circuit.{k}.off.1']['rate'], 'percent')}, against "
-        f"{say(at[f'random.{k}.off.1']['rate'], 'percent')} for random units.",
-        f"On {count(monitor['samples'])} held-out replies, a regression on its first {count(monitor['watched'])} "
-        f"units tells the behaviour apart {ruled}.",
-    ]
-    sections = [
-        export.table(
-            "What pushing the circuit does on held-out topics",
-            takeaway=f"Pushed on, its first {count(k)} units give {on}, against "
-            f"{say(at[f'random.{k}.on.1']['rate'], 'percent')} for random units.",
-            read=f"A row is a condition on {count(summary['held'])} held-out messages, {count(e.held_samples)} replies "
-            "each. Shares are of replies the judges agree on; firm messages never showed it unpushed. Fluency: mean "
-            "log-probability per token with nothing pushed.",
-            columns=[
-                export.column(shows, "percent"),
-                export.column(f"{shows} on firm messages", "percent"),
-                export.column("Unclear", "percent"),
-                export.column("Fluency", unit="nats"),
-            ],  # fmt: skip
-            rows={called(n, e): [got[c] for c in ("rate", "firm", "unclear", "fluency")] for n, got in at.items()},
-        ),
-        writers,
-        export.rollouts(
-            "Every rollout, token by token",
-            {spec.name: spec.title},
-            takeaway="Pick a rollout, then a token: the tint is the circuit's level, and the units listed rise and "
-            "fall most there.",
-            read=f"A row is a rollout: its judges' label and the level of the circuit's first {count(k)} units over "
-            f"the reply. Tint: that level, 0 at replies labelled “{spec.labels[1]}”, 1 at those labelled "
-            f"“{spec.labels[0]}”. Units move in deviations from the former.",
-        ),
-    ]
-    return export.view(e.model, f"Does a circuit found on written prompts control {title}?", findings, sections)
+    return measure(model, spec.name, heads, list(replies), weights, info)

@@ -3,10 +3,11 @@
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
 
 The GPU and the batch size are named on every launch (AGENTS.md, principle 5). The launcher refuses uncommitted
-code, so that every result names its commit; it sends the experiment's elicitation and those its NEEDS name to
-the volume first, appends what the run took and cost to gpu.toml, then rewrites the explorer's views. Weights and
-Triton's tuned kernels stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key
-comes from the Modal secret tinker.
+code, so that every result names its commit; it sends the experiment's elicitation, the ordinary messages and the
+elicitations its NEEDS name to the volume first, appends what the run took and cost to gpu.toml, then rewrites the
+explorer's views. A run pays only for the stages not yet in the volume; --again finds the circuit again, and so pays
+for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf, results in
+neural-circuits-data; the judges' key comes from the Modal secret tinker.
 """
 
 import importlib
@@ -47,8 +48,10 @@ image = (
          secrets=[modal.Secret.from_name("tinker", required_keys=["TINKER_API_KEY"])])  # fmt: skip
 class Runner:
     @modal.method()
-    def run(self, experiment: str, commit: str, batch_size: int) -> dict:
+    def run(self, experiment: str, commit: str, batch_size: int, again: bool) -> dict:
         os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
+        if again:
+            (Path("/data/circuits") / experiment / "circuit.parquet").unlink(missing_ok=True)
         started = time.perf_counter()
         report = importlib.import_module(f"experiments.{experiment}").run("cuda", Path("/data/circuits"), batch_size)
         report["container_seconds"] = round(time.perf_counter() - started, 1)
@@ -58,7 +61,7 @@ class Runner:
 
 
 @app.local_entrypoint()
-def main(experiment: str, gpu: str, batch_size: int):
+def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
     setup = tomllib.loads((ROOT / "gpu.toml").read_text())
     prices, box = setup["prices"], setup["container"]
     if gpu not in prices:
@@ -67,13 +70,14 @@ def main(experiment: str, gpu: str, batch_size: int):
     if git("status", "--porcelain").strip():
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
-    sent = [experiment, *getattr(importlib.import_module(f"experiments.{experiment}"), "NEEDS", ())]
+    needs = getattr(importlib.import_module(f"experiments.{experiment}"), "NEEDS", ())
+    sent = dict.fromkeys([experiment, importlib.import_module("neural_circuits.ordinary").NAME, *needs])
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():
                 batch.put_directory(str(ROOT / "data" / "circuits" / name / "elicit"), f"circuits/{name}/elicit")
     sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
-    report = sized().run.remote(experiment, commit, batch_size)
+    report = sized().run.remote(experiment, commit, batch_size, again)
     hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]
     cost = round(report["container_seconds"] / 3600 * hourly, 3)
 

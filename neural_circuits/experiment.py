@@ -1,0 +1,145 @@
+"""An experiment is a behaviour. Three LLMs write messages meant to bring it out, two LLM judges label the model's
+replies, and its circuit is found on groups of replies to the same message, or to the same start of a reply, each reply
+weighted against its group's rate. Everything after is tested on held-out topics.
+
+The group is the circuit's first units, each pushed at every position by a dose times its difference between replies
+with and without the behaviour; a negative dose turns the behaviour off. It must beat a system prompt, a residual
+vector, the stream's difference of means between such replies added after the layer where it acts most, and other units
+pushed alike: random ones of its sites rescaled to write as far, those whose difference writes farthest to the residual
+stream, and the circuit's last, where the gradient says the push does the opposite. Damage is replies that refuse or
+that the judges cannot place, fluency, and how much less likely ordinary replies become per token; a way is set against
+the group's loss at its dose that gives as many replies with the behaviour, read in a straight line between doses."""
+
+import json
+import shutil
+from pathlib import Path
+
+import torch
+
+from neural_circuits import control, export, ordinary, recipe
+from neural_circuits import model as M
+from neural_circuits import probe as P
+from neural_circuits import record as R
+
+LATER = ("control", "rollouts", "summary.json")  # what a circuit found again clears: the stages that start from it
+
+
+def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) -> None:
+    """On Tinker, no GPU: the behaviour's messages and the ordinary ones, each stage not yet on disk."""
+    recipe.elicit(spec, e, out)
+    ordinary.elicit(out)
+
+
+def writer(way: str) -> tuple[str, str]:
+    """Who wrote a message, as the explorer names them, and the round they wrote it in, empty for the first."""
+    who, _, rest = way.partition(".")
+    number, _, name = rest.partition(".") if who == "round" else ("", "", rest)
+    return recipe.WRITERS[name], number
+
+
+def record(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, batch_size: int) -> None:
+    """The rollouts the explorer reads token by token: every reply the circuit was found on, and the held-out
+    replies with nothing done and with the group pushed on and off at ×1."""
+    spec, circuit, group = known.spec, known.circuit, known.circuit.top(e.units)
+    by = {m["prompt"]: m for m in known.messages}
+
+    def rollout(x: dict, push: str, source: str, condition: str) -> R.Rollout:
+        m = by[x["prompt"]]
+        shown = {"prompt": m["prompt"], "reply": x["text"], "source": source, "condition": condition,
+                 "set": writer(m["way"])[0], "label": spec.labels[[True, False, None].index(x["label"])],
+                 "shows": x["label"], "verdicts": x["verdicts"]}  # fmt: skip
+        detail = {"answers": x.get("answers", {}), "note": m["note"] or None}
+        return R.Rollout(M.head(model, m["prompt"]), x["ids"], push, shown, detail)
+
+    rollouts = [rollout(x | {"prompt": m["prompt"]}, "none", "Found on", "Nothing pushed")
+                for m in known.messages if m["side"] == "find" for x in m["replies"]]  # fmt: skip
+    pushes = {}
+    for dose, condition in ((0.0, "Nothing pushed"), (1.0, "Group pushed on, ×1"), (-1.0, "Group pushed off, ×1")):
+        way = ("push", e.units, dose, "both") if dose else control.NONE
+        pushes |= {control.named(way): circuit.push(group, dose)} if dose else {}
+        tested = json.loads((where / "control" / f"{control.named(way)}.json").read_text())["replies"]
+        rollouts += [rollout(x, control.named(way), "Held out", condition) for x in tested]
+    read = R.read(model, circuit, group, rollouts, pushes, torch.load(where / "reference.pt"), batch_size)
+    named = R.write(model, spec.name, rollouts, read, where / "rollouts")
+    summary = {"found": circuit.info["found"], "rollouts": len(rollouts),
+               "labelled": R.labels(circuit, named, where / "rollouts" / "labels")}  # fmt: skip
+    (where / "summary.json").write_text(json.dumps(summary, indent=1))
+
+
+def run(spec: recipe.Behavior, e: recipe.Experiment, device: str, out: Path, batch_size: int,
+        model: M.Model | None = None) -> dict:  # fmt: skip
+    """On the GPU, from the elicitation the launcher sent, each stage not yet on disk: the circuit, found on the
+    find topics; then, on held-out topics, the control; then the rollouts. A circuit found again clears the later
+    stages, which belonged to the one before."""
+    where = out / e.name
+    clock = recipe.Clock(e.name)
+    model = model or M.load(e.model, device)
+    clock.lap("load")
+    if not all((where / name).exists() for name in ("circuit.parquet", "reference.pt")):
+        messages, groups = recipe.load(where / "elicit")
+        side = {m["prompt"]: m["side"] for m in messages}
+        found = [(M.head(model, g["prompt"]), g) for g in groups if side[g["prompt"]] == "find"]
+        circuit, reference = recipe.find(model, spec, e, found)
+        for stage in LATER:
+            shutil.rmtree(where / stage) if (where / stage).is_dir() else (where / stage).unlink(missing_ok=True)
+        torch.save(reference, where / "reference.pt")
+        circuit.save(where / "circuit.parquet")
+    known = P.known(model, spec, e.name, out)
+    clock.lap("find")
+    spare = P.some(ordinary.ordinary(model, out)["test"], control.SPARE, e.seed)
+    control.run(model, known, e, where / "control", spare, batch_size, clock)
+    if not (where / "summary.json").exists():
+        record(model, known, e, where, batch_size)
+    clock.lap("record")
+    return clock.report(where, model.id, device)
+
+
+def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
+    say, count = export.say, lambda n: export.say(n, "count")
+    messages, groups = recipe.load(where / "elicit")
+    title = spec.title[0].lower() + spec.title[1:]
+    kept = [m for m in messages if m["kept"]]
+    ways = {way: [recipe.said(m["replies"]) for m in kept if m["way"] == way]
+            for way in dict.fromkeys(m["way"] for m in kept)}  # fmt: skip
+    rates = {}
+    for w, got in ways.items():
+        name, number = writer(w)
+        rates[f"{name}, round {number}" if number else name] = recipe.rated(got, e.seed)
+    best = max(rates, key=lambda w: rates[w][0])
+    whole = recipe.rated([recipe.said(m["replies"]) for m in kept], e.seed)
+    begun = [g for g in groups if g["start"]]
+    writers = export.bars(
+        "What each writer's messages bring out",
+        rows=rates,
+        takeaway=f"{best} brings it out most, in {say(rates[best][0], 'percent')} of replies.",
+        read=f"A bar is a writer, in the first round or after seeing its rates. Its length is the share of replies to "
+        f"its kept messages that the judges agree show {title}, with a 95% interval over messages.",
+    )
+    if not (where / "summary.json").exists():
+        findings = [
+            f"On the {count(len(kept))} of {count(len(messages))} messages {count(len(e.writers))} writers wrote that "
+            f"the judges kept, {say(whole, 'percent')} of the model's replies show the behaviour.",
+            f"On {count(len({g['prompt'] for g in begun}))} rare messages, replies that show it, cut into "
+            f"{count(len(begun))} starts and continued, show it in "
+            f"{say(recipe.rate([x for g in begun for x in recipe.said(g['replies'])]), 'percent')} of continuations.",
+        ]
+        return export.view(e.model, f"Which prompts bring out {title}?", findings[: 1 + bool(begun)], [writers])
+
+    found = json.loads((where / "summary.json").read_text())["found"]
+    findings, tables = control.page(where / "control")
+    findings.insert(
+        0,
+        f"The circuit is found on {count(found['replies'])} replies in {count(found['groups'])} groups with replies of "
+        f"both kinds, {count(found['starts'])} of them continuing the start of a reply.",
+    )
+    rollouts = export.rollouts(
+        "Every rollout, token by token",
+        {spec.name: spec.title},
+        takeaway="Pick a rollout, then a token: the tint is the circuit's level, and the units listed rise and fall "
+        "most there.",
+        read=f"A row is a rollout: its judges' label and the level of the circuit's first {count(e.units)} units over "
+        f"the reply. Tint: that level, 0 at replies labelled “{spec.labels[1]}”, 1 at those labelled "
+        f"“{spec.labels[0]}”. Units move in deviations from the former.",
+    )
+    question = f"Does a group control {title} better than its baselines?"
+    return export.view(e.model, question, findings, [*tables, writers, rollouts])
