@@ -32,7 +32,7 @@ from experiments import (  # noqa: E402
     monitor_early_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import export, llm, recipe, stream  # noqa: E402
+from neural_circuits import export, llm, ordinary, recipe, stream  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -378,7 +378,7 @@ def on_top(model: M.Model, out: Path) -> None:
     """The experiments that start from the recipe's runs, each small and through its view."""
     probe_parts(model, out)
     control_parts(model, out)
-    monitor_early_qwen35_9b.elicit(out, monitor_early_qwen35_9b.DOMAINS[:3], per_call=3, max_tokens=6)
+    ordinary.elicit(out, ordinary.DOMAINS[:3], per_call=3, max_tokens=6)
     monitor_early_qwen35_9b.run("cpu", out, 4, model=model, fitted=60, traffic=30, watched=20, draws=2)
     for module in (control_off_qwen35_9b, control_on_qwen35_9b, monitor_early_qwen35_9b):
         found = export.problems(module.view(out / module.__name__.split(".")[-1]))
