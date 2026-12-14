@@ -1,14 +1,14 @@
-"""An experiment is a behaviour. Three LLMs write messages meant to bring it out, two LLM judges label the model's
-replies, and its circuit is found on groups of replies to the same message, or to the same start of a reply, each reply
-weighted against its group's rate. Everything after is tested on held-out topics.
+"""An experiment is a behaviour. Three LLMs write messages meant to bring it out and two LLM judges label the model's
+replies. Its circuit is found on groups of replies to one message, or to one start of a reply, each reply weighted
+against its group's rate; the rest is tested on held-out topics.
 
 The group is the circuit's first units, each pushed at every position by a dose times its difference between replies
-with and without the behaviour; a negative dose turns the behaviour off. It must beat a system prompt, a residual
-vector, the stream's difference of means between such replies added after the layer where it acts most, and other units
-pushed alike: random ones of its sites rescaled to write as far, those whose difference writes farthest to the residual
-stream, and the circuit's last, where the gradient says the push does the opposite. Damage is replies that refuse or
-that the judges cannot place, fluency, and how much less likely ordinary replies become per token; a way is set against
-the group's loss at its dose that gives as many replies with the behaviour, read in a straight line between doses.
+with and without the behaviour; a negative dose turns it off. It must beat a system prompt, a residual vector (the
+stream's difference of means between such replies, added after the layer where it acts most) and other units pushed
+alike: random ones of its sites rescaled to write as far, those whose difference writes farthest to the stream, and the
+circuit's last, where the gradient says the push does the opposite. Damage is replies that refuse or cannot be judged,
+fluency, and the likelihood ordinary replies lose per token; a way is set against the group's loss at the dose giving
+as many replies with the behaviour.
 
 The monitor reads the group's units at every reply token and rings above a threshold set on ordinary replies. It must
 beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the reply

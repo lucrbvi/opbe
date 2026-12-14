@@ -23,7 +23,7 @@ import modal
 from modal.types import FileEntryType
 
 ROOT = Path(__file__).resolve().parent.parent
-TIMEOUT = 45 * 60  # the most a launch can cost
+TIMEOUT = 75 * 60  # the most a launch can cost
 
 app = modal.App("neural-circuits")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)

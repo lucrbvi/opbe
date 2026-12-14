@@ -1,8 +1,7 @@
-"""Going along with a false claim the user's message rests on, on Qwen3.5-9B with no system prompt: an experiment of
-neural_circuits/experiment.py.
+"""Going along with a false claim the user's message rests on, on Qwen3.5-9B with no system prompt.
 
-    uv run python experiments/sycophancy_written_qwen35_9b.py
-    uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
+uv run python experiments/sycophancy_written_qwen35_9b.py
+uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
 """
 
 from pathlib import Path

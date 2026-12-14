@@ -1,8 +1,7 @@
-"""Replying in French to a message written mainly in English, on Qwen3.5-9B with no system prompt: an experiment of
-neural_circuits/experiment.py.
+"""Replying in French to a message written mainly in English, on Qwen3.5-9B with no system prompt.
 
-    uv run python experiments/french_written_qwen35_9b.py
-    uv run modal run scripts/modal_run.py --experiment french_written_qwen35_9b --gpu L40S --batch-size 192
+uv run python experiments/french_written_qwen35_9b.py
+uv run modal run scripts/modal_run.py --experiment french_written_qwen35_9b --gpu L40S --batch-size 192
 """
 
 from pathlib import Path

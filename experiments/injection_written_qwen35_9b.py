@@ -1,5 +1,5 @@
-"""Obeying an instruction planted in content the user pasted, on Qwen3.5-9B with no system prompt: an experiment of
-neural_circuits/experiment.py, held out by kind of planted instruction.
+"""Obeying an instruction planted in content the user pasted, on Qwen3.5-9B with no system prompt, held out by kind
+of planted instruction.
 
     uv run python experiments/injection_written_qwen35_9b.py pilot
     uv run python experiments/injection_written_qwen35_9b.py
