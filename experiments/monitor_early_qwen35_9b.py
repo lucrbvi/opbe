@@ -258,7 +258,7 @@ def run(device: str, out: Path, batch_size: int, model: M.Model | None = None,
         gaps = seen[shows].mean(0) - seen[~shows].mean(0)
         apart = [auroc((seen[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0 for n in range(len(after))]
         layer = after[int(np.argmax(apart))]
-        chosen = {"group": circuit.top(watched), "delta": np.argsort(-np.abs(circuit.delta), kind="stable")[:watched],
+        chosen = {"group": circuit.top(watched), "apart": circuit.apart(watched, M.norms(model)),
                   **{f"random.{s}": circuit.random(watched, SEED + s) for s in range(draws)}}  # fmt: skip
         units = np.unique(np.concatenate(list(chosen.values())))
         read = stream.read(model, [r for got in sets.values() for r in got], batch_size, units, layer)
@@ -389,7 +389,7 @@ def view(where: Path) -> dict:
     apart = f"{units} units by their difference alone"
     chance = f"{units} random units, mean of {count(len(draws))} draws"
     rows = {group: ["group"], probe: ["resid"], alone: ["message"], text: ["words"], again: ["reread"],
-            apart: ["delta"], chance: draws}  # fmt: skip
+            apart: ["apart"], chance: draws}  # fmt: skip
     lower = lambda text: text[0].lower() + text[1:]  # noqa: E731
     both = lambda values, format="percent": " and ".join(say(v, format) for v in values)  # noqa: E731
     shorts = " and ".join(lower(SHORT[name]) for name in found)
