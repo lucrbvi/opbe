@@ -3,12 +3,12 @@ replies. Its circuit is found on groups of replies to one message, or to one sta
 against its group's rate; the rest is tested on held-out topics.
 
 The group is the circuit's first units, each pushed at every position by a dose times its difference between replies
-with and without the behaviour; a negative dose turns it off. It must beat a system prompt, a residual vector (the
-stream's difference of means between such replies, added after the layer where it acts most) and other units pushed
-alike: random ones of its sites rescaled to write as far, those whose difference writes farthest to the stream, and the
-circuit's last, where the gradient says the push does the opposite. Damage is replies that refuse or cannot be judged,
-fluency, and the likelihood ordinary replies lose per token; a way is set against the group's loss at the dose giving
-as many replies with the behaviour.
+with and without the behaviour; a negative dose turns it off. It must beat a system prompt; steering vectors added
+after the layer where they act most: the stream's difference of means weighted within groups as the units are, the
+same pooled over all replies, and the former trained on the group-relative objective; that difference ablated at
+every layer; and units pushed alike: random ones rescaled to write as far, those whose difference writes farthest,
+and the circuit's last. Damage is replies that refuse or cannot be judged, fluency, and the likelihood ordinary
+replies lose per token; ways are compared at equal effect, read between doses.
 
 The monitor reads the group's units at every reply token and rings above a threshold set on ordinary replies. It must
 beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the reply

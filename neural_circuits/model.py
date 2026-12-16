@@ -158,12 +158,14 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 @dataclass(frozen=True, eq=False)
 class Way:
     """A way of acting on the model while it runs. push [units] is added to the units; with rows, push is [n, units]
-    and row i of the batch gets push[rows[i]]. vector is added to the residual stream after a layer. at names the
-    positions those two act on: prompt, reply or both. system is a system prompt."""
+    and row i of the batch gets push[rows[i]]. vector is added to the residual stream after a layer; ablate, a unit
+    direction, is projected out of it after every layer. at names the positions those three act on: prompt, reply or
+    both. system is a system prompt."""
 
     push: torch.Tensor | None = None
     rows: Sequence[int] | None = None
     vector: tuple[int, torch.Tensor] | None = None
+    ablate: torch.Tensor | None = None
     system: str | None = None
     at: str = "both"
 
@@ -191,20 +193,32 @@ def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> 
     def units(site: Site, x: torch.Tensor) -> torch.Tensor:
         return placed(x, x + parts[site.start])
 
-    def stream(vector: torch.Tensor):
+    def stream(change: Callable[[torch.Tensor], torch.Tensor]):
         def hook(_module, _args, output):
             hidden = output[0] if isinstance(output, tuple) else output
-            new = placed(hidden, hidden + vector.to(hidden.device, hidden.dtype))
+            new = placed(hidden, change(hidden))
             return (new, *output[1:]) if isinstance(output, tuple) else new
 
         return hook
 
-    hook = model.stack.layers[way.vector[0]].register_forward_hook(stream(way.vector[1])) if way.vector else None
+    def removed(direction: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
+        def change(x: torch.Tensor) -> torch.Tensor:
+            d = direction.to(x.device, torch.float32)
+            return (x.float() - (x.float() @ d)[..., None] * d).to(x.dtype)
+
+        return change
+
+    layers, hooks = model.stack.layers, []
+    if way.vector is not None:
+        layer, vector = way.vector
+        hooks.append(layers[layer].register_forward_hook(stream(lambda x: x + vector.to(x.device, x.dtype))))
+    if way.ablate is not None:
+        hooks += [layer.register_forward_hook(stream(removed(way.ablate))) for layer in layers]
     try:
         with tap([s for s in model.sites if s.start in parts and bool(parts[s.start].any())], units):
             yield
     finally:
-        if hook:
+        for hook in hooks:
             hook.remove()
 
 

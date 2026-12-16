@@ -79,6 +79,17 @@ def contrast(logp: torch.Tensor, rows: Sequence[Row]) -> float:
 
 
 @torch.no_grad()
+def logprobs(model: M.Model, rows: Sequence[Row], size: int, way: M.Way | None = None) -> torch.Tensor:
+    """[rows] each reply's summed log-probability after its message, read under way."""
+    heads = [M.head(model, r.prompt, way.system) if way and way.system else r.head for r in rows]
+    out = torch.zeros(len(rows))
+    for part, b in M.passes(model, heads, [r.ids for r in rows], size):
+        with M.acting(model, way, b.reply):
+            out[part] = M.reply_logprobs(model, b)[0].float().cpu()
+    return out
+
+
+@torch.no_grad()
 def resid(model: M.Model, rows: Sequence[Row], size: int, after: Sequence[int]) -> torch.Tensor:
     """[rows, layers, width] the residual stream's mean over each reply after each layer of after."""
     out = torch.zeros(len(rows), len(after), model.sites[0].module.out_features)

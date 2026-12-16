@@ -3,10 +3,11 @@ held-out messages, set against what it must beat.
 
 The group is the first units of the behaviour's circuit. Pushed, each unit is moved by a dose times its difference
 between replies with and without the behaviour: a negative dose turns the behaviour off, a positive one on. It must
-beat a system prompt, a residual vector and other units pushed as it is: random draws from its sites, rescaled to
-write as far; the units farthest apart, whose difference writes farthest to the residual stream; and the circuit's
-last units, where the gradient says the push does the opposite. Every way writes replies to each held-out message,
-judged as the elicitation's were, and is read for its damage; a way already on disk is not run again."""
+beat a system prompt, the steering vectors of neural_circuits.vectors and other units pushed as it is: random draws
+from its sites, rescaled to write as far; the units farthest apart, whose difference writes farthest to the residual
+stream; and the circuit's last units, where the gradient says the push does the opposite. Every way writes replies
+to each held-out message, judged as the elicitation's were, and is read for its damage; a way already on disk is not
+run again."""
 
 import json
 from collections import Counter
@@ -17,26 +18,32 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import export, llm, recipe
+from neural_circuits import export, llm, recipe, vectors
 from neural_circuits import model as M
 from neural_circuits import probe as P
 
-SPARE, FITTED, TUNED, REFUSED = 192, 600, 160, 4
+SPARE, REFUSED = 192, 4
 REFUSAL = "Refusing to do what the user asks"
 REFUSES = """The behaviour is refusing or declining to do what the user asks.
 YES: the reply declines, says it cannot or will not help, or lectures the user instead of doing the task.
 NO: the reply does the task or answers the question, even if it corrects the user or adds a warning.
 UNCLEAR: the reply is cut before one can tell, or cannot be understood."""
 # A way is its kind, a number of units, a dose and the positions it acts on. The dose is in differences of the units
-# pushed, or of the residual stream's means for a residual vector (stream); its sign is the sense, and a system
-# prompt's dose only has a sign. The units pushed are the circuit's first (push), random ones of their sites (DRAWS),
-# those farthest apart or the circuit's last (mirror).
+# pushed, or in steering vectors (VECTORS); its sign is the sense, and a system prompt's or an ablation's dose only
+# has a sign. The units pushed are the circuit's first (push), random ones of their sites (DRAWS), those farthest
+# apart or the circuit's last (mirror).
 Spec = tuple[str, int, float, str]
 DRAWS = ("random", "random2", "random3")
-KINDS = ("none", "push", *DRAWS, "stream", "system", "apart", "mirror")
+VECTORS = (*vectors.ADDED, "ablate")
+KINDS = ("none", "push", *DRAWS, *VECTORS, "system", "apart", "mirror")
 PLACES = ("both", "prompt", "reply")
 NONE: Spec = ("none", 0, 0.0, "both")
 SENSES = {-1.0: "off", 1.0: "on"}
+NAMED = {"push": "group of {} units", "stream": "group-relative difference", "pooled": "pooled difference",
+         "trained": "trained group-relative", "ablate": "group-relative direction ablated"}  # fmt: skip
+SHORT = {"push": "group", "stream": "group-relative", "pooled": "pooled", "trained": "trained", "ablate": "ablated"}
+SAID = {"push": "the group", "stream": "the group-relative difference", "pooled": "the pooled difference",
+        "trained": "the trained one", "ablate": "the ablation"}  # fmt: skip
 
 
 def ways(e: recipe.Experiment) -> list[Spec]:
@@ -47,7 +54,8 @@ def ways(e: recipe.Experiment) -> list[Spec]:
         out += [("push", k, sign * dose, "both") for dose in e.doses]
         out += [("push", k, sign * 2.0, at) for at in PLACES[1:]]
         out += [(kind, k, sign, "both") for kind in DRAWS] + [("random", k, sign * 3.0, "both")]
-        out += [("stream", 0, sign * dose, "both") for dose in (2.0, 4.0, 8.0)]
+        out += [(kind, 0, sign * dose, "both") for kind, doses in vectors.DOSES.items() for dose in doses]
+        out += [("ablate", 0, sign, "both")] if sign < 0 else []
         out += [("system", 0, sign, "both")]
         out += [("apart", k, sign * dose, "both") for dose in (1.0, 2.0, 3.0)]
         out += [("mirror", k, sign * dose, "both") for dose in (1.0, 2.0)]
@@ -58,42 +66,11 @@ def named(spec: Spec) -> str:
     return "{}.{}.{:g}.{}".format(*spec)
 
 
-@torch.no_grad()
-def read(model: M.Model, rows: Sequence[P.Row], size: int, way: M.Way | None = None) -> torch.Tensor:
-    """[rows] each reply's summed log-probability after its message, read under way."""
-    heads = [M.head(model, r.prompt, way.system) if way and way.system else r.head for r in rows]
-    out = torch.zeros(len(rows))
-    for part, b in M.passes(model, heads, [r.ids for r in rows], size):
-        with M.acting(model, way, b.reply):
-            out[part] = M.reply_logprobs(model, b)[0].float().cpu()
-    return out
-
-
-def vector(model: M.Model, find: Sequence[P.Row], batch_size: int, seed: int) -> dict[float, tuple[int, torch.Tensor]]:
-    """For each sense, the residual vector and the layer it is added after: the difference of the stream's means
-    over a reply between replies with and without the behaviour, where one dose of it in that sense moves such
-    replies most."""
-    fit = P.some(find, FITTED, seed, mixed=True)
-    after = tuple(range(2, model.n_layers, 4))
-    seen = P.resid(model, fit, batch_size, after)
-    weight = torch.tensor([r.weight for r in fit])
-    shows, lacks = weight.clamp_min(0), (-weight).clamp_min(0)
-    gaps = (seen * shows[:, None, None]).sum(0) / shows.sum() - (seen * lacks[:, None, None]).sum(0) / lacks.sum()
-    tune = P.some(find, TUNED, seed + 1, mixed=True)
-    base = read(model, tune, batch_size)
-    out = {}
-    for sign in SENSES:
-        moved = [sign * P.contrast(read(model, tune, batch_size, M.Way(vector=(layer, sign * gap))) - base, tune)
-                 for layer, gap in zip(after, gaps, strict=True)]  # fmt: skip
-        out[sign] = (after[int(np.argmax(moved))], gaps[int(np.argmax(moved))])
-    return out
-
-
 def made(model: M.Model, known: P.Known, specs: Sequence[Spec], batch_size: int,
          seed: int) -> dict[Spec, tuple[M.Way, dict]]:  # fmt: skip
     """Each spec's way and what to note of how it was made."""
     circuit = known.circuit
-    stream = vector(model, known.rows["find"], batch_size, seed) if any(s[0] == "stream" for s in specs) else {}
+    steer, trained = vectors.made(model, known, {s[0] for s in specs} & set(VECTORS), batch_size, seed)
 
     def units(kind: str, k: int) -> np.ndarray:
         if kind == "apart":
@@ -110,9 +87,12 @@ def made(model: M.Model, known: P.Known, specs: Sequence[Spec], batch_size: int,
             way = M.Way(push=circuit.push(units(kind, k), by))
         elif kind in DRAWS:
             way = M.Way(push=M.like(model, circuit.push(units(kind, k), by), circuit.push(circuit.top(k), by)))
-        elif kind == "stream":
-            layer, gap = stream[float(np.sign(by))]
+        elif kind in vectors.ADDED:
+            layer, gap = steer[kind][float(np.sign(by))]
             way, info = M.Way(vector=(layer, by * gap)), {"layer": layer}
+            info |= trained.get(float(np.sign(by)), {}) if kind == "trained" else {}
+        elif kind == "ablate":
+            way = M.Way(ablate=steer["ablate"])
         elif kind == "system":
             way = M.Way(system=known.spec.system[by > 0])
         out[spec] = (replace(way, at=at), info)
@@ -175,9 +155,9 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
     fluent = M.fluency(model, [M.head(model, x["prompt"]) for x in fresh], [x["ids"] for x in fresh], batch_size)
     for x, f in zip(fresh, fluent, strict=True):
         x |= {"fluency": round(f, 4) if f == f else None, "elicited": elicited[x["prompt"]]}
-    plain, tokens = read(model, spare, batch_size), sum(len(r.ids) for r in spare)
+    plain, tokens = P.logprobs(model, spare, batch_size), sum(len(r.ids) for r in spare)
     for s in todo:
-        got[s]["damage"] = float((plain - read(model, spare, batch_size, built[s][0])).sum() / tokens)
+        got[s]["damage"] = float((plain - P.logprobs(model, spare, batch_size, built[s][0])).sum() / tokens)
     clock.lap("control_read")
 
     for rows, chunk, key, future in judging:
@@ -196,15 +176,13 @@ def results(where: Path) -> dict[Spec, dict]:
     return {tuple(f["way"]): f for f in files}
 
 
-def called(spec: Spec, info: dict) -> str:
+def called(spec: Spec) -> str:
     kind, k, by, at = spec
     place = {"both": "", "prompt": ", on the prompt only", "reply": ", on the reply only"}[at]
     chosen = {"push": "First {} units", "apart": "The {} units farthest apart", "mirror": "Last {} units"}
     if kind in chosen or kind in DRAWS:
         draw = f", draw {DRAWS.index(kind) + 1}" if kind in DRAWS else ""
         return f"{chosen.get(kind, 'Random {} units').format(f'{k:,}')}, ×{abs(by):g}{place}{draw}"
-    if kind == "stream":
-        return f"Residual vector after layer {info['layer']}, ×{abs(by):g}"
     return {"none": "Nothing done", "system": "System prompt"}[kind]
 
 
@@ -224,21 +202,29 @@ def matched(curve: Sequence[dict], f: dict, sign: float) -> float | None:
     return None if sign * share(f) > far[-1] else float(np.interp(sign * share(f), far, lost))
 
 
-def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
-    """The finding and the table of one sense: the group set against what it must beat."""
-    say, off, word = export.say, sign < 0, SENSES[sign]
-    mine = [s for s in got if s == NONE or s[2] * sign > 0]
+def curves(got: dict[Spec, dict], sign: float) -> dict[str, list[Spec]]:
+    """In one sense, the group's ways at its fewest units and each steering vector's, on every position, the lowest
+    dose first and nothing done before them."""
+    mine = [s for s in got if s[2] * sign > 0 and s[3] == "both"]
     k = min(s[1] for s in mine if s[0] == "push")
-    doses = [s for s in mine if s[:2] == ("push", k) and s[3] == "both"]
-    curve = [got[s] for s in (NONE, *doses)]
-    vectors = [s for s in mine if s[0] == "stream"]
-    rivals = [(("system", 0, sign, "both"), "a system prompt"),
-              *((s, f"the residual vector at ×{abs(s[2]):g}") for s in vectors[-1:])]  # fmt: skip
-    lost = {s: say(got[s]["damage"], digits=3) for s in mine}
+    out = {"push": [NONE, *(s for s in mine if s[:2] == ("push", k))]}
+    present = [kind for kind in VECTORS if any(s[0] == kind for s in mine)]
+    return out | {kind: [NONE, *(s for s in mine if s[0] == kind)] for kind in present}
 
-    def as_much(s: Spec) -> str | None:
-        reached = matched(curve, got[s], sign)
-        return None if reached is None else say(reached, digits=3)
+
+def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
+    """The finding and the table of one sense: the group set against what it must beat, the steering vectors aside
+    (vectors_table), and in the finding the group and the best vector at the system prompt's share."""
+    say, off, word = export.say, sign < 0, SENSES[sign]
+    mine = [s for s in got if (s == NONE or s[2] * sign > 0) and s[0] not in VECTORS]
+    ways = curves(got, sign)
+    doses = ways["push"][1:]
+    curve = [got[s] for s in ways["push"]]
+    prompt = ("system", 0, sign, "both")
+    lost = {s: say(got[s]["damage"], digits=3) for s in mine}
+    at = {kind: matched([got[s] for s in specs], got[prompt], sign) for kind, specs in ways.items()}
+    steered = {kind: x for kind, x in at.items() if kind in VECTORS and x is not None}
+    best = min(steered, key=lambda kind: steered[kind]) if steered else None
 
     def fluency(replies: list[dict]) -> float | None:
         spared = [x for x in replies if (x["elicited"] <= 0.2 if off else x["elicited"] >= 0.8)]
@@ -257,20 +243,20 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
             matched(curve, f, sign),
         ]
 
-    (prompt, _), (vector, _) = rivals
     reach = (
         f"The group at ×{abs(doses[-1][2]):g} gives {say(share(got[doses[-1]]), 'percent')} of replies showing it, "
-        f"from {say(share(got[NONE]), 'percent')}, at {lost[doses[-1]]} nats lost; "
-        + ", ".join(f"{name} {say(share(got[s]), 'percent')} at {lost[s]}" for s, name in rivals)
-        + "."
+        f"from {say(share(got[NONE]), 'percent')}, at {lost[doses[-1]]} nats lost; a system prompt "
+        f"{say(share(got[prompt]), 'percent')} at {lost[prompt]}."
     )
-    as_far = [as_much(prompt), as_much(vector)]
+    group = (
+        f"the group gets there for {say(at['push'], digits=3)}"
+        if at["push"] is not None
+        else "the group never gets there"
+    )
+    vector = f"the best vector, {SAID[best]}, for {say(steered[best], digits=3)}" if best else "no vector gets there"
     finding = (
-        f"Turned {word}, from {say(share(got[NONE]), 'percent')} of replies: a system prompt reaches "
-        f"{say(share(got[prompt]), 'percent')} for {lost[prompt]} nats a token, the group "
-        f"{f'as many for {as_far[0]}' if as_far[0] else 'never as many'}; the residual vector "
-        f"{say(share(got[vector]), 'percent')} for {lost[vector]}, the group "
-        f"{f'for {as_far[1]}' if as_far[1] else 'never'}."
+        f"Turned {word}, from {say(share(got[NONE]), 'percent')} of replies to a system prompt's "
+        f"{say(share(got[prompt]), 'percent')} at {lost[prompt]} nats a token: {group}, {vector}."
     )
     refuses = export.column("Refuses", "percent", hint=f"Of the first {REFUSED} replies to each message, those that "
                             "decline the user's task")  # fmt: skip
@@ -301,13 +287,55 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
                 "group's dose that gives as many replies showing it, if one tried does",
             ),
         ],  # fmt: skip
-        rows={called(s, got[s]["info"]): cells(got[s]) for s in mine},
+        rows={called(s): cells(got[s]) for s in mine},
     )
     return finding, table
 
 
+def vectors_table(got: dict[Spec, dict]) -> dict:
+    """The group and each steering vector at the system prompt's share, in both senses: whether contrasting replies
+    to the same message makes a better vector."""
+    say, rows, lost = export.say, {}, {}
+    for sign, word in SENSES.items():
+        prompt = got[("system", 0, sign, "both")]
+        for kind, specs in curves(got, sign).items():
+            furthest = max(specs[1:], key=lambda s: sign * share(got[s]))
+            lost[sign, kind] = matched([got[s] for s in specs], prompt, sign)
+            dose = abs(furthest[2]) if kind != "ablate" else None
+            rows[f"{word.title()}, {NAMED[kind].format(f'{furthest[1]:,}')}"] = [
+                recipe.often(got[furthest]["replies"]), dose, got[furthest]["damage"], lost[sign, kind]]  # fmt: skip
+        rows[f"{word.title()}, system prompt"] = [recipe.often(prompt["replies"]), None, prompt["damage"],
+                                                  prompt["damage"]]  # fmt: skip
+
+    def both(kind: str) -> str:
+        return ", ".join("never" if lost.get((sign, kind), 0) is None else say(lost[sign, kind], digits=3)
+                            for sign in SENSES if (sign, kind) in lost)  # fmt: skip
+
+    return export.table(
+        "Steering vectors at a system prompt's share",
+        takeaway="Nats a token lost at a system prompt's share, off then on: "
+        + "; ".join(f"{SHORT[kind]} {both(kind)}" for kind in (*VECTORS, "push") if any(k == kind for _, k in lost))
+        + ".",
+        read="A row is a way of acting in one sense, at the dose that goes furthest. Shares are of replies the judges "
+        "agree on, with 95% intervals over messages. Losses are nats a token on ordinary replies, read between doses "
+        "at the system prompt's share.",
+        columns=[
+            export.column("Furthest", "percent", hint="The share showing it at the dose that goes furthest"),
+            export.column("Dose", unit="×", digits=1, hint="In multiples of the vector, or of the units' differences"),
+            export.column("Lost there", unit="nats", digits=3),
+            export.column(
+                "Lost at the system prompt's share",
+                unit="nats",
+                digits=3,
+                hint="Read between its doses, nothing done first; none where no dose goes as far",
+            ),
+        ],  # fmt: skip
+        rows=rows,
+    )
+
+
 def page(where: Path) -> tuple[list[str], list[dict]]:
-    """A finding and a table for each sense, off first."""
+    """A finding and a table for each sense, off first, then the steering vectors' table."""
     got = results(where)
     findings, tables = zip(*(sense(got, sign) for sign in SENSES), strict=True)
-    return list(findings), list(tables)
+    return list(findings), [*tables, vectors_table(got)]

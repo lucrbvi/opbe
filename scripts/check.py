@@ -208,6 +208,18 @@ def acting_parts(model: M.Model) -> None:
         assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed"
         assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
         assert not torch.allclose(seen["late"][acted], seen["after"][acted], atol=1e-3), "nothing reaches later units"
+    direction = torch.nn.functional.normalize(vector, dim=0)
+    after: list[torch.Tensor] = []
+
+    def keep(_module, _args, out) -> None:
+        after.append(out[0] if isinstance(out, tuple) else out)
+
+    with M.acting(model, M.Way(ablate=direction)):  # the hooks below run after the ablation's, so see its output
+        hooks = [layer.register_forward_hook(keep) for layer in model.stack.layers]
+        model.stack(input_ids=b.ids, attention_mask=b.mask)
+        for hook in hooks:
+            hook.remove()
+    assert all(float((x @ direction).abs().max()) < 1e-4 for x in after), "the direction is not ablated"
     told = "Answer in French."
     assert len(M.head(model, "Hi", told)) > len(M.head(model, "Hi")), "the system prompt is not there"
     print("acting: ok")
@@ -291,13 +303,18 @@ def control_parts(model: M.Model, out: Path) -> None:
     is read between its doses."""
     spec = sycophancy_written_qwen35_9b.BEHAVIOR
     known = P.known(model, spec, sycophancy_written_qwen35_9b.EXPERIMENT.name, out)
-    kinds = ("push", "random", "random2", "apart", "mirror", "stream", "system")
+    kinds = ("push", "random", "random2", "apart", "mirror", "stream", "system", "pooled", "trained", "ablate")
     made: Any = {sign: [way for way, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds], 4,
                                                        0).values()] for sign in control.SENSES}  # fmt: skip
     off, on = made[-1.0], made[1.0]
     assert all(torch.allclose(a.push, -b.push) for a, b in zip(off[:5], on[:5], strict=True)), "the senses"
     assert [way.system for way in (off[6], on[6])] == list(spec.system), "the system prompts"
-    assert all(float(way.vector[1].norm()) > 0 for way in (off[5], on[5])), "the residual vector"
+    assert all(float(way.vector[1].norm()) > 0 for way in (off[5], on[5], off[7], on[7])), "the residual vectors"
+    for stream_way, trained_way in ((off[5], off[8]), (on[5], on[8])):
+        (layer, start), (where, got) = stream_way.vector, trained_way.vector
+        assert layer == where and abs(float(start.norm() - got.norm())) < 1e-3 * float(start.norm()), "trained norm"
+        assert not torch.allclose(start.float(), got.float()), "the trained vector did not move"
+    assert abs(float(off[9].ablate.norm()) - 1) < 1e-5, "the ablated direction"
     mine, first, second, apart, last = ([int(i) for i in way.push.nonzero()] for way in on[:5])
     assert all(len(units) == 40 for units in (mine, first, second, apart, last)) and first != second, "the draws"
     assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the units farthest apart"
