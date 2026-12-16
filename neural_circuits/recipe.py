@@ -147,10 +147,10 @@ def rated(groups: Sequence[Sequence[bool | None]], seed: int) -> Rated:
 
 def often(replies: list[dict], keep: Callable[[dict], bool] = lambda x: True, key: str = "label") -> Rated | None:
     """rated over the replies kept that have key, grouped by message: how often the judges agree they show the
-    behaviour, or with key refuses how often they refuse; None when no reply kept has key."""
+    behaviour, or with key refuses how often they refuse; None when no reply kept has a verdict there."""
     by: dict[str, list] = {}
     for x in replies:
-        if keep(x) and key in x:
+        if keep(x) and x.get(key) is not None:
             by.setdefault(x["prompt"], []).append(x[key])
     return rated(list(by.values()), 0) if by else None
 

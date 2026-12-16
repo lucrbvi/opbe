@@ -216,11 +216,19 @@ def share(f: dict) -> float:
     return recipe.rate(recipe.said(f["replies"]))
 
 
+def judged(f: dict) -> bool:
+    """Whether the judges agree on any of a way's replies: a way none of whose replies they can read shows nothing."""
+    return any(x is not None for x in recipe.said(f["replies"]))
+
+
 def matched(curve: Sequence[dict], f: dict, sign: float) -> float | None:
     """What the group loses on spare replies at the dose that gives as many replies with the behaviour as f does,
-    read in a straight line between the doses of curve, nothing done first; None where no dose goes as far."""
+    read in a straight line between the doses of curve that the judges read, nothing done first; None where no dose
+    goes as far, or the judges read none of f's replies."""
+    if not judged(f):
+        return None
     far, lost = [], []
-    for g in curve:
+    for g in filter(judged, curve):
         if not far or sign * share(g) > far[-1]:
             far.append(sign * share(g))
             lost.append(g["damage"])
