@@ -304,8 +304,8 @@ def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor
 def norms(model: Model) -> np.ndarray:
     """[units] how far each unit writes to the residual per unit of its activation: the norm of its column in its
     site's projection; 0 at queries and keys, which write to none."""
-    return torch.cat([s.module.weight.float().norm(dim=0) if s.kind in WRITERS else torch.zeros(s.width)
-                      for s in model.sites]).cpu().numpy()  # fmt: skip
+    return torch.cat([s.module.weight.float().norm(dim=0).cpu() if s.kind in WRITERS else torch.zeros(s.width)
+                      for s in model.sites]).numpy()  # fmt: skip
 
 
 def chat(tok, user: str, system: str | None = None) -> str:
