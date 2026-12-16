@@ -1,7 +1,7 @@
 // What the experiments write under /circuits (neural_circuits/export.py and scripts/views.py), as the page reads it.
 // These types mirror that output: change both together.
 
-export type Kind = "attn" | "mlp";
+export type Kind = "attn" | "mlp" | "query" | "key";
 export interface Label { fires: string; fires_conf: number; writes: string; writes_conf: number }
 export type Labels = { plus: Label | null; minus: Label | null };
 
@@ -173,12 +173,15 @@ export function depthColor(layer: number, layers: number): string {
   return `color-mix(in oklch, var(--deep) ${share}%, var(--late))`;
 }
 
+/** Neuron Lens's letter for a unit's kind: a query neuron's key and query sides are one q unit. */
+const letter = (kind: Kind) => ({ mlp: "n", attn: "a", query: "q", key: "q" })[kind];
+
 export const unitId = (unit: { layer: number; kind: Kind; neuron: number }) =>
-  `L${unit.layer}·${unit.kind === "mlp" ? "n" : "a"}${unit.neuron}`;
+  `L${unit.layer}·${letter(unit.kind)}${unit.neuron}${unit.kind === "key" ? " key" : unit.kind === "query" ? " query" : ""}`;
 
 /** The unit's page on Neuron Lens. */
 export const unitHref = (slug: string, unit: { layer: number; kind: Kind; neuron: number }) =>
-  `https://neuron-lens.com/${slug}/L${unit.layer}/${unit.kind === "mlp" ? "n" : "a"}${unit.neuron}`;
+  `https://neuron-lens.com/${slug}/L${unit.layer}/${letter(unit.kind)}${unit.neuron}`;
 
 export const percent = (share: number) => `${Math.round(share * 100)}%`;
 export const fixed = (value: number | null | undefined, digits = 2) =>

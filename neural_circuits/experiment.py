@@ -2,13 +2,13 @@
 replies. Its circuit is found on groups of replies to one message, or to one start of a reply, each reply weighted
 against its group's rate; the rest is tested on held-out topics.
 
-The group is the circuit's first units, each pushed at every position by a dose times its difference between replies
-with and without the behaviour; a negative dose turns it off. It must beat a system prompt; steering vectors added
-after the layer where they act most: the stream's difference of means weighted within groups as the units are, the
-same pooled over all replies, and the former trained on the group-relative objective; that difference ablated at
-every layer; and units pushed alike: random ones rescaled to write as far, those whose difference writes farthest,
-and the circuit's last. Damage is replies that refuse or cannot be judged, fluency, and the likelihood ordinary
-replies lose per token; ways are compared at equal effect, read between doses.
+Units are MLP, attention and query neurons. The group is the circuit's first 1,000, each pushed at every position by a
+dose times its difference between replies with and without the behaviour; negative turns it off. Rivals: the system
+prompt that did most on find messages, of 12 the writers wrote and one by hand; the residual stream's difference of
+means (DiffMean) at a multiple; RePS, a vector trained on pairs of replies to one message, at a factor, or its null
+projection; ours, the difference within each message's replies trained on GRPO's objective. Controls: random units
+rescaled to write as far, those whose difference writes farthest, the circuit's last. Damage is refusals, unjudgeable
+replies, fluency and what ordinary replies lose; ways meet at equal effect.
 
 The monitor reads the group's units at every reply token and rings above a threshold set on ordinary replies. It must
 beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the reply
@@ -20,18 +20,19 @@ from pathlib import Path
 
 import torch
 
-from neural_circuits import control, export, monitor, ordinary, recipe
+from neural_circuits import control, export, monitor, ordinary, prompting, recipe
 from neural_circuits import model as M
 from neural_circuits import probe as P
 from neural_circuits import record as R
 
-LATER = ("control", "monitor", "rollouts", "summary.json")  # the stages a circuit found again clears
+LATER = ("monitor", "rollouts", "summary.json")  # the stages a circuit found again clears, beside the control's units
 
 
 def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) -> None:
     """On Tinker, no GPU: the behaviour's messages and the ordinary ones, each stage not yet on disk."""
     recipe.elicit(spec, e, out)
     ordinary.elicit(out)
+    prompting.elicit(spec, e, out)
 
 
 def writer(way: str) -> tuple[str, str]:
@@ -84,6 +85,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, device: str, out: Path, bat
         side = {m["prompt"]: m["side"] for m in messages}
         found = [(M.head(model, g["prompt"]), g) for g in groups if side[g["prompt"]] == "find"]
         circuit, reference = recipe.find(model, spec, e, found)
+        control.forget(where / "control")
         for stage in LATER:
             shutil.rmtree(where / stage) if (where / stage).is_dir() else (where / stage).unlink(missing_ok=True)
         torch.save(reference, where / "reference.pt")

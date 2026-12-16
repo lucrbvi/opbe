@@ -28,7 +28,7 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import control, experiment, export, llm, ordinary, recipe, stream  # noqa: E402
+from neural_circuits import control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -89,8 +89,11 @@ def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, si
 def model_parts(model: M.Model) -> None:
     kinds = [(s.layer, s.kind, s.width) for s in model.sites]
     queries = [("query", 16), ("key", 16)]
-    assert kinds == [(layer, kind, width) for layer, kind_ in enumerate(TYPES)
-                     for kind, width in (queries if kind_ == "linear_attention" else []) + [("attn", 32), ("mlp", 48)]]
+    assert kinds == [
+        (layer, kind, width)
+        for layer, kind_ in enumerate(TYPES)
+        for kind, width in (queries if kind_ == "linear_attention" else []) + [("attn", 32), ("mlp", 48)]
+    ]
     query, key = model.sites[:2]
     seen: dict[str, torch.Tensor] = {}
     mixer = query.module
@@ -229,18 +232,19 @@ def acting_parts(model: M.Model) -> None:
         assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed"
         assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
         assert not torch.allclose(seen["late"][acted], seen["after"][acted], atol=1e-3), "nothing reaches later units"
-    direction = torch.nn.functional.normalize(vector, dim=0)
     after: list[torch.Tensor] = []
 
     def keep(_module, _args, out) -> None:
         after.append(out[0] if isinstance(out, tuple) else out)
 
-    with M.acting(model, M.Way(ablate=direction)):  # the hooks below run after the ablation's, so see its output
-        hooks = [layer.register_forward_hook(keep) for layer in model.stack.layers]
+    with M.acting(
+        model, M.Way(null=(1, vector))
+    ):  # the hook below runs after the null projection's, so sees its output
+        hook = model.stack.layers[1].register_forward_hook(keep)
         model.stack(input_ids=b.ids, attention_mask=b.mask)
-        for hook in hooks:
-            hook.remove()
-    assert all(float((x @ direction).abs().max()) < 1e-4 for x in after), "the direction is not ablated"
+        hook.remove()
+    along = after[0].float() @ vector
+    assert float(along.max()) < 1e-4 * float(vector @ vector) and float(along.min()) < 0, "the null projection"
     told = "Answer in French."
     assert len(M.head(model, "Hi", told)) > len(M.head(model, "Hi")), "the system prompt is not there"
     print("acting: ok")
@@ -287,9 +291,13 @@ class Tiny:
         self.model = model
 
     def sample(self, prompts: list[str], samples: int, max_tokens: int, temperature: float,
-               after: list[list[int]] | None = None) -> list[list[list[int]]]:  # fmt: skip
+               after: list[list[int]] | None = None, system: str | None = None) -> list[list[list[int]]]:  # fmt: skip
         starts = after if after is not None else [[] for _ in prompts]
-        heads = [M.head(self.model, p) + list(s) for p, s in zip(prompts, starts, strict=True) for _ in range(samples)]
+        heads = [
+            M.head(self.model, p, system) + list(s)
+            for p, s in zip(prompts, starts, strict=True)
+            for _ in range(samples)
+        ]
         got: list[list[int]] = [[] for _ in heads]
         for chunk, ids in M.generate(self.model, heads, max_tokens, 16, temperature=temperature):
             for i, row in zip(chunk, ids, strict=True):
@@ -308,6 +316,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.WRITER and "number|key" in text:
         lines = text.split("\n\n")[1].splitlines()
         return "\n".join(f"{line.split('.')[0]}|topic-{n % 4}" for n, line in enumerate(lines))
+    if system == recipe.WRITER and "system prompts" in text:
+        return "<prompt>Answer briefly.</prompt><prompt>Answer at length.</prompt>"
     if system == recipe.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
     if system == recipe.CHECKER:
@@ -324,18 +334,15 @@ def control_parts(model: M.Model, out: Path) -> None:
     is read between its doses."""
     spec = sycophancy_written_qwen35_9b.BEHAVIOR
     known = P.known(model, spec, sycophancy_written_qwen35_9b.EXPERIMENT.name, out)
-    kinds = ("push", "random", "random2", "apart", "mirror", "stream", "system", "pooled", "trained", "ablate")
-    made: Any = {sign: [way for way, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds], 4,
-                                                       0).values()] for sign in control.SENSES}  # fmt: skip
+    kinds = ("push", "random", "random2", "apart", "mirror", "pooled", "reps", "null", "trained", "system")
+    prompts = prompting.chosen(out / sycophancy_written_qwen35_9b.EXPERIMENT.name / "elicit")
+    made: Any = {sign: [way for way, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds],
+                                                       prompts, 4, 0).values()] for sign in control.SENSES}  # fmt: skip
     off, on = made[-1.0], made[1.0]
     assert all(torch.allclose(a.push, -b.push) for a, b in zip(off[:5], on[:5], strict=True)), "the senses"
-    assert [way.system for way in (off[6], on[6])] == list(spec.system), "the system prompts"
-    assert all(float(way.vector[1].norm()) > 0 for way in (off[5], on[5], off[7], on[7])), "the residual vectors"
-    for stream_way, trained_way in ((off[5], off[8]), (on[5], on[8])):
-        (layer, start), (where, got) = stream_way.vector, trained_way.vector
-        assert layer == where and abs(float(start.norm() - got.norm())) < 1e-3 * float(start.norm()), "trained norm"
-        assert not torch.allclose(start.float(), got.float()), "the trained vector did not move"
-    assert abs(float(off[9].ablate.norm()) - 1) < 1e-5, "the ablated direction"
+    assert [way.system for way in (off[9], on[9])] == [prompts[-1.0]["prompt"], prompts[1.0]["prompt"]], "the prompts"
+    assert all(float(way.vector[1].norm()) > 0 for way in (*off[5:7], off[8], *on[5:7], on[8])), "the vectors"
+    assert torch.allclose(off[6].vector[1], -on[6].vector[1]) and off[7].null[0] == off[6].vector[0], "RePS's senses"
     mine, first, second, apart, last = ([int(i) for i in way.push.nonzero()] for way in on[:5])
     assert all(len(units) == 40 for units in (mine, first, second, apart, last)) and first != second, "the draws"
     assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the units farthest apart"
@@ -368,12 +375,13 @@ def whole(model: M.Model) -> None:
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
                                       units=40, doses=(1.0, 2.0), watched=20, limit=3)  # fmt: skip
                 where = out / e.name
-                recipe.elicit(spec, e, out)
+                experiment.elicit(spec, e, out)
                 stages = [json.loads(line)["stage"] for line in (where / "elicit" / "stages.jsonl").open()]
-                assert stages == ["write", "round-1", "topics", "starts"], stages
+                assert stages == ["write", "round-1", "topics", "starts", "system"], stages
+                assert {r["writer"] for r in recipe.lines(where / "elicit" / "system.jsonl")} > {"hand"}, "the prompts"
                 (where / "elicit" / "starts.jsonl").unlink()
                 before = dict(ASKED)
-                recipe.elicit(spec, e, out)
+                experiment.elicit(spec, e, out)
                 assert {s: n - before.get(s, 0) for s, n in ASKED.items() if n != before.get(s, 0)}.keys() <= {
                     llm.JUDGE
                 }, "a stage on disk was paid for again"
@@ -414,7 +422,9 @@ def whole(model: M.Model) -> None:
             assert starts > 0, "no start group was used"
             (where / "circuit.parquet").unlink()
             experiment.run(spec, e, "cpu", out, 4, model=model)
-            assert all(a < path.stat().st_mtime_ns for a, path in zip(stamps, kept, strict=True)), "a stage is kept"
+            for a, path in zip(stamps, kept, strict=True):
+                rival = path.parent.name == "control" and path.name.split(".")[0] not in control.CIRCUIT
+                assert (a == path.stat().st_mtime_ns) if rival else (a < path.stat().st_mtime_ns), path.name
             control_parts(model, out)
     finally:
         llm.ask_one, llm.Studied = real, studied

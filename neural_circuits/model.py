@@ -221,14 +221,14 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 @dataclass(frozen=True, eq=False)
 class Way:
     """A way of acting on the model while it runs. push [units] is added to the units; with rows, push is [n, units]
-    and row i of the batch gets push[rows[i]]. vector is added to the residual stream after a layer; ablate, a unit
-    direction, is projected out of it after every layer. at names the positions those three act on: prompt, reply or
-    both. system is a system prompt."""
+    and row i of the batch gets push[rows[i]]. vector (w) is added to the residual stream after a layer, a tensor of
+    [hidden] or of [batch, 1, hidden]; null removes w's part from it there, where that part is positive: RePS's null
+    projection. at names the positions those three act on: prompt, reply or both. system is a system prompt."""
 
     push: torch.Tensor | None = None
     rows: Sequence[int] | None = None
     vector: tuple[int, torch.Tensor] | None = None
-    ablate: torch.Tensor | None = None
+    null: tuple[int, torch.Tensor] | None = None
     system: str | None = None
     at: str = "both"
 
@@ -264,10 +264,11 @@ def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> 
 
         return hook
 
-    def removed(direction: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
+    def nulled(w: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
         def change(x: torch.Tensor) -> torch.Tensor:
-            d = direction.to(x.device, torch.float32)
-            return (x.float() - (x.float() @ d)[..., None] * d).to(x.dtype)
+            d = w.to(x.device, torch.float32)
+            along = (x.float() @ d).clamp_min(0) / (d @ d)
+            return (x.float() - along[..., None] * d).to(x.dtype)
 
         return change
 
@@ -275,8 +276,8 @@ def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> 
     if way.vector is not None:
         layer, vector = way.vector
         hooks.append(layers[layer].register_forward_hook(stream(lambda x: x + vector.to(x.device, x.dtype))))
-    if way.ablate is not None:
-        hooks += [layer.register_forward_hook(stream(removed(way.ablate))) for layer in layers]
+    if way.null is not None:
+        hooks.append(layers[way.null[0]].register_forward_hook(stream(nulled(way.null[1]))))
     try:
         with tap([s for s in model.sites if s.start in parts and bool(parts[s.start].any())], units):
             yield
