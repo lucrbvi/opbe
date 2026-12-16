@@ -31,9 +31,9 @@ class Tokens:
 def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, layer: int) -> Tokens:
     longest = max(len(r.ids) for r in rows)
     mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
-    kept = torch.bfloat16 if model.sites[0].module.weight.dtype == torch.bfloat16 else torch.float16
+    kept = torch.bfloat16 if model.dtype == torch.bfloat16 else torch.float16
     seen = torch.zeros(len(rows), longest, len(units), dtype=kept)
-    resid = torch.zeros(len(rows), longest, model.sites[0].module.out_features, dtype=kept)
+    resid = torch.zeros(len(rows), longest, model.hidden, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
     before = torch.zeros(len(rows), resid.shape[-1], dtype=kept)
 

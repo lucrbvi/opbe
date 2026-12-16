@@ -147,9 +147,11 @@ def labels(circuit: Circuit, units: list[int], where: Path) -> int:
     try:
         dataset, stem = arch.homes(circuit.model)[1], arch.stem(circuit.model)
         for layer, kind in sorted({(int(circuit.layer[u]), str(circuit.kind[u])) for u in chosen}):
-            folder = {"mlp": "neurons", "attn": "attn_neurons"}[kind]
+            folder = {"mlp": "neurons", "attn": "attn_neurons", "query": "query_neurons", "key": "query_neurons"}[kind]
             path = hf_hub_download(dataset, f"{stem}/{folder}/labels/L{layer:02d}.parquet", repo_type="dataset")
-            poles = {(r["neuron"], r["pole"]): {c: none(r[c]) for c in ("fires", "fires_conf", "writes", "writes_conf")}
+            fires = kind if kind in ("query", "key") else "fires"  # a query neuron's side fires where its key or query
+            poles = {(r["neuron"], r["pole"]): {"fires": none(r[fires]), "fires_conf": none(r[f"{fires}_conf"]),
+                                                "writes": none(r["writes"]), "writes_conf": none(r["writes_conf"])}
                      for r in pq.read_table(path).to_pylist()}  # fmt: skip
             for u in chosen[(circuit.layer[chosen] == layer) & (circuit.kind[chosen] == kind)].tolist():
                 plus, minus = poles.get((int(circuit.neuron[u]), 1)), poles.get((int(circuit.neuron[u]), -1))

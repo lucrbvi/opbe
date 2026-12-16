@@ -18,6 +18,7 @@ from neural_circuits import model as M
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
 FLOOR = 0.1  # a unit's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
+KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these
 DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
 
 
@@ -48,7 +49,7 @@ class Circuit:
     def random(self, k: int, seed: int) -> np.ndarray:
         """As many units as top(k) has at each site, drawn at random there."""
         rng = np.random.default_rng(seed)
-        site = self.layer.astype(np.int64) * 2 + (self.kind == "mlp")
+        site = self.layer.astype(np.int64) * 4 + np.searchsorted(KINDS, self.kind, sorter=np.argsort(KINDS))
         chosen = self.top(k)
         picks = [rng.choice(np.flatnonzero(site == s), size=int(n), replace=False)
                  for s, n in zip(*np.unique(site[chosen], return_counts=True), strict=True)]  # fmt: skip

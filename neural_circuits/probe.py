@@ -92,7 +92,7 @@ def logprobs(model: M.Model, rows: Sequence[Row], size: int, way: M.Way | None =
 @torch.no_grad()
 def resid(model: M.Model, rows: Sequence[Row], size: int, after: Sequence[int]) -> torch.Tensor:
     """[rows, layers, width] the residual stream's mean over each reply after each layer of after."""
-    out = torch.zeros(len(rows), len(after), model.sites[0].module.out_features)
+    out = torch.zeros(len(rows), len(after), model.hidden)
 
     def one(part: list[int], b: M.Batch) -> None:
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)

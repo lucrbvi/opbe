@@ -25,7 +25,6 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from experiments import (  # noqa: E402
-    french_written_qwen35_9b,
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
@@ -89,7 +88,28 @@ def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, si
 
 def model_parts(model: M.Model) -> None:
     kinds = [(s.layer, s.kind, s.width) for s in model.sites]
-    assert kinds == [(layer, kind, width) for layer in range(4) for kind, width in (("attn", 32), ("mlp", 48))]
+    queries = [("query", 16), ("key", 16)]
+    assert kinds == [(layer, kind, width) for layer, kind_ in enumerate(TYPES)
+                     for kind, width in (queries if kind_ == "linear_attention" else []) + [("attn", 32), ("mlp", 48)]]
+    query, key = model.sites[:2]
+    seen: dict[str, torch.Tensor] = {}
+    mixer = query.module
+    grab = mixer.register_forward_pre_hook(lambda _m, args, kwargs: seen.__setitem__("input", args[0] if args else
+                                                                                      kwargs["hidden_states"]),
+                                           with_kwargs=True)  # fmt: skip
+    probe = M.batch(model, [M.head(model, "Name a prime.")])
+    with M.tap([query, key], lambda site, x: seen.__setitem__(site.kind, x.clone())):
+        model.stack(input_ids=probe.ids, attention_mask=probe.mask)
+    grab.remove()
+    mixed = mixer.in_proj_qkv(seen["input"]).transpose(1, 2)
+    convolved = torch.nn.functional.silu(mixer.conv1d(mixed)[..., : mixed.shape[-1]]).transpose(1, 2)
+    assert torch.allclose(seen["query"], convolved[..., :16], atol=1e-5), "queries are not the convolution's"
+    assert torch.allclose(seen["key"], convolved[..., 16:32], atol=1e-5), "keys are not the convolution's"
+    lifted = torch.zeros(model.n_units)
+    lifted[key.span] = 1.0
+    with M.acting(model, M.Way(push=lifted)):
+        moved = model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state
+    assert not torch.allclose(moved, model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state)
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     together = reply(model, heads)
     assert together == [reply(model, [h])[0] for h in heads], "padding changes the replies"
@@ -111,8 +131,9 @@ def model_parts(model: M.Model) -> None:
     assert torch.allclose(M.reply_logprobs(model, b)[0], picked.sum(1), atol=1e-4), "reply log-probabilities are off"
     target = torch.randn(model.n_units)
     for s in model.sites:
-        want = (s.module.weight @ target[s.span]).norm()
-        have = (s.module.weight @ M.like(model, push, target)[s.span]).norm()
+        weight = s.module.weight if s.kind in M.WRITERS else torch.eye(s.width)
+        want = (weight @ target[s.span]).norm()
+        have = (weight @ M.like(model, push, target)[s.span]).norm()
         assert abs(float(want - have)) < 1e-3 * max(1.0, float(want)), "like is off"
     print("model: ok")
 
@@ -190,7 +211,7 @@ def acting_parts(model: M.Model) -> None:
     def units(key: str, site: M.Site):
         return M.tap([site], lambda s, x: seen.__setitem__(key, x.clone()))
 
-    vector, first, late = torch.linspace(-1, 1, model.sites[0].module.out_features), model.sites[0], model.sites[3]
+    vector, first, late = torch.linspace(-1, 1, model.hidden), model.sites[0], model.sites[3]
     for at in ("both", "prompt", "reply"):
         way = M.Way(push=push, vector=(1, vector), at=at)
         with M.acting(model, way):
@@ -341,7 +362,7 @@ def whole(model: M.Model) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             ordinary.elicit(out, ordinary.DOMAINS[:3], per_call=3, max_tokens=6)
-            for module in (sycophancy_written_qwen35_9b, french_written_qwen35_9b, injection_written_qwen35_9b):
+            for module in (sycophancy_written_qwen35_9b, injection_written_qwen35_9b):
                 spec = module.BEHAVIOR
                 e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
