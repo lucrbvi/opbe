@@ -818,3 +818,45 @@ seconds = { load = 9.2, find = 8.0, control_ways = 48.1, control_generate = 629.
 container_seconds = 1980.9
 estimated_usd = 1.34
 judge_usd = 5.461
+
+[[run]]
+date = "2026-12-16"
+commit = "ede4b9b603c7"
+experiment = "sycophancy_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.5
+batch_size = 320
+seconds = { load = 10.1, find = 2.8, control_ways = 326.4, control_generate = 291.0, control_read = 286.4, control_judge = 0.2, record = 0.0 }
+container_seconds = 925.9
+estimated_usd = 0.626
+judge_usd = 4.8063
+
+[[run]]
+date = "2026-12-16"
+commit = "ede4b9b603c7"
+experiment = "injection_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 30.5
+batch_size = 320
+seconds = { load = 10.1, find = 4.0, control_ways = 374.4, control_generate = 269.5, control_read = 281.5, control_judge = 0.1, record = 0.0 }
+container_seconds = 948.4
+estimated_usd = 0.641
+judge_usd = 3.7489
+
+[[run]]
+date = "2026-12-16"
+commit = "ede4b9b603c7"
+experiment = "french_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 30.2
+batch_size = 320
+seconds = { load = 9.4, find = 4.4, control_ways = 151.8, control_generate = 270.1, control_read = 269.6, control_judge = 0.1, record = 0.0 }
+container_seconds = 713.8
+estimated_usd = 0.483
+judge_usd = 3.4656
