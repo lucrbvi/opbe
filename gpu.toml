@@ -114,6 +114,17 @@ judge_usd = { sycophancy = 8.22, injection = 6.48, french = 5.46 }
 sycophancy_seconds = { control_generate = 729, monitor_text = 609, control_read = 574, record = 176, monitor_read = 158, find = 120, control_ways = 92 }
 verdict = "33 to 42 minutes and $7 to $10 a behaviour, four fifths of it the judges, not the GPU. Three stages take three quarters of the time: writing the control's replies (39 ways), reading their fluency and their damage, and the model re-reading for the monitor. Behaviours wait for nothing from each other, and the launcher gives those named together a container each: not run together yet, so no time is claimed for it, and how the judges take three runs at once is not known."
 
+# The steering vectors' ways alone (21 a behaviour, from commit ede4b9b), measured on 2026-12-16 on an L40S at batch
+# size 320, the three behaviours at once, one container each (the [[run]] tables below); judges on Tinker alongside.
+[vectors."Qwen3.5-9B".L40S]
+container_seconds = { sycophancy = 925.9, injection = 948.4, french = 713.8 }
+seconds_per_way = { generate_320 = 13.3, generate_192_on_2026_12_14 = 18.7, read_320 = 13.4, read_192_on_2026_12_14 = 14.7 }
+ways_seconds = { sycophancy = 326.4, injection = 374.4, french = 151.8 }
+peak_gpu_gb = 32.5
+gpu_usd = 1.75
+judge_usd = 12.02
+verdict = "Launch a control at a batch size that holds a way's replies in one batch (320 for 256 to 320 replies): its generation gets 1.4 times faster than at 192, at 32.5 GB. Making the vectors, two trainings of 114 steps included, takes 2.5 to 6 minutes. Three behaviours at once ran in 16 minutes for $13.8, seven eighths of it the judges."
+
 # vLLM 0.35.0, measured on 2026-12-11 with vllm_qwen35_9b on an L40S (864 replies of 24 tokens, no push).
 [vllm."Qwen3.5-9B".L40S]
 tokens_per_second = { graphs_float32 = 2394, graphs_bf16 = 3073, eager_float32 = 2380 }
