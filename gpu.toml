@@ -860,3 +860,17 @@ seconds = { load = 9.4, find = 4.4, control_ways = 151.8, control_generate = 270
 container_seconds = 713.8
 estimated_usd = 0.483
 judge_usd = 3.4656
+
+[[run]]
+date = "2026-12-16"
+commit = "b95aaba2290b"
+experiment = "injection_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 30.5
+batch_size = 320
+seconds = { load = 9.6, find = 2.3, control_ways = 88.8, control_generate = 37.8, control_read = 46.0, control_judge = 0.0, record = 0.0 }
+container_seconds = 195.2
+estimated_usd = 0.132
+judge_usd = 0.4354
