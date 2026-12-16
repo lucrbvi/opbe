@@ -20,7 +20,7 @@ from neural_circuits import model as M
 from neural_circuits import probe as P
 from neural_circuits.circuit import GRAD_ROWS, GRAD_TOKENS
 
-FITTED, TUNED, EPOCHS, RATE = 600, 160, 3, 0.1
+FITTED, TUNED, EPOCHS, RATE = 600, 160, 3, 0.03  # RATE: about the angle, in radians, one Adam step turns
 DOSES = {"stream": (0.5, 1.0, 2.0, 4.0, 8.0), "pooled": (0.5, 1.0, 2.0, 4.0), "trained": (0.5, 1.0, 2.0, 4.0)}
 ADDED = tuple(DOSES)  # the additive vectors, stream being the group-relative difference
 Placed = dict[float, tuple[int, torch.Tensor]]  # in each sense, a vector's layer and the vector
