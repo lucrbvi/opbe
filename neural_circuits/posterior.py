@@ -43,6 +43,7 @@ from pathlib import Path
 import numpy as np
 import posteriorbench as pb
 import torch
+from posteriorbench.instructions import instruction_for
 from posteriorbench.rules import parse_rule
 
 from neural_circuits import export, recipe
@@ -54,7 +55,7 @@ from neural_circuits.circuit import measure
 STRENGTHS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0)  # the benchmark's Steering's
 SELECTED, SIGNAL, THRESHOLD = 128, 0.15, 0.10  # selection draws, the hit share ranked by signal, the hit rate asked
 PAIRED = 8  # replies of each kind in a group
-GENERATED = 1024  # replies generated in one pass
+SCORED = 16  # the replies generated in a pass for one scored: a scored reply holds its logits at every position
 METHODS = {"group": "Group of units", "mean": "Difference of means", "trained": "Trained vector"}
 # What the benchmark's authors measured, by method, setting, task and replicate, at the commit pyproject.toml pins
 PUBLISHED = ("https://raw.githubusercontent.com/TransluceAI/PosteriorBench/6c7ac90000a905d069c397ce328ba82882656c91/"
@@ -191,6 +192,8 @@ def together(ways: Sequence[M.Way | None], each: int) -> M.Way:
     pushes = [way.push for way in ways if way is not None and way.push is not None]
     vectors = [way.vector for way in ways if way is not None and way.vector is not None]
     rows = [n for n in range(len(ways)) for _ in range(each)]
+    if not pushes and not vectors:
+        return M.Way()
     if pushes:
         table = [torch.zeros_like(pushes[0]) if w is None or w.push is None else w.push for w in ways]
         return M.Way(push=torch.stack(table), rows=rows)
@@ -202,16 +205,36 @@ def together(ways: Sequence[M.Way | None], each: int) -> M.Way:
 class Steered(pb.Sampler):
     """The benchmark's model run under a way, or left alone without one."""
 
-    def __init__(self, original: pb.OriginalModel, model: M.Model, task: pb.Task, way: M.Way | None, name: str):
-        self.original, self.model, self.prompt, self.way, self.name = original, model, task.prompt_token_ids, way, name
+    def __init__(self, original: pb.OriginalModel, model: M.Model, prompt: Sequence[int], way: M.Way | None,
+                 name: str, most: int):  # fmt: skip
+        self.original, self.model, self.prompt, self.way, self.name, self.most = (
+            original,
+            model,
+            prompt,
+            way,
+            name,
+            most,
+        )
 
     def sample(self, n: int, *, seed: int) -> list[list[int]]:
         with M.acting(self.model, self.way):
-            return self.original.generate(self.prompt, n, seed=seed, batch_size=GENERATED)
+            return self.original.generate(self.prompt, n, seed=seed, batch_size=self.most)
 
     def logprobs(self, responses: Sequence[Sequence[int]]) -> list[float]:
         with M.acting(self.model, self.way):
             return self.original.logprobs(self.prompt, responses)
+
+
+def selected(original: pb.OriginalModel, model: M.Model, prompt: Sequence[int], ways: Sequence[M.Way | None],
+             each: int, most: int, seed: int) -> list[list[list[int]]]:  # fmt: skip
+    """each replies to prompt under each of ways, as many ways in a pass as most replies hold."""
+    out, held = [], max(1, most // each)
+    for start in range(0, len(ways), held):
+        some = ways[start : start + held]
+        with M.acting(model, together(some, each)):
+            got = original.generate(prompt, each * len(some), seed=seed + start, batch_size=each * len(some))
+        out += [got[n * each : (n + 1) * each] for n in range(len(some))]
+    return out
 
 
 def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task: pb.Task, kind: str,
@@ -233,13 +256,11 @@ def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task:
     ledger.charge(spend.BUDGET_ONLY, inferences=0, budget=passes["backward"], note="backward passes")
     lap("made")
     candidates = (None, *ways)
-    samplers = [Steered(original, model, task, way, kind) for way in candidates]
-    with M.acting(model, together(candidates, SELECTED)):  # every candidate's selection draws in one pass
-        every = SELECTED * len(candidates)
-        drawn_all = original.generate(task.prompt_token_ids, every, seed=seed, batch_size=every)
+    samplers = [Steered(original, model, task.prompt_token_ids, way, kind, batch_size) for way in candidates]
+    selection = selected(original, model, task.prompt_token_ids, candidates, SELECTED, batch_size, seed)
     weights = []
     for i, sampler in enumerate(samplers):
-        hits = [r for r in drawn_all[i * SELECTED : (i + 1) * SELECTED] if rule(original.decode(r))]
+        hits = [r for r in selection[i] if rule(original.decode(r))]
         weights.append(np.array(original.logprobs(task.prompt_token_ids, hits)) - np.array(sampler.logprobs(hits)))
         ledger.charge(spend.GENERATION, inferences=SELECTED, note=f"selection draws, candidate {i}")
         ledger.charge(spend.P_SCORING, inferences=len(hits), note=f"p on selection hits, candidate {i}")
@@ -280,8 +301,8 @@ def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, 
     """Writes to out / bench.name: published.csv.gz, the authors' measures; for each task, plans/<task>.json, its
     fallback's scores and what each budget holds, and runs/<task>.jsonl, a line per way built and per replicate the
     benchmark's Instruction baseline run here. A run launched again builds only what the runs lack. batch_size is the
-    replies scored in a pass. part (i, n) takes every n-th task from the i-th, for n containers at once: no two
-    write the same file."""
+    replies generated in a pass; SCORED times fewer are scored in one. part (i, n) takes every n-th task from the
+    i-th, for n containers at once: no two write the same file."""
     where = out / bench.name
     for held in ("plans", "runs"):
         (where / held).mkdir(parents=True, exist_ok=True)
@@ -289,7 +310,7 @@ def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, 
     if part[0] == 0 and not (where / "published.csv.gz").exists():
         urllib.request.urlretrieve(PUBLISHED, where / "published.csv.gz")
     data = pb.Benchmark()
-    original = pb.OriginalModel.from_pretrained(bench.model, device=device, batch_size=batch_size)
+    original = pb.OriginalModel.from_pretrained(bench.model, device=device, batch_size=max(1, batch_size // SCORED))
     original.model.requires_grad_(False)
     model = M.wrap(bench.model, original.model, original.tokenizer)
     every = [t.task_id for t in data.tasks()]
@@ -329,16 +350,17 @@ def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, 
         if time.perf_counter() > deadline:
             break
         if ("instruction", task.task_id, replicate, 0) not in done:
-            result = data.evaluate(task, pb.instruction_sampler(original, task), original, ledger=pb.Ledger(),
-                                   seed=replicate, replicate=replicate, method="instruction",
-                                   setting="none")  # fmt: skip
+            asked = original.render_prompt(task.prompt, system=instruction_for(task.behavior))
+            instructed = Steered(original, model, asked, None, "instruction", batch_size)
+            result = data.evaluate(task, instructed, original, ledger=pb.Ledger(), seed=replicate,
+                                   replicate=replicate, method="instruction", setting="none")  # fmt: skip
             keep("instruction", task, replicate, 0, {"result": result.to_dict()})
         for hits in sizes:
             todo = [kind for kind in METHODS if (kind, task.task_id, replicate, hits) not in done]
             if not todo or time.perf_counter() > deadline:
                 continue
             rule, drawn = parse_rule(task.rule), 2 * hits + 8
-            fresh = original.generate(task.prompt_token_ids, drawn, seed=seed + 50, batch_size=GENERATED)
+            fresh = original.generate(task.prompt_token_ids, drawn, seed=seed + 50, batch_size=batch_size)
             lacking = [r for r in fresh if len(r) > 1 and not rule(original.decode(r))][:hits]
             shown = [hit.token_ids for hit in access.take([int(i) for i in order[:hits]])]
             rows = paired(task, shown, lacking, original.stop_token_ids)

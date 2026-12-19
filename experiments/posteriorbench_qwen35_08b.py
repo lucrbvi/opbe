@@ -2,7 +2,7 @@
 own, and scores how close it is to them. This runs the benchmark's evaluation on our ways of steering, on its
 model Qwen3.5-0.8B, beside the methods its authors published.
 
-    uv run modal run scripts/modal_run.py --experiment posteriorbench_qwen35_08b --gpu A10 --batch-size 128
+    uv run modal run scripts/modal_run.py --experiment posteriorbench_qwen35_08b --gpu A10 --batch-size 768
 
 A task is a prompt and a behaviour a rule reads in a reply of at most 50 tokens. The forward KL says how much of the
 model's own replies showing it the sampler misses, the reverse KL how far the sampler's replies stray from them, in

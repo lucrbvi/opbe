@@ -46,6 +46,7 @@ class Speed:
             try:
                 out = make()
             except torch.OutOfMemoryError:
+                torch.cuda.empty_cache()
                 return None, "out of memory", None
             torch.cuda.synchronize()
             return out, round(time.perf_counter() - started, 2), round(torch.cuda.max_memory_allocated() / 2**30, 1)
@@ -75,24 +76,15 @@ class Speed:
         for kind in posterior.METHODS:
             (made[kind], _), took, _ = timed(lambda: posterior.made(model, rows, kind, 1000, 0, 128))  # noqa: B023
             report["made_seconds"][kind] = took
+        length = lambda replies: round(sum(len(r) for r in replies) / len(replies), 1)  # noqa: E731
         for name in ("group", "trained"):
-            candidates = (None, *made[name])
-            samplers = [posterior.Steered(original, model, task, way, name) for way in candidates]
-            apart, one = timed(lambda: [s.sample(posterior.SELECTED, seed=3) for s in samplers])[:2]  # noqa: B023
-            every = posterior.SELECTED * len(candidates)
-
-            def at_once():
-                with M.acting(model, posterior.together(candidates, posterior.SELECTED)):  # noqa: B023
-                    return original.generate(prompt, every, seed=3, batch_size=every)  # noqa: B023
-
-            merged, all_in_one = timed(at_once)[:2]
-            length = lambda replies: round(sum(len(r) for r in replies) / len(replies), 1)  # noqa: E731
-            cut = [merged[i * posterior.SELECTED : (i + 1) * posterior.SELECTED] for i in range(len(candidates))]
-            report[f"selection_draws_{name}"] = {
-                "seconds_a_candidate_a_pass": one, "seconds_all_in_one": all_in_one,
-                "mean_tokens_a_candidate_a_pass": [length(r) for r in apart],
-                "mean_tokens_all_in_one": [length(r) for r in cut],
-            }  # fmt: skip
+            candidates, took = (None, *made[name]), {}
+            for most in (posterior.SELECTED, *SIZES[1:]):  # a candidate a pass, then as many as a pass holds
+                got, took[most], _ = timed(
+                    lambda: posterior.selected(original, model, prompt, candidates, posterior.SELECTED, most, 3)  # noqa: B023
+                )
+                took[f"mean_tokens_{most}"] = got and [length(replies) for replies in got]
+            report[f"selection_draws_{name}"] = took
 
         M.fast_decoding("cuda")
         original.generate(prompt, 256, seed=0, batch_size=256)
@@ -110,4 +102,7 @@ def main(gpu: str):
     calls = {name: modal.Cls.with_options(Speed, gpu=name, cpu=4, memory=32 * 1024)().measure.spawn()  # ty: ignore[invalid-argument-type]
              for name in gpu.split(",")}  # fmt: skip
     for name, call in calls.items():
-        print(name, call.get(), flush=True)
+        try:
+            print(name, call.get(), flush=True)
+        except Exception as error:  # noqa: BLE001  the other cards' measures are still printed
+            print(name, "failed:", repr(error)[:2000], flush=True)
