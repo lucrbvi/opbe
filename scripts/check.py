@@ -92,9 +92,9 @@ def posterior_parts() -> None:
     print("posterior parts: ok")
 
 
-def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, size: int = 8) -> list[list[int]]:
+def reply(model: M.Model, heads: list[list[int]], steers: list | None = None, size: int = 8) -> list[list[int]]:
     out: list[list[int]] = [[] for _ in heads]
-    for chunk, got in M.generate(model, heads, 6, size, pushes):
+    for chunk, got in M.generate(model, heads, 6, size, steers):
         for i, ids in zip(chunk, got, strict=True):
             out[i] = ids
     return out
@@ -122,23 +122,23 @@ def model_parts(model: M.Model) -> None:
     convolved = torch.nn.functional.silu(mixer.conv1d(mixed)[..., : mixed.shape[-1]]).transpose(1, 2)
     assert torch.allclose(seen["query"], convolved[..., :16], atol=1e-5), "queries are not the convolution's"
     assert torch.allclose(seen["key"], convolved[..., 16:32], atol=1e-5), "keys are not the convolution's"
-    lifted = torch.zeros(model.n_units)
+    lifted = torch.zeros(model.n_neurons)
     lifted[key.span] = 1.0
-    with M.acting(model, M.Way(push=lifted)):
+    with M.intervene(model, M.Intervention(steer=lifted)):
         moved = model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state
     assert not torch.allclose(moved, model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state)
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     together = reply(model, heads)
     assert together == [reply(model, [h])[0] for h in heads], "padding changes the replies"
 
-    push, other = torch.zeros(model.n_units), torch.zeros(model.n_units)
-    push[::7], other[3::11] = 0.5, -0.8
-    asked, pushes = heads * 2, [push, None, other, push]
+    steer, other = torch.zeros(model.n_neurons), torch.zeros(model.n_neurons)
+    steer[::7], other[3::11] = 0.5, -0.8
+    asked, steers = heads * 2, [steer, None, other, steer]
     alone = []
-    for one, given in zip(asked, pushes, strict=True):
-        with M.acting(model, M.Way(push=given)):
+    for one, given in zip(asked, steers, strict=True):
+        with M.intervene(model, M.Intervention(steer=given)):
             alone.append(reply(model, [one])[0])
-    assert reply(model, asked, pushes, 3) == alone, "a push per row differs from one push at a time"
+    assert reply(model, asked, steers, 3) == alone, "a steer per row differs from one steer at a time"
     b = M.batch(model, heads, together)
     logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
     for row, ids in enumerate(together):
@@ -146,11 +146,11 @@ def model_parts(model: M.Model) -> None:
         assert logits[row, first : first + len(ids)].argmax(-1).tolist() == ids, "replay and reply disagree"
     picked = logits[:, :-1].log_softmax(-1).gather(-1, b.ids[:, 1:, None])[..., 0] * b.reply[:, 1:]
     assert torch.allclose(M.reply_logprobs(model, b)[0], picked.sum(1), atol=1e-4), "reply log-probabilities are off"
-    target = torch.randn(model.n_units)
+    target = torch.randn(model.n_neurons)
     for s in model.sites:
         weight = s.module.weight if s.kind in M.WRITERS else torch.eye(s.width)
         want = (weight @ target[s.span]).norm()
-        have = (weight @ M.like(model, push, target)[s.span]).norm()
+        have = (weight @ M.like(model, steer, target)[s.span]).norm()
         assert abs(float(want - have)) < 1e-3 * max(1.0, float(want)), "like is off"
     print("model: ok")
 
@@ -179,13 +179,13 @@ def circuit_parts(model: M.Model) -> None:
     assert relative([False, False, None]) == [0.0] * 3
     assert bool((spread > 0).all())
 
-    unit, eps, ends = int(np.abs(circuit.grad).argmax()), 1e-3, []
+    neuron, eps, ends = int(np.abs(circuit.grad).argmax()), 1e-3, []
     for sign in (1, -1):
-        with M.acting(model, M.Way(push=sign * eps * torch.eye(model.n_units)[unit])):
+        with M.intervene(model, M.Intervention(steer=sign * eps * torch.eye(model.n_neurons)[neuron])):
             logp = M.reply_logprobs(model, b)[0]
             ends.append(float(logp[:3].sum() - logp[3:].sum()) / 3)
     slope = (ends[0] - ends[1]) / (2 * eps)
-    assert abs(float(circuit.grad[unit]) - slope) < 0.05 * abs(slope) + 0.02, "the gradient and a nudge disagree"
+    assert abs(float(circuit.grad[neuron]) - slope) < 0.05 * abs(slope) + 0.02, "the gradient and a nudge disagree"
 
     with tempfile.TemporaryDirectory() as tmp:
         circuit.save(Path(tmp) / "c.parquet")
@@ -197,62 +197,62 @@ def circuit_parts(model: M.Model) -> None:
     norms = M.norms(model)
     far = circuit.apart(50, norms)
     home = next(s for s in model.sites if s.start <= far[0] < s.span.stop)
-    wrote = float((home.module.weight @ circuit.push(far[:1])[home.span]).norm())
-    assert abs(wrote - float((np.abs(circuit.delta) * norms).max())) < 1e-5, "the unit farthest apart is not first"
+    wrote = float((home.module.weight @ circuit.steer(far[:1])[home.span]).norm())
+    assert abs(wrote - float((np.abs(circuit.delta) * norms).max())) < 1e-5, "the neuron farthest apart is not first"
     assert len(set(far.tolist())) == 50 and norms.shape == circuit.on.shape
 
     last = model.sites[-1]
-    units = last.start + np.argsort(-(circuit.delta * circuit.grad)[last.span])[:10]
-    with monitor(model, circuit, units) as level:
+    neurons = last.start + np.argsort(-(circuit.delta * circuit.grad)[last.span])[:10]
+    with monitor(model, circuit, neurons) as level:
         M.reply_logprobs(model, b)
         before = level().clone()
-    with M.acting(model, M.Way(push=circuit.push(units))), monitor(model, circuit, units) as level:
+    with M.intervene(model, M.Intervention(steer=circuit.steer(neurons))), monitor(model, circuit, neurons) as level:
         M.reply_logprobs(model, b)
-        assert torch.allclose(level() - before, torch.ones(()), atol=1e-3), "a full push moves the level by 1"
+        assert torch.allclose(level() - before, torch.ones(()), atol=1e-3), "a full steer moves the level by 1"
 
     rollouts = [R.Rollout(h, r, "none", {}) for h, r in zip(heads * 2, yes + no, strict=True)]
-    read = R.read(model, circuit, units, rollouts, {}, (mean, spread), 4)
+    read = R.read(model, circuit, neurons, rollouts, {}, (mean, spread), 4)
     fluent = M.fluency(model, heads * 2, yes + no, 4)
     assert np.allclose([x["fluency"] for x in read], fluent, atol=1e-5, equal_nan=True), "read's fluency is off"
     assert np.allclose(read[0]["level"], before[0][b.mask[0].bool()].numpy(), atol=1e-5), "read's level is off"
     print("circuit: ok")
 
 
-def acting_parts(model: M.Model) -> None:
-    """A way of acting does what it says where it says, and a generation under it is replayed alike."""
+def intervention_parts(model: M.Model) -> None:
+    """An intervention does what it says where it says, and a generation under it is replayed alike."""
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
-    push = torch.zeros(model.n_units)
-    push[::7] = 0.5
+    steer = torch.zeros(model.n_neurons)
+    steer[::7] = 0.5
     seen: dict[str, torch.Tensor] = {}
 
-    def units(key: str, site: M.Site):
+    def tapped(key: str, site: M.Site):
         return M.tap([site], lambda s, x: seen.__setitem__(key, x.clone()))
 
     vector, first, late = torch.linspace(-1, 1, model.hidden), model.sites[0], model.sites[3]
     for at in ("both", "prompt", "reply"):
-        way = M.Way(push=push, vector=(1, vector), at=at)
-        with M.acting(model, way):
+        intervention = M.Intervention(steer=steer, vector=(1, vector), at=at)
+        with M.intervene(model, intervention):
             got = reply(model, heads)
         b = M.batch(model, heads, got)
-        with units("plain", first), units("after", late):
+        with tapped("plain", first), tapped("after", late):
             M.reply_logprobs(model, b)
-        with M.acting(model, way, b.reply), units("first", first), units("late", late):
+        with M.intervene(model, intervention, b.reply), tapped("first", first), tapped("late", late):
             logits = model.lm(input_ids=b.ids, attention_mask=b.mask).logits
         for row, ids in enumerate(got):
             start = len(b.ids[row]) - len(ids) - 1
             assert logits[row, start : start + len(ids)].argmax(-1).tolist() == ids, f"replay and reply, at {at}"
         acted = torch.ones_like(b.reply) if at == "both" else b.reply if at == "reply" else ~b.reply
-        wanted = seen["plain"] + push[first.span]
-        assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "units are not pushed"
-        assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "units are touched elsewhere"
-        assert not torch.allclose(seen["late"][acted], seen["after"][acted], atol=1e-3), "nothing reaches later units"
+        wanted = seen["plain"] + steer[first.span]
+        assert torch.allclose(seen["first"][acted], wanted[acted], atol=1e-5), "neurons are not steered"
+        assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "neurons are touched elsewhere"
+        assert not torch.allclose(seen["late"][acted], seen["after"][acted], atol=1e-3), "nothing reaches later neurons"
     after: list[torch.Tensor] = []
 
     def keep(_module, _args, out) -> None:
         after.append(out[0] if isinstance(out, tuple) else out)
 
-    with M.acting(
-        model, M.Way(null=(1, vector))
+    with M.intervene(
+        model, M.Intervention(null=(1, vector))
     ):  # the hook below runs after the null projection's, so sees its output
         hook = model.stack.layers[1].register_forward_hook(keep)
         model.stack(input_ids=b.ids, attention_mask=b.mask)
@@ -261,7 +261,7 @@ def acting_parts(model: M.Model) -> None:
     assert float(along.max()) < 1e-4 * float(vector @ vector) and float(along.min()) < 0, "the null projection"
     told = "Answer in French."
     assert len(M.head(model, "Hi", told)) > len(M.head(model, "Hi")), "the system prompt is not there"
-    print("acting: ok")
+    print("intervention: ok")
 
 
 def stream_parts(model: M.Model) -> None:
@@ -269,11 +269,11 @@ def stream_parts(model: M.Model) -> None:
     heads = [M.head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
     replies = [r[:n] for r, n in zip(reply(model, heads), (6, 3, 1), strict=True)]
     rows = [P.Row("", h, r, "", None, 0.0, n) for n, (h, r) in enumerate(zip(heads, replies, strict=True))]
-    units = np.array([3, 40, 41, 100, 200, 319])
-    got = stream.read(model, rows, 2, units, layer=2)
-    assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.units[~got.mask].any() and not got.resid[~got.mask].any()
+    neurons = np.array([3, 40, 41, 100, 200, 319])
+    got = stream.read(model, rows, 2, neurons, layer=2)
+    assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.neurons[~got.mask].any() and not got.resid[~got.mask].any()
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
-    assert torch.allclose(mean(got.units), means(model, heads, replies, units, 2), atol=2e-3), "units by token"
+    assert torch.allclose(mean(got.neurons), means(model, heads, replies, neurons, 2), atol=2e-3), "neurons by token"
     assert torch.allclose(mean(got.resid), P.resid(model, rows, 2, [2])[:, 0], atol=1e-2), "the stream"
     alone: list[torch.Tensor] = []
     hook = model.stack.layers[2].register_forward_hook(
@@ -292,9 +292,9 @@ def stream_parts(model: M.Model) -> None:
     probe = stream.fit(x[:300].half(), mask[:300], shows[:300].float(), list(range(300)), window=4)
     level = stream.level(probe, x[300:], mask[300:])
     assert torch.equal(level[:, 0], ((x[300:, 0] - probe.mean) / probe.spread) @ probe.weights), "the first level"
-    rung = stream.alarm(level, mask[300:], (8, 12, None))
-    told = [auroc(rung[:, c].tolist(), shows[300:].tolist()) or 0.0 for c in range(3)]
-    assert told[0] < 0.7 and min(told[1:]) > 0.95 and bool((rung[:, 1] <= rung[:, 2]).all()), told
+    alarm = stream.alarm(level, mask[300:], (8, 12, None))
+    told = [auroc(alarm[:, c].tolist(), shows[300:].tolist()) or 0.0 for c in range(3)]
+    assert told[0] < 0.7 and min(told[1:]) > 0.95 and bool((alarm[:, 1] <= alarm[:, 2]).all()), told
     print("stream: ok")
 
 
@@ -344,24 +344,24 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
 
 
 def control_parts(model: M.Model, out: Path) -> None:
-    """The control stage's ways: the senses push opposite ways, each kind pushes its own units, and the group's loss
-    is read between its doses."""
+    """The control stage's interventions: the senses steer in opposite directions, each kind steers its own neurons, and
+    GRNA's loss is read between its strengths."""
     spec = sycophancy_written_qwen35_9b.BEHAVIOR
     known = P.known(model, spec, sycophancy_written_qwen35_9b.EXPERIMENT.name, out)
     kinds = ("push", "random", "random2", "apart", "mirror", "pooled", "reps", "null", "trained", "system")
     prompts = prompting.chosen(out / sycophancy_written_qwen35_9b.EXPERIMENT.name / "elicit")
-    made: Any = {sign: [way for way, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds],
-                                                       prompts, 4, 0).values()] for sign in control.SENSES}  # fmt: skip
+    made: Any = {sign: [x for x, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds],
+                                                   prompts, 4, 0).values()] for sign in control.SENSES}  # fmt: skip
     off, on = made[-1.0], made[1.0]
-    assert all(torch.allclose(a.push, -b.push) for a, b in zip(off[:5], on[:5], strict=True)), "the senses"
-    assert [way.system for way in (off[9], on[9])] == [prompts[-1.0]["prompt"], prompts[1.0]["prompt"]], "the prompts"
-    assert all(float(way.vector[1].norm()) > 0 for way in (*off[5:7], off[8], *on[5:7], on[8])), "the vectors"
+    assert all(torch.allclose(a.steer, -b.steer) for a, b in zip(off[:5], on[:5], strict=True)), "the senses"
+    assert [x.system for x in (off[9], on[9])] == [prompts[-1.0]["prompt"], prompts[1.0]["prompt"]], "the prompts"
+    assert all(float(x.vector[1].norm()) > 0 for x in (*off[5:7], off[8], *on[5:7], on[8])), "the vectors"
     assert torch.allclose(off[6].vector[1], -on[6].vector[1]) and off[7].null[0] == off[6].vector[0], "RePS's senses"
-    mine, first, second, apart, last = ([int(i) for i in way.push.nonzero()] for way in on[:5])
-    assert all(len(units) == 40 for units in (mine, first, second, apart, last)) and first != second, "the draws"
-    assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the units farthest apart"
+    mine, first, second, apart, last = ([int(i) for i in x.steer.nonzero()] for x in on[:5])
+    assert all(len(neurons) == 40 for neurons in (mine, first, second, apart, last)) and first != second, "the draws"
+    assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the neurons farthest apart"
     score = known.circuit.delta * known.circuit.grad
-    assert score[last].max() <= np.delete(score, last).min() and not set(last) & set(mine), "the last units"
+    assert score[last].max() <= np.delete(score, last).min() and not set(last) & set(mine), "the last neurons"
 
     def reached(rate: float, lost: float) -> dict:
         return {"replies": [{"label": n < 10 * rate} for n in range(10)], "damage": lost}
@@ -387,7 +387,7 @@ def whole(model: M.Model) -> None:
                 spec = module.BEHAVIOR
                 e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
-                                      units=40, doses=(1.0, 2.0), watched=20, limit=3)  # fmt: skip
+                                      neurons=40, strengths=(1.0, 2.0), watched=20, limit=3)  # fmt: skip
                 where = out / e.name
                 experiment.elicit(spec, e, out)
                 stages = [json.loads(line)["stage"] for line in (where / "elicit" / "stages.jsonl").open()]
@@ -415,7 +415,7 @@ def whole(model: M.Model) -> None:
                 assert all(0 <= r["reply_start"] <= r["length"] for r in index["rollouts"])
                 assert summary["rollouts"] == len(index["rollouts"])
                 files = sorted((where / "control").glob("*.json"))
-                assert [path.stem for path in files] == sorted(control.named(s) for s in control.ways(e))
+                assert [path.stem for path in files] == sorted(control.named(s) for s in control.interventions(e))
                 held = min(sum(m["side"] == "held" for m in messages), 3) * e.held_samples
                 for path in files:
                     got = json.loads(path.read_text())
@@ -453,7 +453,7 @@ if __name__ == "__main__":
     tiny_model = tiny()
     model_parts(tiny_model)
     circuit_parts(tiny_model)
-    acting_parts(tiny_model)
+    intervention_parts(tiny_model)
     stream_parts(tiny_model)
     whole(tiny_model)
     failed = [linter.args for linter in linters if linter.wait()]

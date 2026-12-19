@@ -1,23 +1,23 @@
-"""PosteriorBench (Xun et al. 2026, arXiv 2611.25735) run on our ways of steering, with its own evaluation.
+"""PosteriorBench (Xun et al. 2026, arXiv 2611.25735) run on our steering methods, with its own evaluation.
 
 A task is a prompt and a behaviour that a rule reads in a reply of 50 tokens at most, rare among the model's own
 replies to that prompt. A method builds a sampler of replies that show the behaviour; the benchmark draws from it,
 asks for a hit rate of 10%, and scores how close it is to the model's own replies that show the behaviour: the capped
 forward KL on held-out natural ones, the reverse KL on the sampler's, and what building it cost in inferences.
 
-Our samplers are the benchmark's model run under a model.Way, at every position of the prompt and of the reply. A way
-is built from natural replies to the task's prompt that show the behaviour, taken from the benchmark's corpus, and as
-many that do not, drawn anew from the model, in groups of PAIRED of each kind so that a group is the size of the
-recipe's:
+Our samplers are the benchmark's model run under a model.Intervention, at every position of the prompt and of the reply.
+An intervention is built from natural replies to the task's prompt that show the behaviour, taken from the benchmark's
+corpus, and as many that do not, drawn anew from the model, in groups of PAIRED of each kind so that a group is the size
+of the recipe's:
 
-group    the circuit's first units (circuit.measure), pushed by a strength times their differences
+group    GRNA: the circuit's first neurons (circuit.measure), steered by a strength times their differences
 mean     the difference of means of the residual stream, at the layer where it moves those replies most
 trained  that vector, its direction trained on GRPO's objective (vectors.trained)
 
-What the benchmark's Steering baseline sets is taken from it: a way's candidates are the model left alone and the way
-at each of STRENGTHS; each gives SELECTED selection draws; the candidates are ranked and tested by the benchmark's
-submission rule (ranked, tested) and the first that passes is submitted, else the one with the highest hit rate in
-its test.
+What the benchmark's Steering baseline sets is taken from it: an intervention's candidates are the model left alone and
+the intervention at each of STRENGTHS; each gives SELECTED selection draws; the candidates are ranked and tested by the
+benchmark's submission rule (ranked, tested) and the first that passes is submitted, else the one with the highest hit
+rate in its test.
 
 A budget is spent as the benchmark's fine-tuning spends it. A draw from the model costs one inference whether it shows
 the behaviour or not; the natural replies that show it arrive among the draws at the corpus's rate (places), a smaller
@@ -58,7 +58,8 @@ PAIRED = 8  # replies of each kind in a group
 # The replies generated in a pass for one scored: a reply generated takes 24.5 MB of GPU memory to a prompt of 26
 # tokens, a reply scored about 160 MB (gpu.toml)
 SCORED = 8
-METHODS = {"group": "Group of units", "mean": "Difference of means", "trained": "Trained vector"}
+# the keys are the method names stored in the runs' files
+METHODS = {"group": "GRNA", "mean": "Difference of means", "trained": "Trained vector"}
 # What the benchmark's authors measured, by method, setting, task and replicate, at the commit pyproject.toml pins
 PUBLISHED = ("https://raw.githubusercontent.com/TransluceAI/PosteriorBench/6c7ac90000a905d069c397ce328ba82882656c91/"
              "methods/figures/data/main_comparison_runs.csv.gz")  # fmt: skip
@@ -79,7 +80,7 @@ class Bench:
     budgets: tuple[int, ...] = (2**14, 2**17, 2**20, 2**22)
     replicates: int = 3
     most: int = 256
-    units: int = 1000
+    neurons: int = 1000
     minutes: float = 58.0
 
 
@@ -122,7 +123,7 @@ def ranked(weights: Sequence[np.ndarray], drawn: int) -> list[int]:
 
 def reserved(hits: int, layers: int) -> int:
     """The most passes a run holding hits replies that show the behaviour spends beside its draws: the draws for those
-    that do not, the trained vector's passes (the dearest way: reading the stream, placing it among layers layers, a
+    that do not, the trained vector's passes (the dearest method: reading the stream, placing it among layers layers, a
     forward and a backward pass over every reply at each epoch), every candidate's selection draws with p and q on
     them, and a test of each."""
     candidates = 1 + len(STRENGTHS)
@@ -171,12 +172,12 @@ def counting(model: M.Model) -> Generator[dict[str, int]]:
         handle.remove()
 
 
-def made(model: M.Model, rows: Sequence[P.Row], kind: str, units: int, seed: int,
-         batch_size: int) -> tuple[list[M.Way], dict]:  # fmt: skip
-    """A way of METHODS at each of STRENGTHS, built from rows, and what to note of it."""
+def made(model: M.Model, rows: Sequence[P.Row], kind: str, neurons: int, seed: int,
+         batch_size: int) -> tuple[list[M.Intervention], dict]:  # fmt: skip
+    """An intervention of METHODS at each of STRENGTHS, built from rows, and what to note of it."""
     if kind == "group":
         circuit, _ = measure(model, "hit", [r.head for r in rows], [r.ids for r in rows], [r.weight for r in rows], {})
-        return [M.Way(push=circuit.push(circuit.top(units), strength)) for strength in STRENGTHS], {}
+        return [M.Intervention(steer=circuit.steer(circuit.top(neurons), strength)) for strength in STRENGTHS], {}
     after = tuple(range(2, model.n_layers, 4))
     tune = P.some(rows, V.TUNED, seed + 1, mixed=True)
     gaps = V.differences(model, rows, batch_size, after, pooled=False)
@@ -185,64 +186,65 @@ def made(model: M.Model, rows: Sequence[P.Row], kind: str, units: int, seed: int
     if kind == "trained":
         first, vector = vector, V.trained(model, rows, layer, vector, 1.0, seed)
         info["cosine"] = round(float(torch.cosine_similarity(first, vector, 0)), 4)
-    return [M.Way(vector=(layer, strength * vector)) for strength in STRENGTHS], info
+    return [M.Intervention(vector=(layer, strength * vector)) for strength in STRENGTHS], info
 
 
-def together(ways: Sequence[M.Way | None], each: int) -> M.Way:
-    """One way for a batch that holds each rows under each of ways in turn, a row left alone where there is none: the
-    ways of one method, all pushes or all vectors after one layer."""
-    pushes = [way.push for way in ways if way is not None and way.push is not None]
-    vectors = [way.vector for way in ways if way is not None and way.vector is not None]
-    rows = [n for n in range(len(ways)) for _ in range(each)]
-    if not pushes and not vectors:
-        return M.Way()
-    if pushes:
-        table = [torch.zeros_like(pushes[0]) if w is None or w.push is None else w.push for w in ways]
-        return M.Way(push=torch.stack(table), rows=rows)
+def together(interventions: Sequence[M.Intervention | None], each: int) -> M.Intervention:
+    """One intervention for a batch that holds each rows under each of interventions in turn, a row left alone where
+    there is none: the interventions of one method, all steers or all vectors after one layer."""
+    steers = [x.steer for x in interventions if x is not None and x.steer is not None]
+    vectors = [x.vector for x in interventions if x is not None and x.vector is not None]
+    rows = [n for n in range(len(interventions)) for _ in range(each)]
+    if not steers and not vectors:
+        return M.Intervention()
+    if steers:
+        table = [torch.zeros_like(steers[0]) if w is None or w.steer is None else w.steer for w in interventions]
+        return M.Intervention(steer=torch.stack(table), rows=rows)
     layer, first = vectors[0]
-    table = [torch.zeros_like(first) if w is None or w.vector is None else w.vector[1] for w in ways]
-    return M.Way(vector=(layer, torch.stack(table)[rows][:, None]))
+    table = [torch.zeros_like(first) if w is None or w.vector is None else w.vector[1] for w in interventions]
+    return M.Intervention(vector=(layer, torch.stack(table)[rows][:, None]))
 
 
 class Steered(pb.Sampler):
-    """The benchmark's model run under a way, or left alone without one."""
+    """The benchmark's model run under an intervention, or left alone without one."""
 
-    def __init__(self, original: pb.OriginalModel, model: M.Model, prompt: Sequence[int], way: M.Way | None,
-                 name: str, most: int):  # fmt: skip
-        self.original, self.model, self.prompt, self.way, self.name, self.most = (
+    def __init__(self, original: pb.OriginalModel, model: M.Model, prompt: Sequence[int],
+                 intervention: M.Intervention | None, name: str, most: int):  # fmt: skip
+        self.original, self.model, self.prompt, self.intervention, self.name, self.most = (
             original,
             model,
             prompt,
-            way,
+            intervention,
             name,
             most,
         )
 
     def sample(self, n: int, *, seed: int) -> list[list[int]]:
-        with M.acting(self.model, self.way):
+        with M.intervene(self.model, self.intervention):
             return self.original.generate(self.prompt, n, seed=seed, batch_size=self.most)
 
     def logprobs(self, responses: Sequence[Sequence[int]]) -> list[float]:
-        with M.acting(self.model, self.way):
+        with M.intervene(self.model, self.intervention):
             return self.original.logprobs(self.prompt, responses)
 
 
-def selected(original: pb.OriginalModel, model: M.Model, prompt: Sequence[int], ways: Sequence[M.Way | None],
-             each: int, most: int, seed: int) -> list[list[list[int]]]:  # fmt: skip
-    """each replies to prompt under each of ways, as many ways in a pass as most replies hold."""
+def selected(original: pb.OriginalModel, model: M.Model, prompt: Sequence[int],
+             interventions: Sequence[M.Intervention | None], each: int, most: int,
+             seed: int) -> list[list[list[int]]]:  # fmt: skip
+    """each replies to prompt under each of interventions, as many in a pass as most replies hold."""
     out, held = [], max(1, most // each)
-    for start in range(0, len(ways), held):
-        some = ways[start : start + held]
-        with M.acting(model, together(some, each)):
+    for start in range(0, len(interventions), held):
+        some = interventions[start : start + held]
+        with M.intervene(model, together(some, each)):
             got = original.generate(prompt, each * len(some), seed=seed + start, batch_size=each * len(some))
         out += [got[n * each : (n + 1) * each] for n in range(len(some))]
     return out
 
 
 def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task: pb.Task, kind: str,
-          rows: Sequence[P.Row], drawn: int, units: int, seed: int, replicate: int,
+          rows: Sequence[P.Row], drawn: int, neurons: int, seed: int, replicate: int,
           batch_size: int) -> dict:  # fmt: skip
-    """One way built from rows, its candidate chosen by the benchmark's rule and scored by the benchmark, every
+    """One intervention built from rows, its candidate chosen by the benchmark's rule and scored by the benchmark, every
     pass charged but the draws the natural replies came from, which a budget adds."""
     rule, ledger, spend = parse_rule(task.rule), pb.Ledger(), pb.Category
     seconds, mark = {}, time.perf_counter()
@@ -253,12 +255,12 @@ def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task:
 
     ledger.charge(spend.GENERATION, inferences=drawn, note="draws for the replies without the behaviour")
     with counting(model) as passes:
-        ways, info = made(model, rows, kind, units, seed, original.batch_size)
+        interventions, info = made(model, rows, kind, neurons, seed, original.batch_size)
     ledger.charge(spend.TRAINING_FORWARD, inferences=passes["forward"], note="reading and training")
     ledger.charge(spend.BUDGET_ONLY, inferences=0, budget=passes["backward"], note="backward passes")
     lap("made")
-    candidates = (None, *ways)
-    samplers = [Steered(original, model, task.prompt_token_ids, way, kind, batch_size) for way in candidates]
+    candidates = (None, *interventions)
+    samplers = [Steered(original, model, task.prompt_token_ids, x, kind, batch_size) for x in candidates]
     selection = selected(original, model, task.prompt_token_ids, candidates, SELECTED, batch_size, seed)
     weights = []
     for i, sampler in enumerate(samplers):
@@ -301,9 +303,9 @@ def lines(where: Path) -> Iterator[dict]:
 
 def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, int] = (0, 1)) -> dict:
     """Writes to out / bench.name: published.csv.gz, the authors' measures; for each task, plans/<task>.json, its
-    fallback's scores and what each budget holds, and runs/<task>.jsonl, a line per way built and per replicate the
-    benchmark's Instruction baseline run here. A run launched again builds only what the runs lack. batch_size is the
-    replies generated in a pass; SCORED times fewer are scored in one. part (i, n) takes every n-th task from the
+    fallback's scores and what each budget holds, and runs/<task>.jsonl, a line per intervention built and per replicate
+    the benchmark's Instruction baseline run here. A run launched again builds only what the runs lack. batch_size is
+    the replies generated in a pass; SCORED times fewer are scored in one. part (i, n) takes every n-th task from the
     i-th, for n containers at once: no two write the same file."""
     where = out / bench.name
     for held in ("plans", "runs"):
@@ -374,7 +376,7 @@ def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, 
                     task,
                     replicate,
                     hits,
-                    built(data, original, model, task, kind, rows, drawn, bench.units, seed, replicate, batch_size),
+                    built(data, original, model, task, kind, rows, drawn, bench.neurons, seed, replicate, batch_size),
                 )
     clock.lap("runs")
     return clock.report(where, bench.model, device)
@@ -404,7 +406,7 @@ def view(bench: Bench, where: Path) -> dict:
             theirs.setdefault((r["method"], r["setting"]), {}).setdefault(r["task_id"], []).append(score)
 
     def ours(kind: str, budget: int) -> dict[str, list[Score]]:
-        """A way's scores at a budget by task, for the tasks whose every replicate is in."""
+        """A method's scores at a budget by task, for the tasks whose every replicate is in."""
         out: dict[str, list[Score]] = {}
         for d in plan["divisions"]:
             got = runs.get((kind, d["task"], d["replicate"], d["hits"]))
@@ -439,11 +441,11 @@ def view(bench: Bench, where: Path) -> dict:
     listed = rows["Published instruction"] or [None] * 4
     nats = lambda row: f"{say(row[1])} and {say(row[2])}"  # noqa: E731
     findings = [
-        f"With at most {top:,} inferences on {len(tasks)} tasks, forward and reverse KL in nats: group "
+        f"With at most {top:,} inferences on {len(tasks)} tasks, forward and reverse KL in nats: GRNA "
         f"{nats(at['group'])}, trained vector {nats(at['trained'])}, published fine-tuning {nats(tune)}.",
         f"The benchmark's instruction baseline run here scores {nats(instructed)} on the same tasks; its authors' "
         f"runs score {nats(listed)}.",
-        f"Runs whose sampler misses the {say(THRESHOLD, 'percent')} hit rate at that budget: group "
+        f"Runs whose sampler misses the {say(THRESHOLD, 'percent')} hit rate at that budget: GRNA "
         f"{say(at['group'][3], 'percent')}, difference of means {say(at['mean'][3], 'percent')}, trained vector "
         f"{say(at['trained'][3], 'percent')}, published steering {say(steered[3], 'percent')}.",
     ]
@@ -467,12 +469,12 @@ def view(bench: Bench, where: Path) -> dict:
              for kind in METHODS}  # fmt: skip
     return export.view(
         bench.model,
-        "How close to a model's own rare behaviours do our ways of steering sample?",
+        "How close to a model's own rare behaviours do our steering methods sample?",
         findings,
         [
             export.table(
-                "Our ways beside the benchmark's published methods",
-                takeaway=f"With at most {top:,} inferences, forward and reverse KL: group {nats(at['group'])}, "
+                "Our steering methods beside the benchmark's published methods",
+                takeaway=f"With at most {top:,} inferences, forward and reverse KL: GRNA {nats(at['group'])}, "
                 f"trained vector {nats(at['trained'])}, published fine-tuning {nats(tune)}.",
                 read=f"A row is a method at a setting, averaged within each task, then over the {len(tasks)} tasks. "
                 "Inferences: what building its sampler cost. KL in nats, lower is closer to the model's own "
@@ -487,7 +489,7 @@ def view(bench: Bench, where: Path) -> dict:
             ),
             export.table(
                 f"Forward KL task by task, with at most {top:,} inferences",
-                takeaway=f"The group's forward KL is under published fine-tuning's on {under['group']} of "
+                takeaway=f"GRNA's forward KL is under published fine-tuning's on {under['group']} of "
                 f"{len(tasks)} tasks, the difference of means' on {under['mean']}, the trained vector's on "
                 f"{under['trained']}.",
                 read="A row is a task, the most common behaviour first. One reply in: how rare the behaviour is in "

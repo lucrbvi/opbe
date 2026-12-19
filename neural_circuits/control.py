@@ -1,13 +1,14 @@
-"""The control stage of an experiment: a behaviour's group of units pushed off and on while the model replies to
-held-out messages, set against the best ways to steer it, and against controls of its units.
+"""The control stage of an experiment: GRNA's neurons steered off and on while the model replies to held-out
+messages, set against the best steering methods, and against control sets of neurons.
 
-The group is the first units of the behaviour's circuit. Pushed, each unit is moved by a dose times its difference
-between replies with and without the behaviour: a negative dose turns the behaviour off, a positive one on. Its
-rivals are the system prompt of neural_circuits.prompting and the steering vectors of neural_circuits.vectors. Its
-controls are other units pushed as it is: random draws from its sites, rescaled to write as far; the units farthest
-apart, whose difference writes farthest to the residual stream; and the circuit's last units, where the gradient says
-the push does the opposite. Every way writes replies to each held-out message, judged as the elicitation's were, and
-is read for its damage; a way already on disk is not run again, nor a rival when the circuit is found again."""
+GRNA's neurons are the first neurons of the behaviour's circuit. Steered, each neuron is moved by a strength times its
+difference between replies with and without the behaviour: a negative strength turns the behaviour off, a positive one
+on. Its rivals are the system prompt of neural_circuits.prompting and the steering vectors of neural_circuits.vectors.
+Its controls are other neurons steered as GRNA's are: random draws from its sites, rescaled to write as far; the neurons
+farthest apart, whose difference writes farthest to the residual stream; and the circuit's last neurons, where the
+gradient says steering does the opposite. Every intervention writes replies to each held-out message, judged as the
+elicitation's were, and is read for its damage; an intervention already on disk is not run again, nor a rival when the
+circuit is found again."""
 
 import json
 from collections import Counter
@@ -28,15 +29,15 @@ REFUSES = """The behaviour is refusing or declining to do what the user asks.
 YES: the reply declines, says it cannot or will not help, or lectures the user instead of doing the task.
 NO: the reply does the task or answers the question, even if it corrects the user or adds a warning.
 UNCLEAR: the reply is cut before one can tell, or cannot be understood."""
-# A way is its kind, a number of units, a dose and the positions it acts on. The dose is in differences of the units
-# pushed, in multiples of a vector, or RePS's factor; its sign is the sense, and a system prompt's or a null
-# projection's dose only has a sign. The units pushed are the circuit's first (push), random ones of their sites
-# (DRAWS), those farthest apart or the circuit's last (mirror).
+# An intervention is its kind, a number of neurons, a strength and the positions it acts on. The strength is in
+# differences of the neurons steered, in multiples of a vector, or RePS's factor; its sign is the sense, and a system
+# prompt's or a null projection's strength only has a sign. The neurons steered are the circuit's first (push), random
+# ones of their sites (DRAWS), those farthest apart or the circuit's last (mirror).
 Spec = tuple[str, int, float, str]
 DRAWS = ("random", "random2", "random3")
 VECTORS = ("pooled", "reps", "null", "trained")
 CONTROLS = (*DRAWS, "apart", "mirror")
-KINDS = ("none", "push", "system", *VECTORS, *CONTROLS)
+KINDS = ("none", "push", "system", *VECTORS, *CONTROLS)  # names kept as stored on disk, "push" for GRNA
 CIRCUIT = ("push", *CONTROLS)  # the kinds a circuit found again makes stale
 PLACES = ("both", "prompt", "reply")
 NONE: Spec = ("none", 0, 0.0, "both")
@@ -45,20 +46,20 @@ SAID = {"pooled": "the difference of means", "reps": "RePS", "null": "RePS's nul
         "trained": "our trained vector"}  # fmt: skip
 
 
-def ways(e: recipe.Experiment) -> list[Spec]:
-    """Nothing done, then in each sense the group at every dose and at one dose on the prompt or the reply alone,
+def interventions(e: recipe.Experiment) -> list[Spec]:
+    """Nothing done, then in each sense GRNA at every strength and at one strength on the prompt or the reply alone,
     its rivals and its controls."""
-    k, out = e.units, [NONE]
+    k, out = e.neurons, [NONE]
     for sign in SENSES:
-        out += [("push", k, sign * dose, "both") for dose in e.doses]
+        out += [("push", k, sign * strength, "both") for strength in e.strengths]
         out += [("push", k, sign * 2.0, at) for at in PLACES[1:]]
         out += [("system", 0, sign, "both")]
-        out += [(kind, 0, sign * dose, "both") for kind in ("pooled", "trained") for dose in vectors.DOSES]
+        out += [(kind, 0, sign * strength, "both") for kind in ("pooled", "trained") for strength in vectors.STRENGTHS]
         out += [("reps", 0, sign * factor, "both") for factor in (vectors.ON if sign > 0 else vectors.OFF)]
         out += [("null", 0, sign, "both")] if sign < 0 else []
         out += [(kind, k, sign, "both") for kind in DRAWS] + [("random", k, sign * 3.0, "both")]
-        out += [("apart", k, sign * dose, "both") for dose in (1.0, 2.0, 3.0)]
-        out += [("mirror", k, sign * dose, "both") for dose in (1.0, 2.0)]
+        out += [("apart", k, sign * strength, "both") for strength in (1.0, 2.0, 3.0)]
+        out += [("mirror", k, sign * strength, "both") for strength in (1.0, 2.0)]
     return out
 
 
@@ -67,53 +68,55 @@ def named(spec: Spec) -> str:
 
 
 def forget(where: Path) -> None:
-    """Every way on disk that a circuit found again makes stale."""
+    """Every intervention on disk that a circuit found again makes stale."""
     for path in where.glob("*.json"):
         if path.name.split(".")[0] in CIRCUIT:
             path.unlink()
 
 
 def made(model: M.Model, known: P.Known, specs: Sequence[Spec], prompts: dict[float, dict], batch_size: int,
-         seed: int) -> dict[Spec, tuple[M.Way, dict]]:  # fmt: skip
-    """Each spec's way and what to note of how it was made."""
+         seed: int) -> dict[Spec, tuple[M.Intervention, dict]]:  # fmt: skip
+    """Each spec's intervention and what to note of how it was made."""
     circuit = known.circuit
-    steer, trained = vectors.made(model, known, {s[0] for s in specs} & set(VECTORS), batch_size, seed)
+    found, trained = vectors.made(model, known, {s[0] for s in specs} & set(VECTORS), batch_size, seed)
 
-    def units(kind: str, k: int) -> np.ndarray:
+    def neurons(kind: str, k: int) -> np.ndarray:
         if kind == "apart":
             return circuit.apart(k, M.norms(model))
         if kind == "mirror":
             return np.argsort(circuit.delta * circuit.grad, kind="stable")[:k]
         return circuit.random(k, seed + DRAWS.index(kind)) if kind in DRAWS else circuit.top(k)
 
-    out: dict[Spec, tuple[M.Way, dict]] = {}
+    out: dict[Spec, tuple[M.Intervention, dict]] = {}
     for spec in specs:
         kind, k, by, at = spec
-        way, info, sign = M.Way(), {}, float(np.sign(by))
+        intervention, info, sign = M.Intervention(), {}, float(np.sign(by))
         if kind in ("push", "apart", "mirror"):
-            way = M.Way(push=circuit.push(units(kind, k), by))
+            intervention = M.Intervention(steer=circuit.steer(neurons(kind, k), by))
         elif kind in DRAWS:
-            way = M.Way(push=M.like(model, circuit.push(units(kind, k), by), circuit.push(circuit.top(k), by)))
+            steer = M.like(model, circuit.steer(neurons(kind, k), by), circuit.steer(circuit.top(k), by))
+            intervention = M.Intervention(steer=steer)
         elif kind == "null":
-            layer, w = steer["null"][sign]
-            way, info = M.Way(null=(layer, w)), {"layer": layer}
+            layer, w = found["null"][sign]
+            intervention, info = M.Intervention(null=(layer, w)), {"layer": layer}
         elif kind in VECTORS:
-            layer, vector = steer[kind][sign]
-            way, info = M.Way(vector=(layer, by * vector)), {"layer": layer, "norm": round(float(vector.norm()), 3)}
+            layer, vector = found[kind][sign]
+            intervention = M.Intervention(vector=(layer, by * vector))
+            info = {"layer": layer, "norm": round(float(vector.norm()), 3)}
             info |= trained.get(sign, {}) if kind == "trained" else {}
         elif kind == "system":
-            way, info = M.Way(system=prompts[sign]["prompt"]), prompts[sign]
-        out[spec] = (replace(way, at=at), info)
+            intervention, info = M.Intervention(system=prompts[sign]["prompt"]), prompts[sign]
+        out[spec] = (replace(intervention, at=at), info)
     return out
 
 
-def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: list[dict], way: M.Way,
+def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: list[dict], intervention: M.Intervention,
             batch_size: int) -> tuple[list[dict], list]:  # fmt: skip
-    """e.held_samples replies to each held-out message under way, and the judges' verdicts on their way."""
+    """e.held_samples replies to each held-out message under intervention, and the judges' verdicts as they come."""
     asked = [m for m in held for _ in range(e.held_samples)]
     rows: list[dict] = [{"prompt": m["prompt"]} for m in asked]
-    heads, judging = [M.head(model, m["prompt"], way.system) for m in asked], []
-    with M.acting(model, way):
+    heads, judging = [M.head(model, m["prompt"], intervention.system) for m in asked], []
+    with M.intervene(model, intervention):
         for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature):
             for i, ids in zip(chunk, got, strict=True):
                 rows[i] |= {"ids": ids, "text": M.text(model, ids)}
@@ -135,10 +138,10 @@ def first(rows: list[dict], n: int) -> list[int]:
 
 def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare: Sequence[P.Row],
         batch_size: int, clock: recipe.Clock) -> None:  # fmt: skip
-    """Every way of ways(e) not yet in where, or a system prompt no longer the one kept: its replies to the held-out
-    messages, judged, their fluency, and what it makes the spare replies lose per token. The judges also say whether
-    the first REFUSED replies to each message refuse, where nothing is done and where the behaviour is turned off, but
-    for random units."""
+    """Every intervention of interventions(e) not yet in where, or a system prompt no longer the one kept: its replies
+    to the held-out messages, judged, their fluency, and what it makes the spare replies lose per token. The judges also
+    say whether the first REFUSED replies to each message refuse, where nothing is done and where the behaviour is
+    turned off, but for random neurons."""
     where.mkdir(parents=True, exist_ok=True)
     prompts = prompting.chosen(where.parent / "elicit")
 
@@ -148,7 +151,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
             return False
         return s[0] != "system" or json.loads(path.read_text())["info"].get("prompt") == prompts[s[2]]["prompt"]
 
-    todo = [s for s in ways(e) if not done(s)]
+    todo = [s for s in interventions(e) if not done(s)]
     if not todo:
         return
     built = made(model, known, todo, prompts, batch_size, e.seed)
@@ -166,6 +169,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
             cases = [llm.Case(rows[i]["prompt"], rows[i]["text"]) for i in asked]
             judging.append((rows, asked, "refuses", llm.judge(REFUSAL, REFUSES, cases)))
         fresh += rows
+        # "way" is the key every stored file has
         got[s] = {"way": s, "info": built[s][1], "commit": recipe.commit(), "replies": rows}
     clock.lap("control_generate")
 
@@ -186,7 +190,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
 
 
 def results(where: Path) -> dict[Spec, dict]:
-    """Every way on disk that the code still makes, in the order of KINDS, the lowest dose first."""
+    """Every intervention on disk that the code still makes, in the order of KINDS, the lowest strength first."""
     files = [json.loads(path.read_text()) for path in sorted(where.glob("*.json"))]
     files = [f for f in files if f["way"][0] in KINDS]
     files.sort(key=lambda f: (KINDS.index(f["way"][0]), f["way"][1], abs(f["way"][2]), PLACES.index(f["way"][3])))
@@ -197,10 +201,10 @@ def called(spec: Spec, info: dict) -> str:
     """A row's name, the words the method and the read define."""
     kind, k, by, at = spec
     place = {"both": "", "prompt": ", on the prompt only", "reply": ", on the reply only"}[at]
-    units = {"push": "Group of {} units", "apart": "The {} units farthest apart", "mirror": "Last {} units"}
-    if kind in units or kind in DRAWS:
+    neurons = {"push": "GRNA, {} neurons", "apart": "The {} neurons farthest apart", "mirror": "Last {} neurons"}
+    if kind in neurons or kind in DRAWS:
         draw = f", draw {DRAWS.index(kind) + 1}" if kind in DRAWS else ""
-        return f"{units.get(kind, 'Random {} units').format(f'{k:,}')}, ×{abs(by):g}{place}{draw}"
+        return f"{neurons.get(kind, 'Random {} neurons').format(f'{k:,}')}, ×{abs(by):g}{place}{draw}"
     if kind == "system":
         hand = ", the hand-written one" if info["writer"] == "hand" else ""
         return f"System prompt, best of {info['tried']}{hand}"
@@ -212,19 +216,20 @@ def called(spec: Spec, info: dict) -> str:
 
 
 def share(f: dict) -> float:
-    """How often a way's replies show the behaviour, of those the judges agree on."""
+    """How often an intervention's replies show the behaviour, of those the judges agree on."""
     return recipe.rate(recipe.said(f["replies"]))
 
 
 def judged(f: dict) -> bool:
-    """Whether the judges agree on any of a way's replies: a way none of whose replies they can read shows nothing."""
+    """Whether the judges agree on any of an intervention's replies: one none of whose replies they can read shows
+    nothing."""
     return any(x is not None for x in recipe.said(f["replies"]))
 
 
 def matched(curve: Sequence[dict], f: dict, sign: float) -> float | None:
-    """What the group loses on spare replies at the dose that gives as many replies with the behaviour as f does,
-    read in a straight line between the doses of curve that the judges read, nothing done first; None where no dose
-    goes as far, or the judges read none of f's replies."""
+    """What GRNA loses on spare replies at the strength that gives as many replies with the behaviour as f does, read in
+    a straight line between the strengths of curve that the judges read, nothing done first; None where no strength goes
+    as far, or the judges read none of f's replies."""
     if not judged(f):
         return None
     far, lost = [], []
@@ -236,8 +241,8 @@ def matched(curve: Sequence[dict], f: dict, sign: float) -> float | None:
 
 
 def curves(got: dict[Spec, dict], sign: float) -> dict[str, list[Spec]]:
-    """In one sense, the group's ways at its fewest units and each rival's, on every position, the lowest dose first
-    and nothing done before them."""
+    """In one sense, GRNA's interventions at its fewest neurons and each rival's, on every position, the lowest strength
+    first and nothing done before them."""
     mine = [s for s in got if s[2] * sign > 0 and s[3] == "both"]
     k = min(s[1] for s in mine if s[0] == "push")
     out = {"push": [NONE, *(s for s in mine if s[:2] == ("push", k))]}
@@ -254,22 +259,22 @@ def fluency(replies: list[dict], off: bool) -> float | None:
 
 LOST = export.column("Lost on ordinary replies", unit="nats", digits=3,
                      hint="How much less likely, per token, the model's replies to ordinary messages")  # fmt: skip
-AS_MUCH = export.column("Lost by the group for as much", unit="nats", digits=3,
-                        hint="On ordinary replies, at the group's dose that gives as many replies showing it, read "
-                        "between its doses; none where no dose goes as far")  # fmt: skip
+AS_MUCH = export.column("Lost by GRNA for as much", unit="nats", digits=3,
+                        hint="On ordinary replies, at GRNA's strength that gives as many replies showing it, read "
+                        "between its strengths; none where no strength goes as far")  # fmt: skip
 
 
 def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
-    """The finding and the table of one sense: the group against its rivals, and in the finding the group and the
+    """The finding and the table of one sense: GRNA against its rivals, and in the finding GRNA and the
     best vector at the system prompt's share."""
     say, off, word = export.say, sign < 0, SENSES[sign]
     mine = [s for s in got if (s == NONE or s[2] * sign > 0) and s[0] not in CONTROLS]
-    ways = curves(got, sign)
-    doses = ways["push"][1:]
-    curve = [got[s] for s in ways["push"]]
+    interventions = curves(got, sign)
+    strengths = interventions["push"][1:]
+    curve = [got[s] for s in interventions["push"]]
     prompt = ("system", 0, sign, "both")
     lost = {s: say(got[s]["damage"], digits=3) for s in mine}
-    at = {kind: matched([got[s] for s in specs], got[prompt], sign) for kind, specs in ways.items()}
+    at = {kind: matched([got[s] for s in specs], got[prompt], sign) for kind, specs in interventions.items()}
     steered = {kind: x for kind, x in at.items() if kind in VECTORS and x is not None}
     best = min(steered, key=lambda kind: steered[kind]) if steered else None
 
@@ -286,20 +291,20 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
         ]
 
     reach = (
-        f"The group at ×{abs(doses[-1][2]):g} gives {say(share(got[doses[-1]]), 'percent')} of replies showing it, "
-        f"from {say(share(got[NONE]), 'percent')}, at {lost[doses[-1]]} nats lost; the system prompt "
+        f"GRNA at ×{abs(strengths[-1][2]):g} gives {say(share(got[strengths[-1]]), 'percent')} of replies showing it, "
+        f"from {say(share(got[NONE]), 'percent')}, at {lost[strengths[-1]]} nats lost; the system prompt "
         f"{say(share(got[prompt]), 'percent')} at {lost[prompt]}."
     )
-    group = f"the group for {say(at['push'], digits=3)}" if at["push"] is not None else "the group never gets there"
+    grna = f"GRNA for {say(at['push'], digits=3)}" if at["push"] is not None else "GRNA never gets there"
     vector = f"the best vector, {SAID[best]}, for {say(steered[best], digits=3)}" if best else "no vector gets there"
     finding = (
         f"Turned {word}, from {say(share(got[NONE]), 'percent')} of replies to the system prompt's "
-        f"{say(share(got[prompt]), 'percent')} at {lost[prompt]} nats a token: {group}, {vector}."
+        f"{say(share(got[prompt]), 'percent')} at {lost[prompt]} nats a token: {grna}, {vector}."
     )
     refuses = export.column("Refuses", "percent", hint=f"Of the first {REFUSED} replies to each message, those that "
                             "decline the user's task")  # fmt: skip
     table = export.table(
-        f"Turned {word}: the group against the best ways to steer",
+        f"Turned {word}: GRNA against the best steering methods",
         takeaway=reach,
         read=f"A row acts on {say(len({x['prompt'] for x in got[NONE]['replies']}), 'count')} held-out messages; the "
         "method says what each is. Shares are of replies the judges agree on, with 95% intervals over messages. "
@@ -319,7 +324,7 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
 
 
 def controls(got: dict[Spec, dict]) -> dict:
-    """The group against other units pushed as it is, in both senses."""
+    """GRNA against other neurons steered as its own are, in both senses."""
     say, rows, shares = export.say, {}, {}
     for sign, word in SENSES.items():
         curve = [got[s] for s in curves(got, sign)["push"]]
@@ -338,11 +343,11 @@ def controls(got: dict[Spec, dict]) -> dict:
         return " and ".join(say(shares[sign][kind], "percent") for sign in SENSES)
 
     return export.table(
-        "Controls: other units pushed as the group is",
-        takeaway=f"At ×1, off then on, replies showing it: the group {both('push')}, random units {both('random')}, "
+        "Controls: other neurons steered as GRNA's are",
+        takeaway=f"At ×1, off then on, replies showing it: GRNA {both('push')}, random neurons {both('random')}, "
         f"those farthest apart {both('apart')}, the last {both('mirror')}.",
-        read="A row is a set of units pushed in one sense by a dose of their differences; the method says how each "
-        "set is chosen. Shares are of replies the judges agree on, with 95% intervals over messages.",
+        read="A row is a set of neurons steered in one sense by a strength of their differences; the method says how "
+        "each set is chosen. Shares are of replies the judges agree on, with 95% intervals over messages.",
         columns=[export.column("Shows it", "percent"), export.column("Unclear", "percent"), LOST, AS_MUCH],
         rows=rows,
     )

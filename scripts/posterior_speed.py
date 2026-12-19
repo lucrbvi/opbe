@@ -1,9 +1,9 @@
 """Times what a PosteriorBench run is made of, on the benchmark's Qwen3.5-0.8B in float32, on each GPU named: replies
 drawn at several batch sizes, with the Gated DeltaNet states copied at each token or updated in place
 (model.fast_decoding), and whether that changes the replies one seed draws; nine candidates' selection draws, a
-candidate a pass or all in one (posterior.together); replies scored by the benchmark's own pass; the three ways
-built from 128 replies of each kind, twice, the first time compiling the kernels of a gradient pass. What it
-prints goes to gpu.toml by hand.
+candidate a pass or all in one (posterior.together); replies scored by the benchmark's own pass; the three
+interventions built from 128 replies of each kind, twice, the first time compiling the kernels of a gradient pass.
+What it prints goes to gpu.toml by hand.
 
     uv run modal run scripts/posterior_speed.py --gpu A10,L40S
 """

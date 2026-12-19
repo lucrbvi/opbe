@@ -1,10 +1,10 @@
-"""Rollouts read token by token for the explorer: the circuit's level, and the TOP units that rise and the TOP that
+"""Rollouts read token by token for the explorer: the circuit's level, and the TOP neurons that rise and the TOP that
 fall most against the reference (in its deviations), at each token and over the reply.
 
 In the directory given: index.json lists the rollouts; shard-NNN.json holds SHARD rollouts' tokens and details, and
-shard-NNN.bin their numbers block after block over the shard's tokens: rising units (int32, TOP a token), falling
-units (int32), the level (float16), rises (float16, TOP) and falls (float16, TOP). labels/Lxx.json hold Neuron
-Lens's labels of the units named, a file per layer."""
+shard-NNN.bin their numbers block after block over the shard's tokens: rising neurons (int32, TOP a token), falling
+neurons (int32), the level (float16), rises (float16, TOP) and falls (float16, TOP). labels/Lxx.json hold Neuron
+Lens's labels of the neurons named, a file per layer."""
 
 import json
 from collections.abc import Mapping, Sequence
@@ -24,33 +24,33 @@ TOP, SHARD, TOKENS = 8, 64, 8192
 class Rollout:
     head: list[int]
     reply: list[int]
-    push: str  # a key of the pushes read, or none
+    steer: str  # a key of the steers read, or none
     shown: dict  # what the explorer lists and filters by
     detail: dict = field(default_factory=dict)  # what it shows once the rollout is opened
 
 
 def best(found: list[tuple[torch.Tensor, torch.Tensor]], sign: float) -> tuple[np.ndarray, np.ndarray]:
-    values, units = torch.cat([v for v, _ in found], -1), torch.cat([u for _, u in found], -1)
+    values, neurons = torch.cat([v for v, _ in found], -1), torch.cat([u for _, u in found], -1)
     top = values.topk(TOP, dim=-1)
-    return units.gather(-1, top.indices).int().cpu().numpy(), (sign * top.values).clamp(-6e4, 6e4).cpu().numpy()
+    return neurons.gather(-1, top.indices).int().cpu().numpy(), (sign * top.values).clamp(-6e4, 6e4).cpu().numpy()
 
 
-def listed(units: np.ndarray, values: np.ndarray) -> list[list[list]]:
+def listed(neurons: np.ndarray, values: np.ndarray) -> list[list[list]]:
     return [
         [[int(u), round(float(v), 2)] for u, v in zip(us, vs, strict=True)]
-        for us, vs in zip(units, values, strict=True)
+        for us, vs in zip(neurons, values, strict=True)
     ]
 
 
 @torch.no_grad()
-def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence[Rollout],
-         pushes: Mapping[str, torch.Tensor], reference: tuple[torch.Tensor, torch.Tensor],
+def read(model: M.Model, circuit: Circuit, neurons: np.ndarray, rollouts: Sequence[Rollout],
+         steers: Mapping[str, torch.Tensor], reference: tuple[torch.Tensor, torch.Tensor],
          rows: int) -> list[dict]:  # fmt: skip
-    """Each rollout read under its push, with the circuit's level at each token. An unpushed rollout also gets its
+    """Each rollout read under its steer, with the circuit's level at each token. An unsteered rollout also gets its
     reply's fluency from the same pass: its mean log-probability per token, NaN when empty."""
     mean, spread = (t.to(model.device) for t in reference)
 
-    def one(part: list[int], b: M.Batch, push: str) -> list[dict]:
+    def one(part: list[int], b: M.Batch, steer: str) -> list[dict]:
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         found: dict[str, list] = {"up": [], "down": [], "over_up": [], "over_down": []}
 
@@ -62,8 +62,8 @@ def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence
                     top = values.topk(TOP, dim=-1)
                     found[key].append((top.values, top.indices + site.start))
 
-        vector = pushes.get(push)
-        with M.acting(model, M.Way(push=vector)), monitor(model, circuit, units) as level:
+        vector = steers.get(steer)
+        with M.intervene(model, M.Intervention(steer=vector)), monitor(model, circuit, neurons) as level:
             with M.tap(model.sites, seen):
                 total, count = M.reply_logprobs(model, b)
             levels = level()
@@ -81,8 +81,8 @@ def read(model: M.Model, circuit: Circuit, units: np.ndarray, rollouts: Sequence
         return out
 
     got: list[dict] = [{} for _ in rollouts]
-    for key in dict.fromkeys(r.push for r in rollouts):
-        mine = [i for i, r in enumerate(rollouts) if r.push == key]
+    for key in dict.fromkeys(r.steer for r in rollouts):
+        mine = [i for i, r in enumerate(rollouts) if r.steer == key]
         for p, b in M.passes(model, [rollouts[i].head for i in mine], [rollouts[i].reply for i in mine], rows, TOKENS):
             part = [mine[j] for j in p]
             for i, row in zip(part, one(part, b, key), strict=True):
@@ -104,7 +104,7 @@ def pieces(model: M.Model, ids: Sequence[int], longest: int = 8) -> list[str]:
 
 
 def write(model: M.Model, name: str, rollouts: Sequence[Rollout], got: list[dict], where: Path) -> list[int]:
-    """Writes the rollouts read; returns every unit named."""
+    """Writes the rollouts read; returns every neuron named."""
     where.mkdir(parents=True, exist_ok=True)
     index, named = [], set()
     for first in range(0, len(rollouts), SHARD):
@@ -135,13 +135,13 @@ def write(model: M.Model, name: str, rollouts: Sequence[Rollout], got: list[dict
     return sorted(named)
 
 
-def labels(circuit: Circuit, units: list[int], where: Path) -> int:
-    """Neuron Lens's labels of both poles of the units, a file per layer; none for a model it has not labelled."""
+def labels(circuit: Circuit, neurons: list[int], where: Path) -> int:
+    """Neuron Lens's labels of both poles of the neurons, a file per layer; none for a model it has not labelled."""
     import pyarrow.parquet as pq
     from huggingface_hub import hf_hub_download
     from neuron_lens import arch
 
-    chosen = np.array(units, dtype=np.int64)
+    chosen = np.array(neurons, dtype=np.int64)
     by_layer: dict[int, dict] = {layer: {} for layer in range(int(circuit.layer.max()) + 1)}
     none = lambda v: None if isinstance(v, float) and v != v else v  # noqa: E731
     try:

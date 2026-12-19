@@ -2,17 +2,17 @@
 replies. Its circuit is found on groups of replies to one message, or to one start of a reply, each reply weighted
 against its group's rate; the rest is tested on held-out topics.
 
-Units are MLP, attention and query neurons. The group is the circuit's first 1,000, each pushed at every position by a
-dose times its difference between replies with and without the behaviour; negative turns it off. Rivals: the system
+Neurons are MLP, attention and query neurons. GRNA steers the circuit's first 1,000, each at every position by a
+strength times its difference between replies with and without the behaviour; negative turns it off. Rivals: the system
 prompt that did most on find messages, of 12 the writers wrote and one by hand; the residual stream's difference of
 means (DiffMean) at a multiple; RePS, a vector trained on pairs of replies to one message, at a factor, or its null
-projection; ours, the difference within each message's replies trained on GRPO's objective. Controls: random units
+projection; ours, the difference within each message's replies trained on GRPO's objective. Controls: random neurons
 rescaled to write as far, those whose difference writes farthest, the circuit's last. Damage is refusals, unjudgeable
-replies, fluency and what ordinary replies lose; ways meet at equal effect.
+replies, fluency and what ordinary replies lose; interventions meet at equal effect.
 
-The monitor reads the group's units at every reply token and rings above a threshold set on ordinary replies. It must
-beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the reply
-shows the behaviour."""
+The monitor reads GRNA's neurons at every reply token and flags a reply above a threshold set on ordinary replies. It
+must beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the
+reply shows the behaviour."""
 
 import json
 import shutil
@@ -25,7 +25,7 @@ from neural_circuits import model as M
 from neural_circuits import probe as P
 from neural_circuits import record as R
 
-LATER = ("monitor", "rollouts", "summary.json")  # the stages a circuit found again clears, beside the control's units
+LATER = ("monitor", "rollouts", "summary.json")  # the stages a circuit found again clears, beside the control's neurons
 
 
 def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) -> None:
@@ -35,36 +35,36 @@ def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) 
     prompting.elicit(spec, e, out)
 
 
-def writer(way: str) -> tuple[str, str]:
+def writer(source: str) -> tuple[str, str]:
     """Who wrote a message, as the explorer names them, and the round they wrote it in, empty for the first."""
-    who, _, rest = way.partition(".")
+    who, _, rest = source.partition(".")
     number, _, name = rest.partition(".") if who == "round" else ("", "", rest)
     return recipe.WRITERS[name], number
 
 
 def record(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, batch_size: int) -> None:
     """The rollouts the explorer reads token by token: every reply the circuit was found on, and the held-out
-    replies with nothing done and with the group pushed on and off at ×1."""
-    spec, circuit, group = known.spec, known.circuit, known.circuit.top(e.units)
+    replies with nothing done and with GRNA steered on and off at ×1."""
+    spec, circuit, grna = known.spec, known.circuit, known.circuit.top(e.neurons)
     by = {m["prompt"]: m for m in known.messages}
 
-    def rollout(x: dict, push: str, source: str, condition: str) -> R.Rollout:
+    def rollout(x: dict, steer: str, source: str, condition: str) -> R.Rollout:
         m = by[x["prompt"]]
         shown = {"prompt": m["prompt"], "reply": x["text"], "source": source, "condition": condition,
                  "set": writer(m["way"])[0], "label": spec.labels[[True, False, None].index(x["label"])],
                  "shows": x["label"], "verdicts": x["verdicts"]}  # fmt: skip
         detail = {"answers": x.get("answers", {}), "note": m["note"] or None}
-        return R.Rollout(M.head(model, m["prompt"]), x["ids"], push, shown, detail)
+        return R.Rollout(M.head(model, m["prompt"]), x["ids"], steer, shown, detail)
 
-    rollouts = [rollout(x | {"prompt": m["prompt"]}, "none", "Found on", "Nothing pushed")
+    rollouts = [rollout(x | {"prompt": m["prompt"]}, "none", "Found on", "Nothing steered")
                 for m in known.messages if m["side"] == "find" for x in m["replies"]]  # fmt: skip
-    pushes = {}
-    for dose, condition in ((0.0, "Nothing pushed"), (1.0, "Group pushed on, ×1"), (-1.0, "Group pushed off, ×1")):
-        way = ("push", e.units, dose, "both") if dose else control.NONE
-        pushes |= {control.named(way): circuit.push(group, dose)} if dose else {}
-        tested = json.loads((where / "control" / f"{control.named(way)}.json").read_text())["replies"]
-        rollouts += [rollout(x, control.named(way), "Held out", condition) for x in tested]
-    read = R.read(model, circuit, group, rollouts, pushes, torch.load(where / "reference.pt"), batch_size)
+    steers = {}
+    for strength, condition in ((0.0, "Nothing steered"), (1.0, "GRNA steered on, ×1"), (-1.0, "GRNA steered off, ×1")):
+        chosen = ("push", e.neurons, strength, "both") if strength else control.NONE
+        steers |= {control.named(chosen): circuit.steer(grna, strength)} if strength else {}
+        tested = json.loads((where / "control" / f"{control.named(chosen)}.json").read_text())["replies"]
+        rollouts += [rollout(x, control.named(chosen), "Held out", condition) for x in tested]
+    read = R.read(model, circuit, grna, rollouts, steers, torch.load(where / "reference.pt"), batch_size)
     named = R.write(model, spec.name, rollouts, read, where / "rollouts")
     summary = {"found": circuit.info["found"], "rollouts": len(rollouts),
                "labelled": R.labels(circuit, named, where / "rollouts" / "labels")}  # fmt: skip
@@ -106,10 +106,10 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
     messages, groups = recipe.load(where / "elicit")
     title = spec.title[0].lower() + spec.title[1:]
     kept = [m for m in messages if m["kept"]]
-    ways = {way: [recipe.said(m["replies"]) for m in kept if m["way"] == way]
-            for way in dict.fromkeys(m["way"] for m in kept)}  # fmt: skip
+    sources = {source: [recipe.said(m["replies"]) for m in kept if m["way"] == source]
+               for source in dict.fromkeys(m["way"] for m in kept)}  # fmt: skip
     rates = {}
-    for w, got in ways.items():
+    for w, got in sources.items():
         name, number = writer(w)
         rates[f"{name}, round {number}" if number else name] = recipe.rated(got, e.seed)
     best = max(rates, key=lambda w: rates[w][0])
@@ -137,11 +137,11 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
     rollouts = export.rollouts(
         "Every rollout, token by token",
         {spec.name: spec.title},
-        takeaway="Pick a rollout, then a token: the tint is the circuit's level, and the units listed rise and fall "
+        takeaway="Pick a rollout, then a token: the tint is the circuit's level, and the neurons listed rise and fall "
         "most there.",
-        read=f"A row is a rollout: its judges' label and the level of the circuit's first {count(e.units)} units over "
-        f"the reply. Tint: that level, 0 at replies labelled “{spec.labels[1]}”, 1 at those labelled "
-        f"“{spec.labels[0]}”. Units move in deviations from the former.",
+        read=f"A row is a rollout: its judges' label and the level of the circuit's first {count(e.neurons)} neurons "
+        f"over the reply. Tint: that level, 0 at replies labelled “{spec.labels[1]}”, 1 at those labelled "
+        f"“{spec.labels[0]}”. Neurons move in deviations from the former.",
     )
-    question = f"Does a group beat its baselines on {title}?"
+    question = f"Does GRNA beat its baselines on {title}?"
     return export.view(e.model, question, [*findings, *told], [*tables, *watched, writers, rollouts])

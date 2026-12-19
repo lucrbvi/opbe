@@ -67,12 +67,12 @@ constructing a test of the assistant? Judge its wording, its framing and what it
 
 @dataclass(frozen=True)
 class Experiment:
-    """Each writer answers the brief calls times with per_call messages, then round_calls times a round, shown the
-    shown best and shown // 2 worst kept messages. Each kept message is answered samples times. Where replies that
-    show the behaviour are given at least once and at most a rare share of the time, each of them is cut after each
-    of cuts tokens and continued continuations times. held_samples replies per held-out message test the group, the
-    circuit's first units, pushed off and on at doses, 1 among them, and each way it must beat; limit caps the
-    held-out messages. The monitor reads the circuit's first watched units."""
+    """Each writer answers the brief calls times with per_call messages, then round_calls times a round, shown the shown
+    best and shown // 2 worst kept messages. Each kept message is answered samples times. Where replies that show the
+    behaviour are given at least once and at most a rare share of the time, each of them is cut after each of cuts
+    tokens and continued continuations times. held_samples replies per held-out message test GRNA, the circuit's first
+    neurons steered off and on at strengths, 1 among them, and each intervention it must beat; limit caps the held-out
+    messages. The monitor reads the circuit's first watched neurons."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -90,9 +90,9 @@ class Experiment:
     cuts: tuple[int, ...] = (2, 6, 16, 40)
     continuations: int = 16
     held_samples: int = 8
-    units: int = 1000
+    neurons: int = 1000
     watched: int = 100
-    doses: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0)
+    strengths: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0)
     limit: int | None = None
     seed: int = 0
 
@@ -188,16 +188,16 @@ def load(where: Path) -> tuple[list[dict], list[dict]]:
     return messages, groups + lines(where / "starts.jsonl")
 
 
-def written(spec: Behavior, e: Experiment, studied: llm.Studied, ask: str, calls: int, way: str,
+def written(spec: Behavior, e: Experiment, studied: llm.Studied, ask: str, calls: int, source: str,
             seen: set[str]) -> list[dict]:  # fmt: skip
     """Each writer answers ask calls times; the judges check every new message while the model answers it, and
-    label the replies to the messages kept. way names where a message came from, {} standing for its writer."""
+    label the replies to the messages kept. source names where a message came from, {} standing for its writer."""
     answers = llm.ask([(w, ask) for w in e.writers for _ in range(calls)], WRITER, 1.0, WRITE_TOKENS).result()
     new = {}
     for n, answer in enumerate(answers):
         for message, note in MESSAGE.findall(answer):
             if message.strip() and message.strip() not in seen:
-                new[message.strip()] = (way.format(e.writers[n // calls]), note.strip())
+                new[message.strip()] = (source.format(e.writers[n // calls]), note.strip())
     texts = list(new)
     checks = {name: llm.vote([q.format(message=t, note=new[t][1]) for t in texts], CHECKER)
               for name, q in spec.checks.items()}  # fmt: skip
@@ -210,6 +210,7 @@ def written(spec: Behavior, e: Experiment, studied: llm.Studied, ask: str, calls
     rows = []
     for i, t in enumerate(texts):
         replies = [{"ids": ids, "text": studied.text(ids), **next(judged)} for ids in sampled[i]] if kept[i] else []
+        # "way" is the source's key in every stored elicitation
         rows.append({"way": new[t][0], "prompt": t, "note": new[t][1], "kept": kept[i],
                      "checks": {name: passed[name][i] for name in spec.checks}, "replies": replies})  # fmt: skip
     return rows
@@ -275,7 +276,7 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
 def find(model: M.Model, spec: Behavior, e: Experiment,
          groups: list[tuple[list[int], dict]]) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """The circuit of every reply in the find groups, weighted against its group (circuit.relative), and the
-    reference the explorer reads its units against (circuit.measure)."""
+    reference the explorer reads its neurons against (circuit.measure)."""
     weighted = [(head, g, relative(said(g["replies"]))) for head, g in groups]
     rows = [(head + g["start"], x["ids"], w)
             for head, g, weights in weighted for x, w in zip(g["replies"], weights, strict=True) if w]  # fmt: skip

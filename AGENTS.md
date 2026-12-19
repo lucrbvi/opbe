@@ -15,6 +15,15 @@ We took inspiration from the Assistant Axis and their "delta" of token activatio
 7. Use linters and other determenistic checks to know if the code is healthy and works fine. We do not want an endless list of tests. It is not reliable to let agents write such things due to cheating risks.
 8. When you create a git worktree (do not abuse of this feature please), please merge it into main when you're done but check and coordinate with the other agents that might be working on main to be sure to not break things.
 
+# Vocabulary
+
+Code, docstrings, commits, pages and chat all use the same words, and they are the field's words.
+
+1. Use the standard term when the literature has one: neuron (not unit), intervention, steer and steering strength (not push and dose), steering vector, a monitor flags (not rings), forward and reverse KL. Our method is GRNA, not "the group"; a group is only a group of replies to one message.
+2. Never invent a plain-English substitute for a standard term. A term the literature lacks is added to this list, with its definition, before it is used.
+3. Names already stored in data/ files (JSON keys, file names) stay as they are, so that old results still read.
+4. When explaining to the Human, define each term and say what a measure means before giving its numbers.
+
 # Explorer
 
 The explorer in web/ is how the Human reads results. Anyone should get an experiment's page in under a minute, without reading a paragraph.
@@ -25,5 +34,5 @@ The explorer in web/ is how the Human reads results. Anyone should get an experi
 4. The docstring only says what the experiment runs and why. Results never go in it: they go in `findings` and in the sections' `takeaway`.
 5. Every section has a `takeaway`: the one thing to see in it, in one sentence. Tables and bars also have a `read`: what a row, a column, a colour and a unit are. Title, takeaway and read must be enough to understand the figure.
 6. Choose the simplest form that shows the takeaway, and few sections. Bars to compare one number across rows, with its interval when there is one; a table only when each row holds several numbers. Leave out the numbers no takeaway needs.
-7. Labels are words a person says, in sentence case, never keys from the code (`rate_low`, `real_False`). A project term (a score like grad, a place like decision) appears only where the read or the method says what it is. Every column has its format: shares as percent, counts as count, measures as number with their unit and digits.
+7. Labels use the field's standard terms (see Vocabulary), in sentence case, never keys from the code (`rate_low`, `real_False`). A project term (a score like grad, a place like decision) appears only where the read or the method says what it is. Every column has its format: shares as percent, counts as count, measures as number with their unit and digits.
 8. `uv run python scripts/views.py <experiment>` refuses a view that breaks these rules. Then look at the page itself before saying it is done.

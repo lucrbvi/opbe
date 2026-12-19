@@ -1,10 +1,11 @@
-"""Says where a way of steering loses a model's own rare replies on PosteriorBench. For a few tasks of
-posteriorbench_qwen35_08b, the group and the trained vector are built again as its first replicate built them, at the
-strength its run chose, and natural replies showing the behaviour that no way was built from are read token by token,
-under the model left alone and under the way, by the benchmark's own pass. What the way adds to a reply's
-log-probability is split at the token that completes the behaviour: before it, at it, after it. The way is also
-drawn from, to see how often and where its own replies show the behaviour. The same with the way on the prompt's
-positions alone, on the reply's alone, and for the benchmark's instruction. A container a task.
+"""Says where a steering method loses a model's own rare replies on PosteriorBench. For a few tasks of
+posteriorbench_qwen35_08b, GRNA and the trained vector are built again as its first replicate built them, at the
+strength its run chose, and natural replies showing the behaviour that no intervention was built from are read token
+by token, under the model left alone and under the intervention, by the benchmark's own pass. What the intervention
+adds to a reply's log-probability is split at the token that completes the behaviour: before it, at it, after it. The
+intervention is also drawn from, to see how often and where its own replies show the behaviour. The same with the
+intervention on the prompt's positions alone, on the reply's alone, and for the benchmark's instruction. A container
+a task.
 
     uv run modal run scripts/posterior_tokens.py
 """
@@ -58,7 +59,8 @@ class Tokens:
         task = data.task(name)
         rule, prompt = parse_rule(task.rule), list(task.prompt_token_ids)
 
-        # the replies the run's first replicate built its ways from (posterior.run), then the next it did not read
+        # the replies the run's first replicate built its interventions from (posterior.run), then the next it did not
+        # read
         seed = 1_000_000 * ([t.task_id for t in data.tasks()].index(name) + 1)
         access = data.corpus(task, pb.Ledger())
         order = np.random.default_rng([seed, 1]).permutation(access.available)
@@ -81,15 +83,17 @@ class Tokens:
             places = [float(t) for t in map(completing, replies) if t is not None]
             return float(np.median(places)) if places else None
 
-        def read(head: list[int], way: M.Way | None, at: str) -> list[np.ndarray]:
-            """Each natural reply's tokens' log-probabilities after head, way acting on the positions at names."""
+        def read(head: list[int], intervention: M.Intervention | None, at: str) -> list[np.ndarray]:
+            """Each natural reply's tokens' log-probabilities after head, intervention acting on the positions at
+            names."""
             width = len(head) + max(map(len, natural))
             inside = (torch.arange(width, device="cuda") >= len(head)).expand(len(natural), -1)
-            with M.acting(model, way and dataclasses.replace(way, at=at), reply=inside):
+            with M.intervene(model, intervention and dataclasses.replace(intervention, at=at), reply=inside):
                 return [np.array(row) for row in original.token_logprobs(head, natural)]
 
         def split(base: list[np.ndarray], moved: list[np.ndarray]) -> dict:
-            """What a way adds to the natural replies' log-probability, in nats a reply, by where the tokens are."""
+            """What an intervention adds to the natural replies' log-probability, in nats a reply, by where the tokens
+            are."""
             keys = ("whole", "before", "at", "after", "tokens_before", "tokens_after", "share_of_tokens_made_likelier")
             parts: dict[str, list[float]] = {key: [] for key in keys}
             for b, m, reply in zip(base, moved, natural, strict=True):
@@ -104,9 +108,9 @@ class Tokens:
             return {"natural_replies_read": len(parts["whole"]),
                     **{key: round(float(np.mean(values)), 2) for key, values in parts.items() if values}}  # fmt: skip
 
-        def drawn(head: list[int], way: M.Way | None, at: str) -> dict:
-            """How often and where the replies drawn under a way show the behaviour."""
-            with M.acting(model, way and dataclasses.replace(way, at=at)):
+        def drawn(head: list[int], intervention: M.Intervention | None, at: str) -> dict:
+            """How often and where the replies drawn under an intervention show the behaviour."""
+            with M.intervene(model, intervention and dataclasses.replace(intervention, at=at)):
                 got = original.generate(head, DRAWN, seed=seed + 7, batch_size=DRAWN)
             showing = [r for r in got if rule(original.decode(r))]
             return {"drawn_hit_rate": round(len(showing) / DRAWN, 3),
@@ -125,13 +129,13 @@ class Tokens:
             strength = chosen[kind]["strength"]
             if strength is None:
                 continue
-            ways, _ = posterior.made(model, rows, kind, 1000, seed, HELD)
-            way = ways[posterior.STRENGTHS.index(strength)]
+            interventions, _ = posterior.made(model, rows, kind, 1000, seed, HELD)
+            intervention = interventions[posterior.STRENGTHS.index(strength)]
             in_run = chosen[kind]["result"]
             report[kind] = {"strength": strength, "run_hit_rate": round(in_run["native_hit_rate"], 3),
                             "run_forward_kl": round(in_run["capped_forward_kl"], 2)}  # fmt: skip
             for at in ("both", "prompt", "reply"):
-                report[kind][at] = {**split(base, read(prompt, way, at)), **drawn(prompt, way, at)}
+                report[kind][at] = {**split(base, read(prompt, intervention, at)), **drawn(prompt, intervention, at)}
         asked = list(original.render_prompt(task.prompt, system=instruction_for(task.behavior)))
         report["instruction"] = {**split(base, read(asked, None, "both")), **drawn(asked, None, "both")}
         return report

@@ -1,7 +1,7 @@
-"""A unit is one coordinate the model computes and Neuron Lens reads as a neuron: an input coordinate of a projection
+"""A neuron is one coordinate the model computes that Neuron Lens reads as one: an input coordinate of a projection
 that writes to the residual, an MLP neuron (down projection) or an attention neuron (output projection of a gated
 mixer); or a query neuron of a Gated DeltaNet layer, one channel of its keys (kind key) or of its queries (kind
-query), read after its convolution and SiLU, before the L2 norm. The whole model is one flat vector of units, layer by
+query), read after its convolution and SiLU, before the L2 norm. The whole model is one flat vector of neurons, layer by
 layer, in the order a layer computes them: queries, keys, attention neurons, MLP neurons."""
 
 import logging
@@ -20,13 +20,13 @@ LOGIT_TOKENS = 4096  # reply positions whose float32 logits are held at once: 4 
 PASS_TOKENS = 16384  # tokens of a forward pass without gradient, once padded
 
 
-WRITERS = ("attn", "mlp")  # the kinds whose units are the input of a projection that writes to the residual
+WRITERS = ("attn", "mlp")  # the kinds whose neurons are the input of a projection that writes to the residual
 QUERIES = ("query", "key")  # a Gated DeltaNet's query neurons, its convolution's output channels
 
 
 @dataclass(frozen=True, eq=False)
 class Site:
-    """A layer's units of one kind. module is the projection whose input they are, or for queries and keys the Gated
+    """A layer's neurons of one kind. module is the projection whose input they are, or for queries and keys the Gated
     DeltaNet mixer, whose convolution's output holds them from channel offset on."""
 
     layer: int
@@ -49,7 +49,7 @@ class Model:
     sites: list[Site]
 
     @property
-    def n_units(self) -> int:
+    def n_neurons(self) -> int:
         return self.sites[-1].span.stop
 
     @property
@@ -219,13 +219,14 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 
 
 @dataclass(frozen=True, eq=False)
-class Way:
-    """A way of acting on the model while it runs. push [units] is added to the units; with rows, push is [n, units]
-    and row i of the batch gets push[rows[i]]. vector (w) is added to the residual stream after a layer, a tensor of
-    [hidden] or of [batch, 1, hidden]; null removes w's part from it there, where that part is positive: RePS's null
-    projection. at names the positions those three act on: prompt, reply or both. system is a system prompt."""
+class Intervention:
+    """An intervention on the model while it runs. steer [neurons] is added to the neurons; with rows, steer is [n,
+    neurons] and row i of the batch gets steer[rows[i]]. vector (w) is added to the residual stream after a layer, a
+    tensor of [hidden] or of [batch, 1, hidden]; null removes w's part from it there, where that part is positive:
+    RePS's null projection. at names the positions those three act on: prompt, reply or both. system is a system
+    prompt."""
 
-    push: torch.Tensor | None = None
+    steer: torch.Tensor | None = None
     rows: Sequence[int] | None = None
     vector: tuple[int, torch.Tensor] | None = None
     null: tuple[int, torch.Tensor] | None = None
@@ -234,26 +235,26 @@ class Way:
 
 
 @contextmanager
-def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> Generator[None]:
-    """way's push and vector on every pass inside. reply [batch, position] flags the positions that hold
+def intervene(model: Model, intervention: Intervention | None, reply: torch.Tensor | None = None) -> Generator[None]:
+    """intervention's steer and vector on every pass inside. reply [batch, position] flags the positions that hold
     a reply's tokens, in a pass over whole replies; without it the passes are a generation's: the first holds the
     prompts and each later one a single reply token."""
-    way = way or Way()
+    intervention = intervention or Intervention()
 
     def placed(x: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
-        if way.at == "both":
+        if intervention.at == "both":
             return new
         inside = reply if reply is not None else torch.full(x.shape[:2], x.shape[1] == 1, device=x.device)
-        return torch.where((inside if way.at == "reply" else ~inside)[..., None], new, x)
+        return torch.where((inside if intervention.at == "reply" else ~inside)[..., None], new, x)
 
     parts = {}
-    if way.push is not None:
-        parts = {s.start: way.push[..., s.span].to(model.device, model.dtype) for s in model.sites}
-        if way.rows is not None:
-            pick = torch.as_tensor(list(way.rows), device=model.device)
-            parts = {start: push[pick][:, None] for start, push in parts.items()}
+    if intervention.steer is not None:
+        parts = {s.start: intervention.steer[..., s.span].to(model.device, model.dtype) for s in model.sites}
+        if intervention.rows is not None:
+            pick = torch.as_tensor(list(intervention.rows), device=model.device)
+            parts = {start: steer[pick][:, None] for start, steer in parts.items()}
 
-    def units(site: Site, x: torch.Tensor) -> torch.Tensor:
+    def neurons(site: Site, x: torch.Tensor) -> torch.Tensor:
         return placed(x, x + parts[site.start])
 
     def stream(change: Callable[[torch.Tensor], torch.Tensor]):
@@ -273,36 +274,36 @@ def acting(model: Model, way: Way | None, reply: torch.Tensor | None = None) -> 
         return change
 
     layers, hooks = model.stack.layers, []
-    if way.vector is not None:
-        layer, vector = way.vector
+    if intervention.vector is not None:
+        layer, vector = intervention.vector
         hooks.append(layers[layer].register_forward_hook(stream(lambda x: x + vector.to(x.device, x.dtype))))
-    if way.null is not None:
-        hooks.append(layers[way.null[0]].register_forward_hook(stream(nulled(way.null[1]))))
+    if intervention.null is not None:
+        hooks.append(layers[intervention.null[0]].register_forward_hook(stream(nulled(intervention.null[1]))))
     try:
-        with tap([s for s in model.sites if s.start in parts and bool(parts[s.start].any())], units):
+        with tap([s for s in model.sites if s.start in parts and bool(parts[s.start].any())], neurons):
             yield
     finally:
         for hook in hooks:
             hook.remove()
 
 
-def like(model: Model, push: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    """push rescaled site by site so that it writes to the residual as far as target does; at queries and keys, which
+def like(model: Model, steer: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """steer rescaled site by site so that it writes to the residual as far as target does; at queries and keys, which
     write to no projection, so that it is as long as target there."""
 
     def size(s: Site, x: torch.Tensor) -> float:
         x = x[s.span].to(model.device, torch.float32)
         return float((s.module.weight.float() @ x).norm() if s.kind in WRITERS else x.norm())
 
-    out = push.clone().float()
+    out = steer.clone().float()
     for s in model.sites:
-        have, want = size(s, push), size(s, target)
+        have, want = size(s, steer), size(s, target)
         out[s.span] *= want / have if have > 0 else 0.0
     return out
 
 
 def norms(model: Model) -> np.ndarray:
-    """[units] how far each unit writes to the residual per unit of its activation: the norm of its column in its
+    """[neurons] how far each neuron writes to the residual per unit of its activation: the norm of its column in its
     site's projection; 0 at queries and keys, which write to none."""
     return torch.cat([s.module.weight.float().norm(dim=0).cpu() if s.kind in WRITERS else torch.zeros(s.width)
                       for s in model.sites]).numpy()  # fmt: skip
@@ -390,22 +391,22 @@ def fluency(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequ
 
 @torch.no_grad()
 def generate(model: Model, heads: Sequence[Sequence[int]], max_new_tokens: int, rows: int,
-             pushes: Sequence[torch.Tensor | None] | None = None,
+             steers: Sequence[torch.Tensor | None] | None = None,
              temperature: float = 0.0) -> Iterator[tuple[list[int], list[list[int]]]]:  # fmt: skip
-    """Yields, batch by batch, head indices and their replies' tokens, head i pushed by pushes[i] if given. Heads
-    that share a push should share the tensor, stacked once per batch."""
+    """Yields, batch by batch, head indices and their replies' tokens, head i steered by steers[i] if given.
+    Heads that share a steer should share the tensor, stacked once per batch."""
     stop = model.lm.generation_config.eos_token_id
     ends = set(stop if isinstance(stop, list) else [stop]) | {model.tok.pad_token_id}
     for chunk in batched(sorted(range(len(heads)), key=lambda i: -len(heads[i])), rows):
-        taken = [pushes[i] if pushes is not None else None for i in chunk]
+        taken = [steers[i] if steers is not None else None for i in chunk]
         distinct = list({id(p): p for p in taken if p is not None}.values())
-        way = None
+        intervention = None
         if distinct:
             index = {id(p): n for n, p in enumerate(distinct)}
             table = torch.stack([*distinct, torch.zeros_like(distinct[0])])
-            way = Way(push=table, rows=[len(distinct) if p is None else index[id(p)] for p in taken])
+            intervention = Intervention(steer=table, rows=[len(distinct) if p is None else index[id(p)] for p in taken])
         b = batch(model, [heads[i] for i in chunk])
-        with acting(model, way):
+        with intervene(model, intervention):
             out = model.lm.generate(input_ids=b.ids, attention_mask=b.mask, max_new_tokens=max_new_tokens,
                                     do_sample=temperature > 0, temperature=temperature or None, top_p=None,
                                     top_k=None, pad_token_id=model.tok.pad_token_id)  # fmt: skip

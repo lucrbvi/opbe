@@ -1,4 +1,4 @@
-"""The system prompt a behaviour's group must beat, in each sense: prompting is the strongest way to steer a model that
+"""The system prompt GRNA must beat on a behaviour, in each sense: prompting is the strongest way to steer a model that
 AxBench and RePS (Wu et al. 2025) found. Each writer writes CANDIDATES system prompts for each sense in one call,
 beside the behaviour's own; the model studied answers SAMPLES times TESTED messages of the find topics under each, on
 Tinker, and the judges label the replies. The prompt kept in a sense is the one whose replies show the behaviour least

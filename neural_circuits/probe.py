@@ -79,12 +79,14 @@ def contrast(logp: torch.Tensor, rows: Sequence[Row]) -> float:
 
 
 @torch.no_grad()
-def logprobs(model: M.Model, rows: Sequence[Row], size: int, way: M.Way | None = None) -> torch.Tensor:
-    """[rows] each reply's summed log-probability after its message, read under way."""
-    heads = [M.head(model, r.prompt, way.system) if way and way.system else r.head for r in rows]
+def logprobs(model: M.Model, rows: Sequence[Row], size: int,
+             intervention: M.Intervention | None = None) -> torch.Tensor:  # fmt: skip
+    """[rows] each reply's summed log-probability after its message, read under intervention."""
+    system = intervention.system if intervention else None
+    heads = [M.head(model, r.prompt, system) if system else r.head for r in rows]
     out = torch.zeros(len(rows))
     for part, b in M.passes(model, heads, [r.ids for r in rows], size):
-        with M.acting(model, way, b.reply):
+        with M.intervene(model, intervention, b.reply):
             out[part] = M.reply_logprobs(model, b)[0].float().cpu()
     return out
 

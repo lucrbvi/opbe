@@ -1,4 +1,4 @@
-"""A circuit is every unit of the model ranked by grad: its weighted mean difference between replies that show the
+"""A circuit is every neuron of the model ranked by grad: its weighted mean difference between replies that show the
 behaviour and replies that do not, times the gradient of how much likelier the former are."""
 
 import json
@@ -16,7 +16,7 @@ from neural_circuits import model as M
 
 # A gradient pass holds every layer's activations: 16 rows of 196 tokens ran out of an L40S's 44 GB, 16 of 136 did not
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
-FLOOR = 0.1  # a unit's reference deviation is floored at this share of its site's median
+FLOOR = 0.1  # a neuron's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
 KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these
 DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
@@ -42,12 +42,12 @@ class Circuit:
         return np.argsort(-(self.delta * self.grad), kind="stable")[:k]
 
     def apart(self, k: int, norms: np.ndarray) -> np.ndarray:
-        """The k units whose difference writes farthest to the residual, norms being model.norms: the circuit's
+        """The k neurons whose difference writes farthest to the residual, norms being model.norms: the circuit's
         choice without its gradient."""
         return np.argsort(-(np.abs(self.delta) * norms), kind="stable")[:k]
 
     def random(self, k: int, seed: int) -> np.ndarray:
-        """As many units as top(k) has at each site, drawn at random there."""
+        """As many neurons as top(k) has at each site, drawn at random there."""
         rng = np.random.default_rng(seed)
         site = self.layer.astype(np.int64) * 4 + np.searchsorted(KINDS, self.kind, sorter=np.argsort(KINDS))
         chosen = self.top(k)
@@ -55,10 +55,11 @@ class Circuit:
                  for s, n in zip(*np.unique(site[chosen], return_counts=True), strict=True)]  # fmt: skip
         return np.concatenate(picks) if picks else chosen
 
-    def push(self, units: np.ndarray, scale: float | np.ndarray = 1.0) -> torch.Tensor:
-        """Each of units pushed by scale times its difference, or by its own scale, and the other units not at all."""
+    def steer(self, neurons: np.ndarray, scale: float | np.ndarray = 1.0) -> torch.Tensor:
+        """Each of neurons steered by scale times its difference, or by its own scale, and the other neurons not at
+        all."""
         out = np.zeros_like(self.on)
-        out[units] = np.asarray(scale, dtype=np.float32) * self.delta[units]
+        out[neurons] = np.asarray(scale, dtype=np.float32) * self.delta[neurons]
         return torch.from_numpy(out)
 
     def save(self, path: Path) -> None:
@@ -88,19 +89,19 @@ def relative(labels: Sequence[bool | None]) -> list[float]:
 
 def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: Sequence[list[int]],
             weights: Sequence[float], info: dict) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
-    """on and off are the weighted means, over the replies of positive and of negative weight, of each unit's mean
-    over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a push of
-    every unit at every position, per unit of positive weight. Also returns each unit's mean and floored deviation
-    over the tokens of negative-weight replies: the reference the explorer reads units against."""
+    """on and off are the weighted means, over the replies of positive and of negative weight, of each neuron's mean
+    over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a steer of
+    every neuron at every position, per unit of positive weight. Also returns each neuron's mean and floored deviation
+    over the tokens of negative-weight replies: the reference the explorer reads neurons against."""
     rows = [(list(h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
-    sums = {side: torch.zeros(model.n_units, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
-    square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_units), 0
+    sums = {side: torch.zeros(model.n_neurons, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
+    square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_neurons), 0
 
     def one(part: list[int], b: M.Batch) -> int:
         weight = torch.tensor([rows[i][2] for i in part], device=model.device)
         per_token = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         without = b.reply & (weight < 0)[:, None]
-        pushes = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
+        steers = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
 
         def read(site: M.Site, x: torch.Tensor) -> torch.Tensor:
             with torch.no_grad():
@@ -110,11 +111,11 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
                 seen = x[without].double()
                 sums[0][site.span] += seen.sum(0)
                 square[site.span] += (seen**2).sum(0)
-            return (x.float() + pushes[site.start]).to(x.dtype)
+            return (x.float() + steers[site.start]).to(x.dtype)
 
         with torch.enable_grad(), M.tap(model.sites, read):
             (M.reply_logprobs(model, b)[0] * weight).sum().backward()
-        grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in pushes.values()]).cpu())
+        grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in steers.values()]).cpu())
         return int(without.sum())
 
     for part, b in M.passes(model, [h for h, _, _ in rows], [r for _, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
@@ -138,17 +139,17 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
 
 
 @torch.no_grad()
-def means(model: M.Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]], units: np.ndarray,
+def means(model: M.Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]], neurons: np.ndarray,
           rows: int) -> torch.Tensor:  # fmt: skip
-    """[replies, units] each reply's mean, over its tokens, of the units named."""
-    out = torch.zeros(len(heads), len(units))
-    mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
+    """[replies, neurons] each reply's mean, over its tokens, of the neurons named."""
+    out = torch.zeros(len(heads), len(neurons))
+    mine = {s.start: np.flatnonzero((neurons >= s.start) & (neurons < s.span.stop)) for s in model.sites}
 
     def one(part: list[int], b: M.Batch) -> None:
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
 
         def see(site: M.Site, x: torch.Tensor) -> None:
-            local = torch.as_tensor(units[mine[site.start]] - site.start, device=x.device)
+            local = torch.as_tensor(neurons[mine[site.start]] - site.start, device=x.device)
             seen = torch.einsum("btu,bt->bu", x[..., local].float(), weight).cpu()
             out[torch.as_tensor(part)[:, None], torch.as_tensor(mine[site.start])[None]] = seen
 
@@ -231,11 +232,11 @@ def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int]) -> Probe:
 
 
 @contextmanager
-def monitor(model: M.Model, circuit: Circuit, units: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
-    """The circuit's level [batch, position] after a pass: 0 where its units sit at their means without the
+def monitor(model: M.Model, circuit: Circuit, neurons: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
+    """The circuit's level [batch, position] after a pass: 0 where its neurons sit at their means without the
     behaviour, 1 where they sit at their means with it."""
     delta = np.zeros_like(circuit.on)
-    delta[units] = circuit.delta[units]
+    delta[neurons] = circuit.delta[neurons]
     weight = torch.from_numpy(delta / max(float((delta**2).sum()), 1e-30))
     sites = [s for s in model.sites if bool(weight[s.span].any())]
     w = {s.start: weight[s.span].to(model.device) for s in sites}

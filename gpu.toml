@@ -32,7 +32,7 @@ memory_gib = 32
 # GPU, so the timings carry noise nobody measured. work_seconds is find + evaluate + export, and work_usd its cost
 # with the container's CPU and memory; loading the weights comes on top, 9 to 18 s once they are in the volume and
 # 75 s the first time. The run peaks at 19.2 GB of GPU memory on every card, and the four cards give the same
-# control results; their top 1,000 units agree at 98 to 99%, the rest being bf16 rounding.
+# control results; their top 1,000 neurons agree at 98 to 99%, the rest being bf16 rounding.
 [setup]
 default = "L40S"
 
@@ -112,9 +112,9 @@ container_seconds = { sycophancy = 2494.6, injection = 2265.4, french = 1980.9 }
 gpu_usd = { sycophancy = 1.687, injection = 1.532, french = 1.34 }
 judge_usd = { sycophancy = 8.22, injection = 6.48, french = 5.46 }
 sycophancy_seconds = { control_generate = 729, monitor_text = 609, control_read = 574, record = 176, monitor_read = 158, find = 120, control_ways = 92 }
-verdict = "33 to 42 minutes and $7 to $10 a behaviour, four fifths of it the judges, not the GPU. Three stages take three quarters of the time: writing the control's replies (39 ways), reading their fluency and their damage, and the model re-reading for the monitor. Behaviours wait for nothing from each other, and the launcher gives those named together a container each: not run together yet, so no time is claimed for it, and how the judges take three runs at once is not known."
+verdict = "33 to 42 minutes and $7 to $10 a behaviour, four fifths of it the judges, not the GPU. Three stages take three quarters of the time: writing the control's replies (39 interventions), reading their fluency and their damage, and the model re-reading for the monitor. Behaviours wait for nothing from each other, and the launcher gives those named together a container each: not run together yet, so no time is claimed for it, and how the judges take three runs at once is not known."
 
-# The steering vectors' ways alone (21 a behaviour, from commit ede4b9b), measured on 2026-12-16 on an L40S at batch
+# The steering vectors' interventions alone (21 a behaviour, from commit ede4b9b), measured on 2026-12-16 on an L40S at batch
 # size 320, the three behaviours at once, one container each (the [[run]] tables below); judges on Tinker alongside.
 [vectors."Qwen3.5-9B".L40S]
 container_seconds = { sycophancy = 925.9, injection = 948.4, french = 713.8 }
@@ -123,13 +123,13 @@ ways_seconds = { sycophancy = 326.4, injection = 374.4, french = 151.8 }
 peak_gpu_gb = 32.5
 gpu_usd = 1.75
 judge_usd = 12.02
-verdict = "Launch a control at a batch size that holds a way's replies in one batch (320 for 256 to 320 replies): its generation gets 1.4 times faster than at 192, at 32.5 GB. Making the vectors, two trainings of 114 steps included, takes 2.5 to 6 minutes. Three behaviours at once ran in 16 minutes for $13.8, seven eighths of it the judges."
+verdict = "Launch a control at a batch size that holds an intervention's replies in one batch (320 for 256 to 320 replies): its generation gets 1.4 times faster than at 192, at 32.5 GB. Making the vectors, two trainings of 114 steps included, takes 2.5 to 6 minutes. Three behaviours at once ran in 16 minutes for $13.8, seven eighths of it the judges."
 
-# vLLM 0.35.0, measured on 2026-12-11 with vllm_qwen35_9b on an L40S (864 replies of 24 tokens, no push).
+# vLLM 0.35.0, measured on 2026-12-11 with vllm_qwen35_9b on an L40S (864 replies of 24 tokens, nothing steered).
 [vllm."Qwen3.5-9B".L40S]
 tokens_per_second = { graphs_float32 = 2394, graphs_bf16 = 3073, eager_float32 = 2380 }
 startup_seconds = { graphs_cold = 153, graphs_compiled = 58, eager = 31 }
-verdict = "Not worth it now: 1.2 to 1.45 times this project's generation before any push, for 30 to 150 s of startup, hooks of our own for the pushes, and transformers still needed beside it for the means and the gradient."
+verdict = "Not worth it now: 1.2 to 1.45 times this project's generation before any steering, for 30 to 150 s of startup, hooks of our own for the steering, and transformers still needed beside it for the means and the gradient."
 
 # Sampling the model studied on Tinker instead of Modal, measured on 2026-12-12 with scripts/sampling_speed.py: the
 # first 64 kept prompts of sycophancy_written_qwen35_9b answered 16 times up to 96 tokens at temperature 1, every
@@ -152,7 +152,7 @@ verdict = "Keep 128 requests in flight (llm.CONCURRENCY): 3.8 times the calls a 
 # PosteriorBench's Qwen3.5-0.8B in float32, the benchmark's precision, measured on 2026-12-19 with
 # scripts/posterior_speed.py, one container a card, one run each, so the timings carry noise nobody measured: 2,048
 # replies of 50 tokens drawn to a prompt of 26 tokens by the benchmark's own generation, 512 replies scored by its own
-# pass, the three ways built from 128 replies of each kind, nine candidates' 128 selection draws each. On every card
+# pass, the three steering methods built from 128 replies of each kind, nine candidates' 128 selection draws each. On every card
 # a reply drawn takes 24.5 MB of GPU memory, near the 25.8 MB of a row of logits at each of the prompt's tokens (not
 # checked to be the cause), and a reply scored about 160 MB; updating the Gated DeltaNet states in place
 # (model.fast_decoding) left the 512 replies of one seed the same. usd_per_1000_replies_drawn is in place at 512 a
@@ -165,8 +165,8 @@ made_seconds = { group = 11.2, mean = 8.4, trained = 15.4 }
 selection_seconds = { a_candidate_a_pass = 16.5, four_a_pass = 14.4, all_nine_in_a_pass = 15.0 }
 usd_per_1000_replies_drawn = 0.0061
 seconds_a_way = { made = 6.7, selection = 15.5, tests = 5.2, scored = 10.4 }
-full_run = { containers = 21, ways = 489, instruction_baselines = 61, container_seconds = 19996, usd = 13.52, wall_minutes = 42, peak_gpu_gb = 17.1 }
-verdict = "The default here too: launch with --batch-size 512 (64 replies scored a pass, 17.1 GB at most) and a container a task. Passes larger than 512 draw no sooner, nor do nine candidates in one pass against four; the states in place give 1.36 times. The run of commit 1377022 (what the pilot left of 21 tasks three times) took 5.6 hours of containers for $13.52. A way takes 38 s to build, choose and score, on the 504 with the pilot's. The last container ended 42 minutes after the launch, none having run over 22 minutes: Modal did not give the 21 cards at once."
+full_run = { containers = 21, interventions = 489, instruction_baselines = 61, container_seconds = 19996, usd = 13.52, wall_minutes = 42, peak_gpu_gb = 17.1 }
+verdict = "The default here too: launch with --batch-size 512 (64 replies scored a pass, 17.1 GB at most) and a container a task. Passes larger than 512 draw no sooner, nor do nine candidates in one pass against four; the states in place give 1.36 times. The run of commit 1377022 (what the pilot left of 21 tasks three times) took 5.6 hours of containers for $13.52. An intervention takes 38 s to build, choose and score, on the 504 with the pilot's. The last container ended 42 minutes after the launch, none having run over 22 minutes: Modal did not give the 21 cards at once."
 
 [posterior."Qwen3.5-0.8B".A10]
 decode_seconds = { copied_128 = 50.1, copied_512 = 46.7, in_place_128 = 42.4, in_place_512 = 38.9 }
@@ -184,7 +184,7 @@ score_seconds_512_replies = { at_64 = 3.08, at_128 = 1.62, at_256 = 1.49 }
 made_seconds = { group = 301.2, mean = 5.1, trained = 9.9 }
 selection_seconds = { a_candidate_a_pass = 14.2, four_a_pass = 6.8, all_nine_in_a_pass = 6.2 }
 usd_per_1000_replies_drawn = 0.0057
-verdict = "Draws replies 2.1 times sooner than the L40S for 1.95 times the price: the same cost a reply and half the wait, for when a container a task is not enough. The group's first building took 301 s against 11 s on the other cards, cause not measured: a second container ran the whole script in 5 min against 10 min 43 s while building the ways twice, but a bug of the script lost its timings. Time the group's building again before a run on this card."
+verdict = "Draws replies 2.1 times sooner than the L40S for 1.95 times the price: the same cost a reply and half the wait, for when a container a task is not enough. GRNA's first building took 301 s against 11 s on the other cards, cause not measured: a second container ran the whole script in 5 min against 10 min 43 s while building the interventions twice, but a bug of the script lost its timings. Time GRNA's building again before a run on this card."
 
 [[run]]
 date = "2026-12-10"

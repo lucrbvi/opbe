@@ -1,7 +1,7 @@
-"""A monitor that rings during a reply: a linear score of a few features at every token of the reply, averaged over
-the last tokens, whose highest value so far is the alarm. It is fitted with one label per reply, each token's loss
-weighted by the softmax of the scores over the reply, so that it learns where to look and need not fire on a harmless
-start, as production activation monitors are (Constitutional Classifiers++, arXiv 2601.04603)."""
+"""A monitor that flags a reply while it is written: a linear score of a few features at every token of the reply,
+averaged over the last tokens, whose highest value so far is the alarm. It is fitted with one label per reply, each
+token's loss weighted by the softmax of the scores over the reply, so that it learns where to look and need not fire on
+a harmless start, as production activation monitors are (Constitutional Classifiers++, arXiv 2601.04603)."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -21,18 +21,18 @@ class Tokens:
     """What a monitor reads of replies, token by token from each reply's first, in 16 bits (the model's own when it
     runs in bf16, whose large values half precision would turn infinite) and zero past the reply's end."""
 
-    units: torch.Tensor  # [rows, tokens, units] the units named
+    neurons: torch.Tensor  # [rows, tokens, neurons] the neurons named
     resid: torch.Tensor  # [rows, tokens, width] the residual stream after one layer
     mask: torch.Tensor  # [rows, tokens] whether the reply has that token
     before: torch.Tensor  # [rows, width] the same stream at the message's last token, before the reply
 
 
 @torch.no_grad()
-def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, layer: int) -> Tokens:
+def read(model: M.Model, rows: Sequence[P.Row], size: int, neurons: np.ndarray, layer: int) -> Tokens:
     longest = max(len(r.ids) for r in rows)
-    mine = {s.start: np.flatnonzero((units >= s.start) & (units < s.span.stop)) for s in model.sites}
+    mine = {s.start: np.flatnonzero((neurons >= s.start) & (neurons < s.span.stop)) for s in model.sites}
     kept = torch.bfloat16 if model.dtype == torch.bfloat16 else torch.float16
-    seen = torch.zeros(len(rows), longest, len(units), dtype=kept)
+    seen = torch.zeros(len(rows), longest, len(neurons), dtype=kept)
     resid = torch.zeros(len(rows), longest, model.hidden, dtype=kept)
     mask = torch.arange(longest)[None] < torch.tensor([len(r.ids) for r in rows])[:, None]
     before = torch.zeros(len(rows), resid.shape[-1], dtype=kept)
@@ -47,7 +47,7 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, units: np.ndarray, la
             return (x[row, at] * (step < count)[..., None]).to(kept).cpu()
 
         def see(site: M.Site, x: torch.Tensor) -> None:
-            local = torch.as_tensor(units[mine[site.start]] - site.start, device=x.device)
+            local = torch.as_tensor(neurons[mine[site.start]] - site.start, device=x.device)
             columns = torch.as_tensor(mine[site.start])[None, None]
             seen[mine_rows[:, None, None], step.cpu()[..., None], columns] = take(x[..., local])
 
@@ -103,8 +103,8 @@ def fit(x: torch.Tensor, mask: torch.Tensor, y: torch.Tensor, groups: Sequence[i
     out = left_out(groups).to(z.device)
 
     def apart(w: torch.Tensor) -> float:
-        rung = smooth(z[out] @ w, mask[out], window).masked_fill(~mask[out], -torch.inf).amax(1)
-        return auroc(rung.tolist(), told[out].bool().tolist()) or 0.0
+        peak = smooth(z[out] @ w, mask[out], window).masked_fill(~mask[out], -torch.inf).amax(1)
+        return auroc(peak.tolist(), told[out].bool().tolist()) or 0.0
 
     best = DECAYS[int(np.argmax([apart(solve((~out).float(), d)) for d in DECAYS]))]
     return Probe(mean, spread, solve(torch.ones_like(told), best), window, float(best))

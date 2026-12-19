@@ -66,18 +66,18 @@ def measure(experiment: str, batch_size: int) -> dict:
         torch.cuda.synchronize()
         return out, round(time.perf_counter() - started, 2)
 
-    seconds: dict = {way: {"decode": [], "read": []} for way in kernels}
+    seconds: dict = {kernel: {"decode": [], "read": []} for kernel in kernels}
     got: dict = {}
     for n in range(1 + ROUNDS):  # the first round compiles and tunes the kernels, and is not timed
-        for way, functions in kernels.items():
+        for kernel, functions in kernels.items():
             for name, f in functions.items():
                 setattr(qwen, name, f)
             written, took = timed(decode)
             logp, reading = timed(lambda: read(batch_size))
             if n:
-                seconds[way]["decode"].append(took)
-                seconds[way]["read"].append(reading)
-            got[way] = (written, logp)
+                seconds[kernel]["decode"].append(took)
+                seconds[kernel]["read"].append(reading)
+            got[kernel] = (written, logp)
     # the reference code at half the batch size: what rounding alone moves
     halved, rewritten = read(batch_size // 2), decode(batch_size // 2)
     tokens = sum(len(ids) for ids in got["compiled"][0])
@@ -88,7 +88,7 @@ def measure(experiment: str, batch_size: int) -> dict:
     return {
         "device": torch.cuda.get_device_name(0), "replies": len(rows), "tokens_decoded": tokens,
         "batch_size": batch_size, "seconds": seconds,
-        "tokens_per_second": {way: round(tokens / min(s["decode"])) for way, s in seconds.items()},
+        "tokens_per_second": {kernel: round(tokens / min(s["decode"])) for kernel, s in seconds.items()},
         "same_greedy_replies": round(same / len(rows), 3),
         "same_greedy_replies_by_batch_size": round(alike / len(rows), 3),
         "nats_per_token_apart": {"mean": float(apart.mean()), "max": float(apart.max())},

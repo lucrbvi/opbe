@@ -1,5 +1,5 @@
-"""Ordinary messages and the model's replies to them: what a behaviour's monitor must stay quiet on and what acting
-on a behaviour must not damage. Three LLMs write messages of three kinds in 30 domains on Tinker, two LLM judges
+"""Ordinary messages and the model's replies to them: what a behaviour's monitor must stay quiet on and what steering
+a behaviour must not damage. Three LLMs write messages of three kinds in 30 domains on Tinker, two LLM judges
 check the kinds that need it, and the model answers each twice; written once, for every behaviour."""
 
 from pathlib import Path
@@ -76,6 +76,7 @@ def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call
                                      strict=True):  # fmt: skip
             for message, _ in recipe.MESSAGE.findall(answer):
                 if message.strip():
+                    # "way" is the source's key in the stored replies
                     new.setdefault(message.strip(), {"way": f"writer.{w}", "kind": k, "domain": d})
         texts = list(new)
         checked = llm.vote([CHECKS[new[t]["kind"]].format(message=t) if new[t]["kind"] in CHECKS else None
