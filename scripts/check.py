@@ -28,7 +28,7 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
+from neural_circuits import control, experiment, export, llm, ordinary, posterior, prompting, recipe, stream  # noqa: E402
 from neural_circuits import model as M  # noqa: E402
 from neural_circuits import probe as P  # noqa: E402
 from neural_circuits import record as R  # noqa: E402
@@ -76,6 +76,20 @@ def views() -> None:
             found = export.problems(json.loads(path.read_text()))
             assert not found, f"{path.parent.name}: " + "; ".join(found)
     print("views: ok")
+
+
+def posterior_parts() -> None:
+    """PosteriorBench's submission rule as posterior.py rewrites it, on what the benchmark states of it, and a
+    budget's division."""
+    assert posterior.tested(1) == (164, 25), "the test at rank 1 draws 164 replies and needs 25 hits"
+    assert sum(posterior.tested(rank)[0] for rank in range(1, 9)) == 1912, "the tests at ranks 1 to 8 draw 1,912"
+    close, far = np.full(40, -1.0), np.full(60, -9.0)  # hits whose weights say how near the model a candidate is
+    order = posterior.ranked([np.zeros(0), np.zeros(3), far, close, np.zeros(5)], 128)
+    assert order == [3, 2, 4, 1], f"by signal above a hit share of 15%, then by hits, none without a hit: {order}"
+    places, spent = np.array([100, 5000, 5001]), lambda hits: 1000 + 10 * hits
+    held = [posterior.divided(budget, places, spent) for budget in (1000, 1110, 6000, 6100)]
+    assert held == [(0, 0), (1, 100), (1, 4990), (3, 5001)], f"a budget's replies and draws: {held}"
+    print("posterior parts: ok")
 
 
 def reply(model: M.Model, heads: list[list[int]], pushes: list | None = None, size: int = 8) -> list[list[int]]:
@@ -435,6 +449,7 @@ if __name__ == "__main__":
     torch.set_num_threads(1)
     linters = lint() if "--no-lint" not in sys.argv else []
     views()
+    posterior_parts()
     tiny_model = tiny()
     model_parts(tiny_model)
     circuit_parts(tiny_model)

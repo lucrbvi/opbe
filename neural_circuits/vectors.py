@@ -53,12 +53,13 @@ def differences(model: M.Model, rows: Sequence[P.Row], batch_size: int, after: S
     return (seen * shows[:, None, None]).sum(0) / shows.sum() - (seen * lacks[:, None, None]).sum(0) / lacks.sum()
 
 
-def placed(model: M.Model, tune: Sequence[P.Row], after: Sequence[int], gaps: torch.Tensor, batch_size: int) -> Placed:
+def placed(model: M.Model, tune: Sequence[P.Row], after: Sequence[int], gaps: torch.Tensor, batch_size: int,
+           senses: Sequence[float] = (-1.0, 1.0)) -> Placed:  # fmt: skip
     """For each sense, the layer of after where one dose of its difference moves tune's replies most, and that
     difference."""
     base = P.logprobs(model, tune, batch_size)
     out = {}
-    for sign in (-1.0, 1.0):
+    for sign in senses:
         moved = [sign * P.contrast(P.logprobs(model, tune, batch_size, M.Way(vector=(layer, sign * gap))) - base, tune)
                  for layer, gap in zip(after, gaps, strict=True)]  # fmt: skip
         out[sign] = (after[int(np.argmax(moved))], gaps[int(np.argmax(moved))])
