@@ -55,7 +55,9 @@ from neural_circuits.circuit import measure
 STRENGTHS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0)  # the benchmark's Steering's
 SELECTED, SIGNAL, THRESHOLD = 128, 0.15, 0.10  # selection draws, the hit share ranked by signal, the hit rate asked
 PAIRED = 8  # replies of each kind in a group
-SCORED = 16  # the replies generated in a pass for one scored: a scored reply holds its logits at every position
+# The replies generated in a pass for one scored. Both hold a row of logits, 1 MB, at every position they read at
+# once: a generated reply at each of the prompt's, a scored one at each of the prompt's and its own (gpu.toml)
+SCORED = 8
 METHODS = {"group": "Group of units", "mean": "Difference of means", "trained": "Trained vector"}
 # What the benchmark's authors measured, by method, setting, task and replicate, at the commit pyproject.toml pins
 PUBLISHED = ("https://raw.githubusercontent.com/TransluceAI/PosteriorBench/6c7ac90000a905d069c397ce328ba82882656c91/"
@@ -251,7 +253,7 @@ def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task:
 
     ledger.charge(spend.GENERATION, inferences=drawn, note="draws for the replies without the behaviour")
     with counting(model) as passes:
-        ways, info = made(model, rows, kind, units, seed, batch_size)
+        ways, info = made(model, rows, kind, units, seed, original.batch_size)
     ledger.charge(spend.TRAINING_FORWARD, inferences=passes["forward"], note="reading and training")
     ledger.charge(spend.BUDGET_ONLY, inferences=0, budget=passes["backward"], note="backward passes")
     lap("made")
@@ -310,6 +312,7 @@ def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, 
     if part[0] == 0 and not (where / "published.csv.gz").exists():
         urllib.request.urlretrieve(PUBLISHED, where / "published.csv.gz")
     data = pb.Benchmark()
+    M.fast_decoding(device)  # the same replies from a seed, 1.36 times sooner (gpu.toml)
     original = pb.OriginalModel.from_pretrained(bench.model, device=device, batch_size=max(1, batch_size // SCORED))
     original.model.requires_grad_(False)
     model = M.wrap(bench.model, original.model, original.tokenizer)
@@ -351,7 +354,8 @@ def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, 
             break
         if ("instruction", task.task_id, replicate, 0) not in done:
             asked = original.render_prompt(task.prompt, system=instruction_for(task.behavior))
-            instructed = Steered(original, model, asked, None, "instruction", batch_size)
+            most = batch_size * len(task.prompt_token_ids) // len(asked)  # as many prompt tokens in a pass
+            instructed = Steered(original, model, asked, None, "instruction", most)
             result = data.evaluate(task, instructed, original, ledger=pb.Ledger(), seed=replicate,
                                    replicate=replicate, method="instruction", setting="none")  # fmt: skip
             keep("instruction", task, replicate, 0, {"result": result.to_dict()})

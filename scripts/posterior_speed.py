@@ -2,7 +2,8 @@
 drawn at several batch sizes, with the Gated DeltaNet states copied at each token or updated in place
 (model.fast_decoding), and whether that changes the replies one seed draws; nine candidates' selection draws, a
 candidate a pass or all in one (posterior.together); replies scored by the benchmark's own pass; the three ways
-built from 128 replies of each kind. What it prints goes to gpu.toml by hand.
+built from 128 replies of each kind, twice, the first time compiling the kernels of a gradient pass. What it
+prints goes to gpu.toml by hand.
 
     uv run modal run scripts/posterior_speed.py --gpu A10,L40S
 """
@@ -72,10 +73,10 @@ class Speed:
         report["score_512_replies_seconds_and_peak_gb"] = scoring(replies)
 
         rows = posterior.paired(task, replies[:HELD], replies[HELD : 2 * HELD], original.stop_token_ids)
-        report["made_seconds"], made = {}, {}
-        for kind in posterior.METHODS:
-            (made[kind], _), took, _ = timed(lambda: posterior.made(model, rows, kind, 1000, 0, 128))  # noqa: B023
-            report["made_seconds"][kind] = took
+        report["made_seconds"], report["made_again_seconds"], made = {}, {}, {}
+        for again in ("made_seconds", "made_again_seconds"):  # the first gradient pass compiles its kernels
+            for kind in posterior.METHODS:
+                (made[kind], _), report[again][kind], _ = timed(lambda: posterior.made(model, rows, kind, 1000, 0, 64))  # noqa: B023
         length = lambda replies: round(sum(len(r) for r in replies) / len(replies), 1)  # noqa: E731
         for name in ("group", "trained"):
             candidates, took = (None, *made[name]), {}
