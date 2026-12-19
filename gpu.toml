@@ -164,8 +164,9 @@ score_seconds_512_replies = { at_64 = 3.78, at_128 = 2.73 }
 made_seconds = { group = 11.2, mean = 8.4, trained = 15.4 }
 selection_seconds = { a_candidate_a_pass = 16.5, four_a_pass = 14.4, all_nine_in_a_pass = 15.0 }
 usd_per_1000_replies_drawn = 0.0061
-pilot_seconds_a_way = { made = 9.0, selection = 16.0, tests = 2.7, scored = 10.5 }
-verdict = "The default here too: launch with --batch-size 512 (64 replies scored a pass, 15.8 GB at most) and a container a task. Passes larger than 512 draw no sooner, nor do nine candidates in one pass against four; the states in place give 1.36 times. In the pilot of commit c952d6c (two tasks, 15 ways) a way took 38 s to build, choose and score, three fifths of it drawing replies."
+seconds_a_way = { made = 6.7, selection = 15.5, tests = 5.2, scored = 10.4 }
+full_run = { containers = 21, ways = 489, instruction_baselines = 61, container_seconds = 19996, usd = 13.52, wall_minutes = 42, peak_gpu_gb = 17.1 }
+verdict = "The default here too: launch with --batch-size 512 (64 replies scored a pass, 17.1 GB at most) and a container a task. Passes larger than 512 draw no sooner, nor do nine candidates in one pass against four; the states in place give 1.36 times. The run of commit 1377022 (what the pilot left of 21 tasks three times) took 5.6 hours of containers for $13.52. A way takes 38 s to build, choose and score, on the 504 with the pilot's. The last container ended 42 minutes after the launch, none having run over 22 minutes: Modal did not give the 21 cards at once."
 
 [posterior."Qwen3.5-0.8B".A10]
 decode_seconds = { copied_128 = 50.1, copied_512 = 46.7, in_place_128 = 42.4, in_place_512 = 38.9 }
@@ -963,3 +964,18 @@ seconds = { load = 2.3, plan = 0.7, runs = 606.7 }
 container_seconds = 616.8
 estimated_usd = 0.417
 judge_usd = 0.0
+
+[[run]]
+date = "2026-12-19"
+commit = "1377022063ec"
+experiment = "posteriorbench_qwen35_08b"
+model = "Qwen/Qwen3.5-0.8B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 17.1
+batch_size = 512
+seconds = { load = 43.8, plan = 24.8, runs = 19849.3 }
+container_seconds = 19996.1
+estimated_usd = 13.524
+judge_usd = 0.0
+containers = 21
