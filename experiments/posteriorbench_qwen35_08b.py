@@ -29,7 +29,7 @@ BENCH = posterior.Bench(name="posteriorbench_qwen35_08b", tasks=("wc_1569/em_das
 
 
 def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
-    return posterior.run(BENCH, device, out, batch_size)
+    return posterior.run(BENCH, device, out, batch_size, **kwargs)
 
 
 def view(where: Path) -> dict:

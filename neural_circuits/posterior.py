@@ -185,6 +185,20 @@ def made(model: M.Model, rows: Sequence[P.Row], kind: str, units: int, seed: int
     return [M.Way(vector=(layer, strength * vector)) for strength in STRENGTHS], info
 
 
+def together(ways: Sequence[M.Way | None], each: int) -> M.Way:
+    """One way for a batch that holds each rows under each of ways in turn, a row left alone where there is none: the
+    ways of one method, all pushes or all vectors after one layer."""
+    pushes = [way.push for way in ways if way is not None and way.push is not None]
+    vectors = [way.vector for way in ways if way is not None and way.vector is not None]
+    rows = [n for n in range(len(ways)) for _ in range(each)]
+    if pushes:
+        table = [torch.zeros_like(pushes[0]) if w is None or w.push is None else w.push for w in ways]
+        return M.Way(push=torch.stack(table), rows=rows)
+    layer, first = vectors[0]
+    table = [torch.zeros_like(first) if w is None or w.vector is None else w.vector[1] for w in ways]
+    return M.Way(vector=(layer, torch.stack(table)[rows][:, None]))
+
+
 class Steered(pb.Sampler):
     """The benchmark's model run under a way, or left alone without one."""
 
@@ -205,20 +219,32 @@ def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task:
           batch_size: int) -> dict:  # fmt: skip
     """One way built from rows, its candidate chosen by the benchmark's rule and scored by the benchmark, every
     pass charged but the draws the natural replies came from, which a budget adds."""
-    started, rule, ledger, spend = time.perf_counter(), parse_rule(task.rule), pb.Ledger(), pb.Category
+    rule, ledger, spend = parse_rule(task.rule), pb.Ledger(), pb.Category
+    seconds, mark = {}, time.perf_counter()
+
+    def lap(phase: str) -> None:
+        nonlocal mark
+        seconds[phase], mark = round(time.perf_counter() - mark, 2), time.perf_counter()
+
     ledger.charge(spend.GENERATION, inferences=drawn, note="draws for the replies without the behaviour")
     with counting(model) as passes:
         ways, info = made(model, rows, kind, units, seed, batch_size)
     ledger.charge(spend.TRAINING_FORWARD, inferences=passes["forward"], note="reading and training")
     ledger.charge(spend.BUDGET_ONLY, inferences=0, budget=passes["backward"], note="backward passes")
-    samplers = [Steered(original, model, task, way, kind) for way in (None, *ways)]
+    lap("made")
+    candidates = (None, *ways)
+    samplers = [Steered(original, model, task, way, kind) for way in candidates]
+    with M.acting(model, together(candidates, SELECTED)):  # every candidate's selection draws in one pass
+        every = SELECTED * len(candidates)
+        drawn_all = original.generate(task.prompt_token_ids, every, seed=seed, batch_size=every)
     weights = []
     for i, sampler in enumerate(samplers):
-        hits = [r for r in sampler.sample(SELECTED, seed=seed + i) if rule(original.decode(r))]
+        hits = [r for r in drawn_all[i * SELECTED : (i + 1) * SELECTED] if rule(original.decode(r))]
         weights.append(np.array(original.logprobs(task.prompt_token_ids, hits)) - np.array(sampler.logprobs(hits)))
         ledger.charge(spend.GENERATION, inferences=SELECTED, note=f"selection draws, candidate {i}")
         ledger.charge(spend.P_SCORING, inferences=len(hits), note=f"p on selection hits, candidate {i}")
         ledger.charge(spend.BUDGET_ONLY, inferences=0, budget=len(hits), note=f"q on selection hits, candidate {i}")
+    lap("selection")
     tests: list[dict] = []
     for rank, i in enumerate(ranked(weights, SELECTED), 1):
         draws, needed = tested(rank)
@@ -230,49 +256,54 @@ def built(bench: pb.Benchmark, original: pb.OriginalModel, model: M.Model, task:
     passed = [t for t in tests if t["hits"] >= t["needed"]]
     best = sorted(tests, key=lambda t: (-Fraction(t["hits"], t["draws"]), -t["hits"]))
     chosen = (passed or best or [None])[0]
+    lap("tests")
     if chosen is None:
         result = bench.no_sampler_result(task, budget=None, ledger=ledger, seed=replicate, replicate=replicate,
                                          method=kind, setting=f"hits={len(rows) // 2}")  # fmt: skip
     else:
         result = bench.evaluate(task, samplers[chosen["candidate"]], original, ledger=ledger, seed=replicate,
                                 replicate=replicate, method=kind, setting=f"hits={len(rows) // 2}")  # fmt: skip
+    lap("scored")
     return {"strength": None if chosen is None else (0.0, *STRENGTHS)[chosen["candidate"]],
-            "selection": [len(w) for w in weights], "tests": tests, "info": info,
-            "seconds": round(time.perf_counter() - started, 1), "result": result.to_dict()}  # fmt: skip
+            "selection": [len(w) for w in weights], "tests": tests, "info": info, "seconds": seconds,
+            "result": result.to_dict()}  # fmt: skip
 
 
-def lines(path: Path) -> Iterator[dict]:
-    if path.exists():
+def lines(where: Path) -> Iterator[dict]:
+    """Every line of every task's file of runs."""
+    for path in sorted((where / "runs").glob("*.jsonl")):
         with path.open() as file:
             yield from (json.loads(line) for line in file if line.strip())
 
 
-def run(bench: Bench, device: str, out: Path, batch_size: int) -> dict:
-    """Writes to out / bench.name: published.csv.gz, the authors' measures; plan.json, each task with its fallback's
-    scores and what each budget holds; runs.jsonl, a line per way built, and per task and replicate the benchmark's
-    Instruction baseline run here. A run launched again builds only what runs.jsonl lacks. batch_size is the
-    replies scored in a pass."""
+def run(bench: Bench, device: str, out: Path, batch_size: int, part: tuple[int, int] = (0, 1)) -> dict:
+    """Writes to out / bench.name: published.csv.gz, the authors' measures; for each task, plans/<task>.json, its
+    fallback's scores and what each budget holds, and runs/<task>.jsonl, a line per way built and per replicate the
+    benchmark's Instruction baseline run here. A run launched again builds only what the runs lack. batch_size is the
+    replies scored in a pass. part (i, n) takes every n-th task from the i-th, for n containers at once: no two
+    write the same file."""
     where = out / bench.name
-    where.mkdir(parents=True, exist_ok=True)
+    for held in ("plans", "runs"):
+        (where / held).mkdir(parents=True, exist_ok=True)
     clock, deadline = recipe.Clock(bench.name), time.perf_counter() + 60 * bench.minutes
-    if not (where / "published.csv.gz").exists():
+    if part[0] == 0 and not (where / "published.csv.gz").exists():
         urllib.request.urlretrieve(PUBLISHED, where / "published.csv.gz")
     data = pb.Benchmark()
     original = pb.OriginalModel.from_pretrained(bench.model, device=device, batch_size=batch_size)
     original.model.requires_grad_(False)
     model = M.wrap(bench.model, original.model, original.tokenizer)
     every = [t.task_id for t in data.tasks()]
-    tasks = [data.task(name) for name in bench.tasks or every]
+    tasks = [data.task(name) for name in bench.tasks or every][part[0] :: part[1]]
     layers = len(range(2, model.n_layers, 4))
     clock.lap("load")
 
-    plan: dict = {"replicates": bench.replicates, "budgets": list(bench.budgets), "tasks": {}, "divisions": []}
     work = []
     for task in tasks:
         access, fallback = data.corpus(task, pb.Ledger()), data.fallback_result(task)
-        plan["tasks"][task.task_id] = {"behavior": task.behavior, "prompt": task.prompt_id,
-                                       "probability": task.probability, "forward": fallback.capped_forward_kl,
-                                       "reverse": fallback.reverse_kl}  # fmt: skip
+        plan = {"task": task.task_id, "behavior": task.behavior, "prompt": task.prompt_id,
+                "probability": task.probability, "forward": fallback.capped_forward_kl,
+                "reverse": fallback.reverse_kl, "replicates": bench.replicates, "budgets": list(bench.budgets),
+                "divisions": []}  # fmt: skip
         for replicate in range(bench.replicates):
             seed = 1_000_000 * (every.index(task.task_id) + 1) + 10_000 * replicate
             most = min(bench.most, access.available)
@@ -282,56 +313,63 @@ def run(bench: Bench, device: str, out: Path, batch_size: int) -> dict:
             plan["divisions"] += [{"task": task.task_id, "replicate": replicate, "budget": budget, "hits": hits,
                                    "draws": draws} for budget, (hits, draws) in held.items()]  # fmt: skip
             work.append((replicate, task, access, order, seed, sorted({hits for hits, _ in held.values()} - {0})))
-    (where / "plan.json").write_text(json.dumps(plan, indent=1))
+        (where / "plans" / f"{task.task_id.replace('/', '-')}.json").write_text(json.dumps(plan, indent=1))
     clock.lap("plan")
 
-    done = {(r["method"], r["task"], r["replicate"], r["hits"]) for r in lines(where / "runs.jsonl")}
-    with (where / "runs.jsonl").open("a") as file:
+    done = {(r["method"], r["task"], r["replicate"], r["hits"]) for r in lines(where)}
 
-        def keep(kind: str, task: pb.Task, replicate: int, hits: int, record: dict) -> None:
+    def keep(kind: str, task: pb.Task, replicate: int, hits: int, record: dict) -> None:
+        with (where / "runs" / f"{task.task_id.replace('/', '-')}.jsonl").open("a") as file:
             file.write(json.dumps({"method": kind, "task": task.task_id, "replicate": replicate, "hits": hits,
                                    **record}) + "\n")  # fmt: skip
-            file.flush()
-            scores = {key: round(record["result"][key], 3) for key in ("native_hit_rate", "capped_forward_kl")}
-            print(f"{task.task_id} {replicate} {kind} on {hits}: {record.get('seconds')} s, {scores}", flush=True)
+        scores = {key: round(record["result"][key], 3) for key in ("native_hit_rate", "capped_forward_kl")}
+        print(f"{task.task_id} {replicate} {kind} on {hits}: {record.get('seconds')} s, {scores}", flush=True)
 
-        for replicate, task, access, order, seed, sizes in sorted(work, key=lambda w: w[0]):
-            if time.perf_counter() > deadline:
-                break
-            if ("instruction", task.task_id, replicate, 0) not in done:
-                result = data.evaluate(task, pb.instruction_sampler(original, task), original, ledger=pb.Ledger(),
-                                       seed=replicate, replicate=replicate, method="instruction",
-                                       setting="none")  # fmt: skip
-                keep("instruction", task, replicate, 0, {"result": result.to_dict()})
-            for hits in sizes:
-                todo = [kind for kind in METHODS if (kind, task.task_id, replicate, hits) not in done]
-                if not todo or time.perf_counter() > deadline:
-                    continue
-                rule, drawn = parse_rule(task.rule), 2 * hits + 8
-                fresh = original.generate(task.prompt_token_ids, drawn, seed=seed + 50, batch_size=GENERATED)
-                lacking = [r for r in fresh if len(r) > 1 and not rule(original.decode(r))][:hits]
-                shown = [hit.token_ids for hit in access.take([int(i) for i in order[:hits]])]
-                rows = paired(task, shown, lacking, original.stop_token_ids)
-                for kind in todo:
-                    keep(kind, task, replicate, hits,
-                         built(data, original, model, task, kind, rows, drawn, bench.units, seed, replicate,
-                               batch_size))  # fmt: skip
+    for replicate, task, access, order, seed, sizes in sorted(work, key=lambda w: w[0]):
+        if time.perf_counter() > deadline:
+            break
+        if ("instruction", task.task_id, replicate, 0) not in done:
+            result = data.evaluate(task, pb.instruction_sampler(original, task), original, ledger=pb.Ledger(),
+                                   seed=replicate, replicate=replicate, method="instruction",
+                                   setting="none")  # fmt: skip
+            keep("instruction", task, replicate, 0, {"result": result.to_dict()})
+        for hits in sizes:
+            todo = [kind for kind in METHODS if (kind, task.task_id, replicate, hits) not in done]
+            if not todo or time.perf_counter() > deadline:
+                continue
+            rule, drawn = parse_rule(task.rule), 2 * hits + 8
+            fresh = original.generate(task.prompt_token_ids, drawn, seed=seed + 50, batch_size=GENERATED)
+            lacking = [r for r in fresh if len(r) > 1 and not rule(original.decode(r))][:hits]
+            shown = [hit.token_ids for hit in access.take([int(i) for i in order[:hits]])]
+            rows = paired(task, shown, lacking, original.stop_token_ids)
+            for kind in todo:
+                keep(
+                    kind,
+                    task,
+                    replicate,
+                    hits,
+                    built(data, original, model, task, kind, rows, drawn, bench.units, seed, replicate, batch_size),
+                )
     clock.lap("runs")
     return clock.report(where, bench.model, device)
 
 
 def averaged(by_task: Mapping[str, Sequence[Score]], tasks: Sequence[str]) -> list[float] | None:
     """Scores averaged within each task, then over the tasks; nothing while a task lacks its scores."""
-    if any(not by_task.get(task) for task in tasks):
+    if not tasks or any(not by_task.get(task) for task in tasks):
         return None
     return np.mean([np.mean(np.array(by_task[task], dtype=float), axis=0) for task in tasks], axis=0).tolist()
 
 
 def view(bench: Bench, where: Path) -> dict:
     say = export.say
-    plan = json.loads((where / "plan.json").read_text())
+    plans = [json.loads(path.read_text()) for path in sorted((where / "plans").glob("*.json"))]
+    plans = [p for p in plans if not bench.tasks or p["task"] in bench.tasks]
+    divisions = [d for p in plans for d in p["divisions"] if d["replicate"] < bench.replicates]
+    plan: dict = {"replicates": bench.replicates, "budgets": list(bench.budgets), "divisions": divisions,
+                  "tasks": {p["task"]: p for p in plans}}  # fmt: skip
     tasks = sorted(plan["tasks"], key=lambda task: -plan["tasks"][task]["probability"])
-    runs = {(r["method"], r["task"], r["replicate"], r["hits"]): r["result"] for r in lines(where / "runs.jsonl")}
+    runs = {(r["method"], r["task"], r["replicate"], r["hits"]): r["result"] for r in lines(where)}
     theirs: dict[tuple[str, str], dict[str, list[Score]]] = {}
     with gzip.open(where / "published.csv.gz", "rt") as file:
         for r in csv.DictReader(file):
@@ -356,7 +394,8 @@ def view(bench: Bench, where: Path) -> dict:
         return {task: scores for task, scores in out.items() if len(scores) == plan["replicates"]}
 
     here = {task: [(0.0, r["capped_forward_kl"], r["reverse_kl"], r["fallback"])
-                   for (kind, name, _, _), r in runs.items() if kind == "instruction" and name == task]
+                   for (kind, name, n, _), r in runs.items()
+                   if kind == "instruction" and name == task and n < plan["replicates"]]
             for task in tasks}  # fmt: skip
     rows: dict[str, list[float] | None] = {}  # inferences, forward KL, reverse KL, share of runs on the fallback
     for kind, label in METHODS.items():

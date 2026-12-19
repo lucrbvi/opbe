@@ -4,14 +4,16 @@
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b,injection_written_qwen35_9b \
         --gpu L40S --batch-size 192
 
-Experiments named together, with commas, run at the same time, each in its own container: launch them so, since
-they wait for nothing from each other. The GPU and the batch size are named on every launch (AGENTS.md, principle
-5). The launcher refuses uncommitted code, so that every result names its commit; it sends each experiment's
-elicitation and the ordinary messages to the volume first, appends what each run took and cost to gpu.toml, then
-rewrites the explorer's views. A run pays only for the stages not yet in the volume; --again finds the circuit again,
-and so pays for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf,
-results in neural-circuits-data; the judges' key comes from the Modal secret tinker. The image starts from NVIDIA's
-CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when the image is built.
+Experiments named together, with commas, run at the same time, each in its own container: launch them so, since they
+wait for nothing from each other. With --containers n, an experiment whose run takes a part (i, n) of its work is
+split over n containers at once, for the same GPU time and a wait n times shorter. The GPU and the batch size are
+named on every launch (AGENTS.md, principle 5). The launcher refuses uncommitted code, so that every result names its
+commit; it sends each experiment's elicitation and the ordinary messages to the volume first, appends what each run
+took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for the stages not yet in the volume;
+--again finds the circuit again, and so pays for every stage after it. Weights and Triton's tuned kernels stay in the
+volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the Modal secret tinker. The
+image starts from NVIDIA's CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when
+the image is built.
 """
 
 import importlib
@@ -53,12 +55,14 @@ image = (
          secrets=[modal.Secret.from_name("tinker", required_keys=["TINKER_API_KEY"])])  # fmt: skip
 class Runner:
     @modal.method()
-    def run(self, experiment: str, commit: str, batch_size: int, again: bool) -> dict:
+    def run(self, experiment: str, commit: str, batch_size: int, again: bool, part: tuple[int, int]) -> dict:
         os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
         if again:
             (Path("/data/circuits") / experiment / "circuit.parquet").unlink(missing_ok=True)
         started = time.perf_counter()
-        report = importlib.import_module(f"experiments.{experiment}").run("cuda", Path("/data/circuits"), batch_size)
+        split = {"part": part} if part[1] > 1 else {}
+        run = importlib.import_module(f"experiments.{experiment}").run
+        report = run("cuda", Path("/data/circuits"), batch_size, **split)
         report["container_seconds"] = round(time.perf_counter() - started, 1)
         weights.commit()
         results.commit()
@@ -66,7 +70,7 @@ class Runner:
 
 
 @app.local_entrypoint()
-def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
+def main(experiment: str, gpu: str, batch_size: int, again: bool = False, containers: int = 1):
     setup = tomllib.loads((ROOT / "gpu.toml").read_text())
     prices, box = setup["prices"], setup["container"]
     if gpu not in prices:
@@ -84,15 +88,23 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
             if (ROOT / "data" / "circuits" / name / "elicit").exists():
                 batch.put_directory(str(ROOT / "data" / "circuits" / name / "elicit"), f"circuits/{name}/elicit")
     sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
-    calls = {name: sized().run.spawn(name, commit, batch_size, again) for name in names}
+    calls = {name: [sized().run.spawn(name, commit, batch_size, again, (i, containers)) for i in range(containers)]
+             for name in names}  # fmt: skip
     hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]
     done, failed = [], []
-    for name, call in calls.items():
-        try:
-            report = call.get()
-        except Exception as error:  # noqa: BLE001  the other runs are still brought back and recorded
-            failed.append(f"{name}: {error!r}")
+    for name, parts in calls.items():
+        reports = []
+        for call in parts:
+            try:
+                reports.append(call.get())
+            except Exception as error:  # noqa: BLE001  the other runs are still brought back and recorded
+                failed.append(f"{name}: {error!r}")
+        if not reports:
             continue
+        # what the containers took together: their seconds added, stage by stage, and the highest peak
+        stages = {stage: round(sum(r["seconds"].get(stage, 0) for r in reports), 1) for stage in reports[0]["seconds"]}
+        report = reports[0] | {"seconds": stages, "peak_gpu_gb": max(r["peak_gpu_gb"] for r in reports),
+                               "container_seconds": round(sum(r["container_seconds"] for r in reports), 1)}  # fmt: skip
         cost = round(report["container_seconds"] / 3600 * hourly, 3)
         for entry in results.listdir(f"circuits/{name}", recursive=True):
             if entry.type == FileEntryType.FILE:
@@ -106,7 +118,8 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
                  f'experiment = "{name}"', f'model = "{report["model"]}"', f'gpu = "{gpu}"',
                  f'device = "{report["gpu"]}"', f"peak_gpu_gb = {report['peak_gpu_gb']}", f"batch_size = {batch_size}",
                  f"seconds = {{ {seconds} }}", f"container_seconds = {report['container_seconds']}",
-                 f"estimated_usd = {cost}", f"judge_usd = {report['judge_usd']}"]  # fmt: skip
+                 f"estimated_usd = {cost}", f"judge_usd = {report['judge_usd']}",
+                 *([f"containers = {len(reports)}"] if containers > 1 else [])]  # fmt: skip
         with (ROOT / "gpu.toml").open("a") as file:
             file.write("\n".join(lines) + "\n")
         done.append(name)
