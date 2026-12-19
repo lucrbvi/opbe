@@ -113,10 +113,10 @@ class Tokens:
                     "drawn_median_token_completing_it": middle(showing)}  # fmt: skip
 
         base = read(prompt, None, "both")
-        sums = original.logprobs(prompt, natural)
+        pairs = list(zip(base, original.logprobs(prompt, natural), strict=True))
         report: dict = {
             "task": name, "probability": task.probability, "hits_read": hits, "natural_replies": len(natural),
-            "largest_gap_to_the_benchmark_s_scoring": round(max(abs(b.sum() - s) for b, s in zip(base, sums, strict=True)), 4),
+            "largest_gap_to_the_benchmark_s_scoring": round(max(abs(b.sum() - s) for b, s in pairs), 4),
             "natural_mean_tokens": round(float(np.mean([len(r) for r in natural])), 1),
             "natural_median_token_completing_it": middle(natural),
             "left_alone": drawn(prompt, None, "both"),
