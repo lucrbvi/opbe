@@ -55,8 +55,8 @@ from neural_circuits.circuit import measure
 STRENGTHS = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 6.0, 8.0)  # the benchmark's Steering's
 SELECTED, SIGNAL, THRESHOLD = 128, 0.15, 0.10  # selection draws, the hit share ranked by signal, the hit rate asked
 PAIRED = 8  # replies of each kind in a group
-# The replies generated in a pass for one scored. Both hold a row of logits, 1 MB, at every position they read at
-# once: a generated reply at each of the prompt's, a scored one at each of the prompt's and its own (gpu.toml)
+# The replies generated in a pass for one scored: a reply generated takes 24.5 MB of GPU memory to a prompt of 26
+# tokens, a reply scored about 160 MB (gpu.toml)
 SCORED = 8
 METHODS = {"group": "Group of units", "mean": "Difference of means", "trained": "Trained vector"}
 # What the benchmark's authors measured, by method, setting, task and replicate, at the commit pyproject.toml pins

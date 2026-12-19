@@ -74,9 +74,9 @@ class Speed:
 
         rows = posterior.paired(task, replies[:HELD], replies[HELD : 2 * HELD], original.stop_token_ids)
         report["made_seconds"], report["made_again_seconds"], made = {}, {}, {}
-        for again in ("made_seconds", "made_again_seconds"):  # the first gradient pass compiles its kernels
+        for turn in ("made_seconds", "made_again_seconds"):  # the first gradient pass compiles its kernels
             for kind in posterior.METHODS:
-                (made[kind], _), report[again][kind], _ = timed(lambda: posterior.made(model, rows, kind, 1000, 0, 64))  # noqa: B023
+                (made[kind], _), report[turn][kind], _ = timed(lambda: posterior.made(model, rows, kind, 1000, 0, 64))  # noqa: B023
         length = lambda replies: round(sum(len(r) for r in replies) / len(replies), 1)  # noqa: E731
         for name in ("group", "trained"):
             candidates, took = (None, *made[name]), {}

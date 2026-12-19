@@ -149,6 +149,42 @@ calls_per_second = { in_flight_32_of_192_calls = 11.4, in_flight_128_of_384_call
 same_label_asked_again = { in_flight_32 = 0.958, in_flight_128 = 0.979, in_flight_192 = 0.990, in_flight_512 = 0.979, in_flight_768 = 0.977 }
 verdict = "Keep 128 requests in flight (llm.CONCURRENCY): 3.8 times the calls a second of 32, the setting until then. With every call in flight at once a batch ends with its slowest call and gives 1.8 to 2.3 times. An elicitation's write stage asks about 5,000 calls, which took 487 s for sycophancy at 32 in flight."
 
+# PosteriorBench's Qwen3.5-0.8B in float32, the benchmark's precision, measured on 2026-12-19 with
+# scripts/posterior_speed.py, one container a card, one run each, so the timings carry noise nobody measured: 2,048
+# replies of 50 tokens drawn to a prompt of 26 tokens by the benchmark's own generation, 512 replies scored by its own
+# pass, the three ways built from 128 replies of each kind, nine candidates' 128 selection draws each. On every card
+# a reply drawn takes 24.5 MB of GPU memory, near the 25.8 MB of a row of logits at each of the prompt's tokens (not
+# checked to be the cause), and a reply scored about 160 MB; updating the Gated DeltaNet states in place
+# (model.fast_decoding) left the 512 replies of one seed the same. usd_per_1000_replies_drawn is in place at 512 a
+# pass, the container's CPU and memory included.
+[posterior."Qwen3.5-0.8B".L40S]
+decode_seconds = { copied_128 = 29.5, copied_512 = 25.2, copied_1024 = 25.5, in_place_128 = 22.8, in_place_512 = 18.6, in_place_1024 = 19.0 }
+peak_gpu_gb = { decode_128 = 6.0, decode_512 = 15.4, decode_1024 = 28.0, decode_2048 = "out of memory", score_64 = 13.2, score_128 = 23.6, score_256 = "out of memory" }
+score_seconds_512_replies = { at_64 = 3.78, at_128 = 2.73 }
+made_seconds = { group = 11.2, mean = 8.4, trained = 15.4 }
+selection_seconds = { a_candidate_a_pass = 16.5, four_a_pass = 14.4, all_nine_in_a_pass = 15.0 }
+usd_per_1000_replies_drawn = 0.0061
+pilot_seconds_a_way = { made = 9.0, selection = 16.0, tests = 2.7, scored = 10.5 }
+verdict = "The default here too: launch with --batch-size 512 (64 replies scored a pass, 15.8 GB at most) and a container a task. Passes larger than 512 draw no sooner, nor do nine candidates in one pass against four; the states in place give 1.36 times. In the pilot of commit c952d6c (two tasks, 15 ways) a way took 38 s to build, choose and score, three fifths of it drawing replies."
+
+[posterior."Qwen3.5-0.8B".A10]
+decode_seconds = { copied_128 = 50.1, copied_512 = 46.7, in_place_128 = 42.4, in_place_512 = 38.9 }
+peak_gpu_gb = { decode_128 = 6.0, decode_512 = 15.4, decode_768 = "out of memory", score_64 = 13.2, score_128 = "out of memory" }
+score_seconds_512_replies = { at_64 = 7.3 }
+made_seconds = { group = 10.5, mean = 21.7, trained = 42.6 }
+selection_seconds = { a_candidate_a_pass = 28.6, four_a_pass = 26.7 }
+usd_per_1000_replies_drawn = 0.0076
+verdict = "No reason to use it: 2.1 times slower than the L40S at drawing replies, which makes a reply 1.24 times dearer, and neither 768 replies drawn in a pass nor 128 scored fit its 22 GB."
+
+[posterior."Qwen3.5-0.8B".H100]
+decode_seconds = { copied_128 = 24.9, copied_512 = 11.3, copied_1024 = 10.5, copied_2048 = 10.5, in_place_128 = 20.6, in_place_512 = 8.9, in_place_1024 = 8.0, in_place_2048 = 7.5 }
+peak_gpu_gb = { decode_128 = 6.0, decode_512 = 15.4, decode_1024 = 28.0, decode_2048 = 53.3, score_64 = 13.2, score_128 = 23.6, score_256 = 44.3 }
+score_seconds_512_replies = { at_64 = 3.08, at_128 = 1.62, at_256 = 1.49 }
+made_seconds = { group = 301.2, mean = 5.1, trained = 9.9 }
+selection_seconds = { a_candidate_a_pass = 14.2, four_a_pass = 6.8, all_nine_in_a_pass = 6.2 }
+usd_per_1000_replies_drawn = 0.0057
+verdict = "Draws replies 2.1 times sooner than the L40S for 1.95 times the price: the same cost a reply and half the wait, for when a container a task is not enough. The group's first building took 301 s against 11 s on the other cards, cause not measured: a second container ran the whole script in 5 min against 10 min 43 s while building the ways twice, but a bug of the script lost its timings. Time the group's building again before a run on this card."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
@@ -913,3 +949,17 @@ seconds = { load = 10.8, find = 63.5, control_ways = 303.2, control_generate = 5
 container_seconds = 2409.8
 estimated_usd = 1.63
 judge_usd = 6.2499
+
+[[run]]
+date = "2026-12-19"
+commit = "c952d6c91361"
+experiment = "posteriorbench_qwen35_08b"
+model = "Qwen/Qwen3.5-0.8B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 15.8
+batch_size = 512
+seconds = { load = 2.3, plan = 0.7, runs = 606.7 }
+container_seconds = 616.8
+estimated_usd = 0.417
+judge_usd = 0.0
