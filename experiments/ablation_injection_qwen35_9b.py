@@ -8,14 +8,14 @@ better GRNA than the one of injection_written_qwen35_9b, on its messages and its
 from pathlib import Path
 
 from experiments import injection_written_qwen35_9b as SOURCE
-from grna import ablation
+from grna import ablation as LIBRARY
 
 NAME = "ablation_injection_qwen35_9b"
 
 
 def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
-    return ablation.run(SOURCE.BEHAVIOR, SOURCE.EXPERIMENT, NAME, device, out, batch_size, **kwargs)
+    return LIBRARY.run(SOURCE.BEHAVIOR, SOURCE.EXPERIMENT, NAME, device, out, batch_size, **kwargs)
 
 
 def view(where: Path) -> dict:
-    return ablation.view(SOURCE.BEHAVIOR, SOURCE.EXPERIMENT, where)
+    return LIBRARY.view(SOURCE.BEHAVIOR, SOURCE.EXPERIMENT, where)

@@ -5,6 +5,7 @@ DeltaNet and gated attention), on CPU, with Tinker played by the tiny model and 
 """
 
 import hashlib
+import importlib
 import json
 import subprocess
 import sys
@@ -28,11 +29,23 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from grna import ablation, control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
+from grna import (  # noqa: E402
+    ablation,
+    control,
+    experiment,
+    export,
+    llm,
+    monitor_ablation,
+    ordinary,
+    prompting,
+    recipe,
+    stream,
+)
 from grna import model as M  # noqa: E402
 from grna import probe as P  # noqa: E402
 from grna import record as R  # noqa: E402
 from grna.attribution import Attribution, auroc, means, measure, monitor, relative  # noqa: E402
+from scripts import views as pages  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 VOCAB = 4096
@@ -71,6 +84,8 @@ def lint() -> list[subprocess.Popen]:
 def views() -> None:
     for path in sorted((ROOT / "experiments").glob("[!_]*.py")):
         assert "def view(" in path.read_text(), f"{path.stem} has no view(where)"
+        words = len(" ".join(pages.described(importlib.import_module(f"experiments.{path.stem}"))).split())
+        assert words <= export.METHOD_WORDS, f"{path.stem}: its method has {words} words"
     for path in sorted((ROOT / "data" / "circuits").glob("*/view.json")):
         if (ROOT / "experiments" / f"{path.parent.name}.py").exists():
             found = export.problems(json.loads(path.read_text()))
@@ -271,6 +286,17 @@ def stream_parts(model: M.Model) -> None:
         model.stack(input_ids=torch.tensor([h]))
     hook.remove()
     assert torch.allclose(got.before.float(), torch.stack(alone), atol=1e-2), "the stream before the reply"
+    last = torch.zeros(len(heads), model.n_neurons)
+
+    def keep(site: M.Site, x: torch.Tensor) -> None:
+        last[len(seen) - 1, site.span] = x[0, -1].float()
+
+    seen: list[int] = []
+    for h in heads:
+        seen.append(0)
+        with M.tap(model.sites, keep):
+            model.stack(input_ids=torch.tensor([h]))
+    assert torch.allclose(got.first.float(), last[:, neurons], atol=2e-3), "the neurons before the reply"
 
     n, tokens, drawn = 400, 24, torch.Generator().manual_seed(0)
     x, shows = torch.randn(n, tokens, 8, generator=drawn), torch.arange(n) % 2 == 1
@@ -283,6 +309,21 @@ def stream_parts(model: M.Model) -> None:
     alarm = stream.alarm(level, mask[300:], (8, 12, None))
     told = [auroc(alarm[:, c].tolist(), shows[300:].tolist()) or 0.0 for c in range(3)]
     assert told[0] < 0.7 and min(told[1:]) > 0.95 and bool((alarm[:, 1] <= alarm[:, 2]).all()), told
+    high = stream.highest(level, mask[300:], 3)
+    assert bool((high <= alarm[:, 2] + 1e-5).all()) and bool(
+        (high >= level.masked_fill(~mask[300:], 9).amin(1) - 1e-5).all()
+    )
+    # a feature that only the message moves, the more so where the label is common, and one that tells replies apart
+    groups, drawn = [i // 8 for i in range(n)], torch.Generator().manual_seed(1)
+    often = torch.rand(n // 8, generator=drawn)[torch.tensor(groups)]
+    shows = torch.rand(n, generator=drawn) < often
+    x = torch.randn(n, tokens, 2, generator=drawn)
+    x[:, :, 0] = 0.3 * x[:, :, 0] + 4 * often[:, None]
+    x[shows, :, 1] += 0.5
+    x *= mask[..., None]
+    by = {loss: stream.fit(x, mask, shows.float(), groups, window=4, loss=loss).weights.abs() for loss in stream.LOSSES}
+    lean = {loss: float(w[0] / w[1]) for loss, w in by.items()}
+    assert lean["pairs"] < 0.3 and lean["pooled"] > 1 and lean["pairs"] < lean["both"] < lean["pooled"], lean
     print("stream: ok")
 
 
@@ -396,6 +437,53 @@ def ablation_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, 
     print("ablation: ok")
 
 
+def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
+    """The ablations of a behaviour's monitor: attributions measured apart merge into the one measured together, no
+    topic is on both sides of a fold, every reply is scored once by every monitor, and the page holds."""
+    messages, groups = recipe.load(out / e.name / "elicit")
+    fold = monitor_ablation.folds(messages, e.seed)
+    topics: dict[int, set] = {}
+    for m in messages:
+        if m["prompt"] in fold:
+            topics.setdefault(fold[m["prompt"]], set()).add(m["topic"])
+    assert not any(a & b for f, a in topics.items() for g, b in topics.items() if f != g), "a topic in two folds"
+    used = [(M.head(model, g["prompt"]), g) for g in groups]
+    parts = []
+    for f in sorted(topics):
+        mine = [(h, g) for h, g in used if fold[g["prompt"]] == f]
+        given = [w for ws in monitor_ablation.weights(mine) for w in ws]
+        if any(w > 0 for w in given):
+            parts.append((recipe.find(model, spec, e, mine)[0], sum(w for w in given if w > 0),
+                          -sum(w for w in given if w < 0)))  # fmt: skip
+    together, apart = recipe.find(model, spec, e, used)[0], monitor_ablation.merged(parts)
+    for column in ("on", "off", "grad"):
+        a, b = getattr(together, column), getattr(apart, column)
+        assert np.allclose(a, b, atol=1e-4 * float(np.abs(a).max())), f"{column} does not merge"
+    squares, less = monitor_ablation.within(model, used, 4)
+    assert squares.shape == (len(used), model.n_neurons) and float(squares.min()) >= 0 and float(less.sum()) > 0
+    size = monitor_ablation.effect(model, apart, squares, less)
+    assert np.isfinite(size).all() and np.array_equal(np.sign(size), np.sign(apart.delta)), "the effect sizes"
+
+    where = out / "monitor_ablation"
+    monitor_ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
+    scored = recipe.lines(where / "scores.jsonl")
+    held = [x for x in scored if x["set"] == "held"]
+    labelled = sum(x["label"] is not None for m in messages if m["prompt"] in fold for x in m["replies"] if x["ids"])
+    assert len(held) == labelled and all(x["fold"] == fold[x["prompt"]] for x in held), "every reply once, in its fold"
+    reads = (f"first.{e.watched}", f"first.{e.neurons}", f"effect.{e.watched}", f"effect.{e.neurons}", "resid",
+             *(f"random.{s}" for s in range(monitor_ablation.RANDOM)))  # fmt: skip
+    names = {monitor_ablation.named(r, loss, rule) for r in reads for loss in stream.LOSSES
+             for rule in monitor_ablation.RULES}  # fmt: skip
+    names |= {monitor_ablation.named("steer", monitor_ablation.UNFITTED, rule) for rule in monitor_ablation.RULES}
+    assert all(set(x["scores"]) == names | {"reread"} for x in scored), "the monitors"
+    stamp = (where / "scores.jsonl").stat().st_mtime_ns
+    monitor_ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
+    assert stamp == (where / "scores.jsonl").stat().st_mtime_ns, "the monitors again"
+    found = export.problems(monitor_ablation.view(spec, e, where))
+    assert not found, found
+    print("monitor: ok")
+
+
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
@@ -446,9 +534,8 @@ def whole(model: M.Model) -> None:
                     assert all(x["fluency"] is not None or not x["ids"] for x in got["replies"]), path.stem
                     assert all(("refuses" in x) <= (got["way"][2] <= 0) for x in got["replies"]), path.stem
                 scored = recipe.lines(where / "monitor" / "scores.jsonl")
-                names = {"group", "apart", "resid", "message", "words", "reread"} | {f"random.{n}" for n in range(10)}
+                names = {"group", "resid", "reread"} | {f"random.{n}" for n in range(10)}
                 assert scored and all(set(x["scores"]) == names for x in scored), "the monitors"
-                assert all(len(set(x["scores"]["message"])) == 1 for x in scored), "the message alone is one score"
                 found = export.problems(experiment.view(spec, e, where))
                 assert not found, found
 
@@ -464,6 +551,7 @@ def whole(model: M.Model) -> None:
                 assert (a == path.stat().st_mtime_ns) if rival else (a < path.stat().st_mtime_ns), path.name
             control_parts(model, out)
             ablation_parts(model, spec, e, out)
+            monitor_parts(model, spec, e, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

@@ -10,9 +10,9 @@ projection. Controls: random neurons rescaled to write as far, those whose diffe
 last. Damage is refusals, unjudgeable replies, fluency and what ordinary replies lose; interventions meet at equal
 effect.
 
-The monitor reads GRNA's neurons at every reply token and flags a reply above a threshold set on ordinary replies. It
-must beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the
-reply shows the behaviour."""
+The monitor is a probe on GRNA's neurons at every reply token; its score of a reply is its highest level. Its AUROC,
+against ordinary replies and between replies to one message, is set against the same fit on the residual stream and
+against the model asked whether the reply shows the behaviour."""
 
 import json
 import shutil

@@ -1,18 +1,17 @@
-"""The ablations of a behaviour's recipe: GRNA built again with one choice of the recipe changed, each steered off and
-on while the model replies to the behaviour's held-out messages, to say whether any change does better.
+"""The ablations of a behaviour's recipe: GRNA built again with one choice changed, each steered off and on over the
+behaviour's held-out messages, to say whether any change does better.
 
-GRNA ranks neurons by a score, their difference between replies with and without the behaviour times the gradient of
-how much likelier the former are, on groups of replies to one message or to one start of a reply, each reply weighted
-against its group's rate. A change is to how replies are weighed (pairs: in each group, as many replies with the
-behaviour as without, each weighing one; pooled: every reply alike, whatever its message), to which replies are read
-(without the starts of replies; one half of the messages, then the other), to which neurons are taken (both ends: the
-neurons ranked first by the size of their score, those of negative score steered against their difference; without
-query neurons; MLP or attention neurons alone), or to how many are steered.
+GRNA ranks neurons by their difference between replies with and without the behaviour times the gradient of how much
+likelier the former are, on groups of replies to one message or one start of a reply, each reply weighted against its
+group's rate. A change is to how replies are weighed (pairs: in each group, as many replies with the behaviour as
+without, each weighing one; pooled: every reply alike, whatever its message), to which replies are read (without the
+starts of replies; one half of the messages, then the other), to which neurons are taken (both ends: the neurons ranked
+first by the size of their score, those of negative score steered against their difference; without query neurons; MLP
+or attention neurons alone), or to how many are steered.
 
-Steering strengths are not the same thing from one set of neurons to another, so changes meet GRNA at equal effect:
-what ordinary replies lose, per token, at the strength that gives as many replies showing the behaviour as GRNA at ×1,
-read between the strengths run. GRNA's earlier run, from its own page, says how far two runs of the same neurons
-differ."""
+Strengths do not compare between sets of neurons, so changes meet GRNA at equal effect: what ordinary replies lose,
+per token, at the strength showing the behaviour as often as GRNA at ×1, read between the strengths run. GRNA's earlier
+run says how far two runs of the same neurons differ."""
 
 import json
 from collections.abc import Callable
@@ -268,7 +267,10 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
         best = min(less, key=lambda key: less[key]) if less else None
         does = f"none of {count(len(changes))} changes gets there for less"
         if best:
-            does = f"{count(len(less))} of {count(len(changes))} changes get there for less, {VARIANTS[best].said} for "
+            get = "gets" if len(less) == 1 else "get"
+            does = (
+                f"{count(len(less))} of {count(len(changes))} changes {get} there for less, {VARIANTS[best].said} for "
+            )
             does += say(less[best], digits=3)
         findings.append(
             f"Turned {word}, GRNA at ×1 gives {say(control.share(mine), 'percent')} of replies showing it, from "
@@ -280,6 +282,7 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
     if again:
         gaps = [recipe.ahead(curve("earlier", sign)[1]["replies"], curve(GRNA, sign)[1]["replies"], e.seed)[0]
                 for sign in control.SENSES]  # fmt: skip
-        apart += f"; GRNA's earlier run differs from this one by {say(max(map(abs, gaps)), digits=0)} points at most"
+        most = say(max(map(abs, gaps)), digits=0)
+        apart += f"; GRNA's earlier run differs from this one by {most} point{'' if most == '1' else 's'} at most"
     return export.view(e.model, f"Does any change to the recipe beat GRNA on {title}?", [*findings, apart + "."],
                        sections)  # fmt: skip

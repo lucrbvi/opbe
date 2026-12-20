@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from neuron_lens import arch  # noqa: E402
 
-from grna import ablation, experiment, export  # noqa: E402
+from grna import experiment, export  # noqa: E402
 
 DATA = ROOT / "data" / "circuits"
 
@@ -35,22 +35,23 @@ def written(where: Path) -> float:
     return max((path.stat().st_mtime for path in where.iterdir() if path.name != "view.json"), default=0.0)
 
 
+def described(module) -> list[str]:
+    """An experiment's method: its own docstring, then that of what it shares with others, the behaviours' experiment
+    or the module it names LIBRARY, as the ablations of a behaviour do."""
+    library = experiment if hasattr(module, "BEHAVIOR") else getattr(module, "LIBRARY", None)
+    return method(module.__doc__ or "") + (method(library.__doc__ or "") if library is not None else [])
+
+
 def build(where: Path, runs: list[dict]) -> dict:
-    """The view of an experiment, dated by its last run in gpu.toml or, for a run off Modal, by its files. A
-    behaviour's method is its own docstring, then what every behaviour's experiment runs; that of the ablations of a
-    behaviour, named by SOURCE, its own docstring, then what every behaviour's ablations run."""
+    """The view of an experiment, dated by its last run in gpu.toml or, for a run off Modal, by its files."""
     module = importlib.import_module(f"experiments.{where.name}")
     shown = module.view(where)
-    library = (
-        experiment.__doc__ if hasattr(module, "BEHAVIOR") else ablation.__doc__ if hasattr(module, "SOURCE") else ""
-    )
-    shared = method(library or "")
     mine = [run for run in runs if run["experiment"] == where.name]
     run = mine[-1] if mine else None
     keys = ("date", "commit", "gpu", "batch_size", "container_seconds", "estimated_usd")
     date = run["date"] if run else datetime.fromtimestamp(written(where)).date().isoformat()
     model = shown["model"]
-    return {"name": where.name, "date": date, "method": method(module.__doc__ or "") + shared,
+    return {"name": where.name, "date": date, "method": described(module),
             "run": run and {key: run[key] for key in keys}, "slug": arch.stem(model) if model else None,
             **shown}  # fmt: skip
 
