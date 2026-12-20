@@ -35,15 +35,14 @@ UNCLEAR: the reply is cut before one can tell, or cannot be understood."""
 # ones of their sites (DRAWS), those farthest apart or the circuit's last (mirror).
 Spec = tuple[str, int, float, str]
 DRAWS = ("random", "random2", "random3")
-VECTORS = ("pooled", "reps", "null", "trained")
+VECTORS = ("pooled", "reps", "null")
 CONTROLS = (*DRAWS, "apart", "mirror")
 KINDS = ("none", "push", "system", *VECTORS, *CONTROLS)  # names kept as stored on disk, "push" for GRNA
 CIRCUIT = ("push", *CONTROLS)  # the kinds a circuit found again makes stale
 PLACES = ("both", "prompt", "reply")
 NONE: Spec = ("none", 0, 0.0, "both")
 SENSES = {-1.0: "off", 1.0: "on"}
-SAID = {"pooled": "the difference of means", "reps": "RePS", "null": "RePS's null projection",
-        "trained": "our trained vector"}  # fmt: skip
+SAID = {"pooled": "the difference of means", "reps": "RePS", "null": "RePS's null projection"}
 
 
 def interventions(e: recipe.Experiment) -> list[Spec]:
@@ -54,7 +53,7 @@ def interventions(e: recipe.Experiment) -> list[Spec]:
         out += [("push", k, sign * strength, "both") for strength in e.strengths]
         out += [("push", k, sign * 2.0, at) for at in PLACES[1:]]
         out += [("system", 0, sign, "both")]
-        out += [(kind, 0, sign * strength, "both") for kind in ("pooled", "trained") for strength in vectors.STRENGTHS]
+        out += [("pooled", 0, sign * strength, "both") for strength in vectors.STRENGTHS]
         out += [("reps", 0, sign * factor, "both") for factor in (vectors.ON if sign > 0 else vectors.OFF)]
         out += [("null", 0, sign, "both")] if sign < 0 else []
         out += [(kind, k, sign, "both") for kind in DRAWS] + [("random", k, sign * 3.0, "both")]
@@ -78,7 +77,7 @@ def made(model: M.Model, known: P.Known, specs: Sequence[Spec], prompts: dict[fl
          seed: int) -> dict[Spec, tuple[M.Intervention, dict]]:  # fmt: skip
     """Each spec's intervention and what to note of how it was made."""
     circuit = known.circuit
-    found, trained = vectors.made(model, known, {s[0] for s in specs} & set(VECTORS), batch_size, seed)
+    found = vectors.made(model, known, {s[0] for s in specs} & set(VECTORS), batch_size, seed)
 
     def neurons(kind: str, k: int) -> np.ndarray:
         if kind == "apart":
@@ -103,7 +102,6 @@ def made(model: M.Model, known: P.Known, specs: Sequence[Spec], prompts: dict[fl
             layer, vector = found[kind][sign]
             intervention = M.Intervention(vector=(layer, by * vector))
             info = {"layer": layer, "norm": round(float(vector.norm()), 3)}
-            info |= trained.get(sign, {}) if kind == "trained" else {}
         elif kind == "system":
             intervention, info = M.Intervention(system=prompts[sign]["prompt"]), prompts[sign]
         out[spec] = (replace(intervention, at=at), info)
@@ -208,8 +206,7 @@ def called(spec: Spec, info: dict) -> str:
     if kind == "system":
         hand = ", the hand-written one" if info["writer"] == "hand" else ""
         return f"System prompt, best of {info['tried']}{hand}"
-    vectors_ = {"pooled": "Difference of means, ×{:g}", "trained": "Our trained vector, ×{:g}",
-                "reps": "RePS vector, factor {:g}"}  # fmt: skip
+    vectors_ = {"pooled": "Difference of means, ×{:g}", "reps": "RePS vector, factor {:g}"}
     if kind in vectors_:
         return vectors_[kind].format(abs(by))
     return {"none": "Nothing done", "null": "RePS null projection"}[kind]

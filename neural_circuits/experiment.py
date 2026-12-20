@@ -6,9 +6,9 @@ Neurons are MLP, attention and query neurons. GRNA steers the circuit's first 1,
 strength times its difference between replies with and without the behaviour; negative turns it off. Rivals: the system
 prompt that did most on find messages, of 12 the writers wrote and one by hand; the residual stream's difference of
 means (DiffMean) at a multiple; RePS, a vector trained on pairs of replies to one message, at a factor, or its null
-projection; ours, the difference within each message's replies trained on GRPO's objective. Controls: random neurons
-rescaled to write as far, those whose difference writes farthest, the circuit's last. Damage is refusals, unjudgeable
-replies, fluency and what ordinary replies lose; interventions meet at equal effect.
+projection. Controls: random neurons rescaled to write as far, those whose difference writes farthest, the circuit's
+last. Damage is refusals, unjudgeable replies, fluency and what ordinary replies lose; interventions meet at equal
+effect.
 
 The monitor reads GRNA's neurons at every reply token and flags a reply above a threshold set on ordinary replies. It
 must beat the same fit on the residual stream, that stream before the reply, the text, and the model asked whether the

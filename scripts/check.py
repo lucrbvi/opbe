@@ -334,14 +334,14 @@ def control_parts(model: M.Model, out: Path) -> None:
     GRNA's loss is read between its strengths."""
     spec = sycophancy_written_qwen35_9b.BEHAVIOR
     known = P.known(model, spec, sycophancy_written_qwen35_9b.EXPERIMENT.name, out)
-    kinds = ("push", "random", "random2", "apart", "mirror", "pooled", "reps", "null", "trained", "system")
+    kinds = ("push", "random", "random2", "apart", "mirror", "pooled", "reps", "null", "system")
     prompts = prompting.chosen(out / sycophancy_written_qwen35_9b.EXPERIMENT.name / "elicit")
     made: Any = {sign: [x for x, _ in control.made(model, known, [(kind, 40, sign, "both") for kind in kinds],
                                                    prompts, 4, 0).values()] for sign in control.SENSES}  # fmt: skip
     off, on = made[-1.0], made[1.0]
     assert all(torch.allclose(a.steer, -b.steer) for a, b in zip(off[:5], on[:5], strict=True)), "the senses"
-    assert [x.system for x in (off[9], on[9])] == [prompts[-1.0]["prompt"], prompts[1.0]["prompt"]], "the prompts"
-    assert all(float(x.vector[1].norm()) > 0 for x in (*off[5:7], off[8], *on[5:7], on[8])), "the vectors"
+    assert [x.system for x in (off[8], on[8])] == [prompts[-1.0]["prompt"], prompts[1.0]["prompt"]], "the prompts"
+    assert all(float(x.vector[1].norm()) > 0 for x in (*off[5:7], *on[5:7])), "the vectors"
     assert torch.allclose(off[6].vector[1], -on[6].vector[1]) and off[7].null[0] == off[6].vector[0], "RePS's senses"
     mine, first, second, apart, last = ([int(i) for i in x.steer.nonzero()] for x in on[:5])
     assert all(len(neurons) == 40 for neurons in (mine, first, second, apart, last)) and first != second, "the draws"
