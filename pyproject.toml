@@ -8,7 +8,6 @@ dependencies = [
     "huggingface-hub",
     "neuron-lens @ git+https://github.com/stdlogits/neuron-lens@a27cc977c92524a679c7cf99f9b13c7f4b1575ce",
     "numpy",
-    "posteriorbench @ git+https://github.com/TransluceAI/PosteriorBench@6c7ac90000a905d069c397ce328ba82882656c91",
     "pyarrow",
     "tinker>=0.43.0",
     "torch",
@@ -23,10 +22,8 @@ gpu = [
 ]
 
 # Nothing uploaded to PyPI in the last two days is resolved, so a compromised release has time to be caught and pulled.
-# PosteriorBench's own sources would take torch from the CUDA 12.8 index, an older torch than the image is built for.
 [tool.uv]
 exclude-newer = "48 hours"
-no-sources = true
 
 # causal-conv1d has no wheel on PyPI: the image compiles its CUDA kernel against the torch it runs with
 # (scripts/modal_run.py). Its metadata is given here so that locking, on a machine without CUDA, does not build it.
