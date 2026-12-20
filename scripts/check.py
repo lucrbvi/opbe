@@ -28,7 +28,7 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from grna import control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
+from grna import ablation, control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
 from grna import model as M  # noqa: E402
 from grna import probe as P  # noqa: E402
 from grna import record as R  # noqa: E402
@@ -361,6 +361,41 @@ def control_parts(model: M.Model, out: Path) -> None:
     print("control: ok")
 
 
+def ablation_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
+    """The ablations of a behaviour's recipe: each variant reads and takes what it says, GRNA's is the recipe's own,
+    every strength is written once, and the page holds."""
+    attribution = P.known(model, spec, e.name, out).attribution
+    groups = [(M.head(model, g["prompt"]), g) for g in recipe.load(out / e.name / "elicit")[1]]
+    variants = ablation.VARIANTS
+    mine, senses = ablation.taken(attribution, variants[ablation.GRNA], e.neurons)
+    assert mine.tolist() == attribution.top(e.neurons).tolist() and bool((senses == 1).all()), "GRNA's own neurons"
+    ends, against = ablation.taken(attribution, variants["ends"], e.neurons)
+    score = attribution.delta * attribution.grad
+    assert np.array_equal(np.sign(score[ends]), against), "both ends are steered the way their score says"
+    assert np.abs(score[ends]).min() >= np.delete(np.abs(score), ends).max(), "both ends are the largest scores"
+    assert set(attribution.kind[ablation.taken(attribution, variants["mlp"], e.neurons)[0]]) == {"mlp"}, "the kinds"
+    halves = [ablation.read(variants[key], groups, e.seed)[0] for key in ("half_a", "half_b")]
+    told = [{g["prompt"] for _, g in half} for half in halves]
+    assert not told[0] & told[1] and told[0] | told[1] == {g["prompt"] for _, g in groups}, "the halves"
+    assert not any(g["start"] for _, g in ablation.read(variants["no_starts"], groups, e.seed)[0]), "the starts"
+    labels = [True, True, True, False, None]
+    assert sorted(ablation.paired(0)(labels)) == [-1.0, 0.0, 0.0, 0.0, 1.0], "pairs"
+    everyone = ablation.pooled([([], {"replies": [{"label": x} for x in labels]})])(labels)
+    assert everyone == [1.0, 1.0, 1.0, -3.0, 0.0], "pooled replies weigh as much on both sides"
+
+    where = out / "ablation"
+    ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
+    jobs = len(variants) * len(control.SENSES) * len(ablation.STRENGTHS) + 1
+    files = sorted(where.glob("*.*.json"))
+    assert len(files) == jobs, f"{len(files)} strengths written, of {jobs}"
+    stamps, before = [path.stat().st_mtime_ns for path in files], dict(ASKED)
+    ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
+    assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "a strength again"
+    found = export.problems(ablation.view(spec, e, where))
+    assert not found, found
+    print("ablation: ok")
+
+
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
@@ -428,6 +463,7 @@ def whole(model: M.Model) -> None:
                 rival = path.parent.name == "control" and path.name.split(".")[0] not in control.MEASURED
                 assert (a == path.stat().st_mtime_ns) if rival else (a < path.stat().st_mtime_ns), path.name
             control_parts(model, out)
+            ablation_parts(model, spec, e, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

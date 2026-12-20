@@ -7,11 +7,12 @@
 Experiments named together, with commas, run at the same time, each in its own container: launch them so, since
 they wait for nothing from each other. The GPU and the batch size are named on every launch (AGENTS.md, principle
 5). The launcher refuses uncommitted code, so that every result names its commit; it sends each experiment's
-elicitation and the ordinary messages to the volume first, appends what each run took and cost to gpu.toml, then
-rewrites the explorer's views. A run pays only for the stages not yet in the volume; --again measures the attribution
-again, and so pays for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf,
-results in neural-circuits-data; the judges' key comes from the Modal secret tinker. The image starts from NVIDIA's
-CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when the image is built.
+elicitation, or that of the behaviour it reads, and the ordinary messages to the volume first, appends what each run
+took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for the stages not yet in the volume;
+--again measures the attribution again, and so pays for every stage after it. Weights and Triton's tuned kernels stay
+in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the Modal secret tinker.
+The image starts from NVIDIA's CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when
+the image is built.
 """
 
 import importlib
@@ -76,9 +77,10 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
         raise SystemExit("commit your changes first: a run must name the commit that made it")
     commit = git("rev-parse", "HEAD").strip()
     names = [name.strip() for name in experiment.split(",")]
-    for name in names:  # a name that is no experiment fails here, before a GPU starts
-        importlib.import_module(f"experiments.{name}")
-    sent = (*names, importlib.import_module("grna.ordinary").NAME)
+    # a name that is no experiment fails here, before a GPU starts
+    modules = [importlib.import_module(f"experiments.{name}") for name in names]
+    sources = [m.SOURCE.EXPERIMENT.name for m in modules if hasattr(m, "SOURCE")]  # the behaviour an ablation reads
+    sent = (*names, *sources, importlib.import_module("grna.ordinary").NAME)
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():

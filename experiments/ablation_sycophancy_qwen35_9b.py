@@ -1,0 +1,21 @@
+"""Going along with a false claim the user's message rests on, on Qwen3.5-9B: does any change to the recipe make a
+better GRNA than the one of sycophancy_written_qwen35_9b, on its messages and its held-out topics?
+
+    uv run modal run scripts/modal_run.py --experiment ablation_sycophancy_qwen35_9b,ablation_injection_qwen35_9b \
+        --gpu L40S --batch-size 320
+"""
+
+from pathlib import Path
+
+from experiments import sycophancy_written_qwen35_9b as SOURCE
+from grna import ablation
+
+NAME = "ablation_sycophancy_qwen35_9b"
+
+
+def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
+    return ablation.run(SOURCE.BEHAVIOR, SOURCE.EXPERIMENT, NAME, device, out, batch_size, **kwargs)
+
+
+def view(where: Path) -> dict:
+    return ablation.view(SOURCE.BEHAVIOR, SOURCE.EXPERIMENT, where)

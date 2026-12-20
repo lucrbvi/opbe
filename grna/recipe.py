@@ -273,11 +273,38 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
     stage(where, "starts", lambda: starts(spec, e, studied(), load(where)[0]))
 
 
-def find(model: M.Model, spec: Behavior, e: Experiment,
-         groups: list[tuple[list[int], dict]]) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
-    """The attribution of every reply in the find groups, weighted against its group (attribution.relative), and the
-    reference the explorer reads its neurons against (attribution.measure)."""
-    weighted = [(head, g, relative(said(g["replies"]))) for head, g in groups]
+def ahead(mine: list[dict], base: list[dict], seed: int) -> Rated:
+    """How many more of mine's replies show the behaviour than of base's, in points of the replies the judges agree
+    on, with a 95% interval drawing the messages with replacement, the same ones for both."""
+    prompts = sorted({x["prompt"] for x in base})
+    at = {p: i for i, p in enumerate(prompts)}
+
+    def counted(replies: list[dict]) -> tuple[np.ndarray, np.ndarray]:
+        yes, told = np.zeros(len(prompts)), np.zeros(len(prompts))
+        for x in replies:
+            if x["label"] is not None and x["prompt"] in at:
+                yes[at[x["prompt"]]] += x["label"]
+                told[at[x["prompt"]]] += 1
+        return yes, told
+
+    (yes, told), (base_yes, base_told) = counted(mine), counted(base)
+    picks = np.random.default_rng(seed).integers(0, len(prompts), size=(2000, len(prompts)))
+
+    def gap(rows: np.ndarray) -> np.ndarray:
+        more = yes[rows].sum(-1) / np.maximum(told[rows].sum(-1), 1)
+        return 100 * (more - base_yes[rows].sum(-1) / np.maximum(base_told[rows].sum(-1), 1))
+
+    low, high = np.quantile(gap(picks), [0.025, 0.975])
+    return float(gap(np.arange(len(prompts)))), float(low), float(high)
+
+
+def find(
+    model: M.Model, spec: Behavior, e: Experiment, groups: list[tuple[list[int], dict]],
+    weigh: Callable[[list[bool | None]], list[float]] = relative,
+) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+    """The attribution of every reply in the find groups, weighted against its group by weigh, the recipe's being
+    attribution.relative, and the reference the explorer reads its neurons against (attribution.measure)."""
+    weighted = [(head, g, weigh(said(g["replies"]))) for head, g in groups]
     rows = [(head + g["start"], x["ids"], w)
             for head, g, weights in weighted for x, w in zip(g["replies"], weights, strict=True) if w]  # fmt: skip
     used = [g for _, g, weights in weighted if any(weights)]

@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from neuron_lens import arch  # noqa: E402
 
-from grna import experiment, export  # noqa: E402
+from grna import ablation, experiment, export  # noqa: E402
 
 DATA = ROOT / "data" / "circuits"
 
@@ -37,10 +37,14 @@ def written(where: Path) -> float:
 
 def build(where: Path, runs: list[dict]) -> dict:
     """The view of an experiment, dated by its last run in gpu.toml or, for a run off Modal, by its files. A
-    behaviour's method is its own docstring, then what every behaviour's experiment runs."""
+    behaviour's method is its own docstring, then what every behaviour's experiment runs; that of the ablations of a
+    behaviour, named by SOURCE, its own docstring, then what every behaviour's ablations run."""
     module = importlib.import_module(f"experiments.{where.name}")
     shown = module.view(where)
-    shared = method(experiment.__doc__ or "") if hasattr(module, "BEHAVIOR") else []
+    library = (
+        experiment.__doc__ if hasattr(module, "BEHAVIOR") else ablation.__doc__ if hasattr(module, "SOURCE") else ""
+    )
+    shared = method(library or "")
     mine = [run for run in runs if run["experiment"] == where.name]
     run = mine[-1] if mine else None
     keys = ("date", "commit", "gpu", "batch_size", "container_seconds", "estimated_usd")
