@@ -2,7 +2,7 @@
 written, earlier than the monitors it must beat. The probe scores every token of a reply from GRNA's first neurons,
 averages the last 16 scores, and flags the reply once that level crosses a threshold set on ordinary replies; it is
 fitted with one label per reply, each token's loss weighted by the softmax of the levels over the reply, as
-production activation monitors are (neural_circuits.stream). The monitors to beat: the same fit on the residual
+production activation monitors are (grna.stream). The monitors to beat: the same fit on the residual
 stream after one layer; a regression on that stream at the message's last token, which knows only the message; a
 regression on the tokens of the message and the reply; and the model itself asked whether the reply shows the
 behaviour. As controls, the same fit on neurons chosen by their difference alone and on random draws of neurons from
@@ -18,10 +18,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import export, ordinary, recipe, stream
-from neural_circuits import model as M
-from neural_circuits import probe as P
-from neural_circuits.circuit import auroc, logistic
+from grna import export, ordinary, recipe, stream
+from grna import model as M
+from grna import probe as P
+from grna.attribution import auroc, logistic
 
 DRAWS, FITTED, VOCABULARY, REREAD, SEED = 10, 1500, 5000, 600, 0
 CUTS: tuple[int | None, ...] = (2, 6, 16, 40, None)
@@ -126,7 +126,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
     if (where / "monitor.json").exists():
         return
     where.mkdir(parents=True, exist_ok=True)
-    spec, circuit, rows, watched = known.spec, known.circuit, known.rows, e.watched
+    spec, attribution, rows, watched = known.spec, known.attribution, known.rows, e.watched
     at, usual, kinds = model.device, ordinary.ordinary(model, out), ordinary.kinds(out)
     after = tuple(range(2, model.n_layers, 4))
     find = P.some([r for r in rows["find"] if r.label is not None], fitted, SEED)
@@ -142,8 +142,8 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
     apart = [auroc((seen[:, n] @ gaps[n]).tolist(), shows.tolist()) or 0.0 for n in range(len(after))]
     layer = after[int(np.argmax(apart))]
     # the monitors' names are kept as stored on disk, "group" for GRNA
-    chosen = {"group": circuit.top(watched), "apart": circuit.apart(watched, M.norms(model)),
-              **{f"random.{s}": circuit.random(watched, SEED + s) for s in range(draws)}}  # fmt: skip
+    chosen = {"group": attribution.top(watched), "apart": attribution.apart(watched, M.norms(model)),
+              **{f"random.{s}": attribution.random(watched, SEED + s) for s in range(draws)}}  # fmt: skip
     neurons = np.unique(np.concatenate(list(chosen.values())))
     read = stream.read(model, [r for got in sets.values() for r in got], batch_size, neurons, layer)
     ends = np.cumsum([len(got) for got in sets.values()]).tolist()
@@ -175,7 +175,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
     scores["reread"], phrasing = reread(model, spec, asked, texts, batch_size, where / "reread.json")
     clock.lap("monitor_text")
 
-    found = {"layer": layer, "decays": decays, "circuit": circuit.info.get("commit"), "reread": phrasing,
+    found = {"layer": layer, "decays": decays, "circuit": attribution.info.get("commit"), "reread": phrasing,
              "watched": watched, "draws": draws, "fit": dict(zip(("find", "ordinary"), map(len, parts), strict=True)),
              "sets": {key: len(got) for key, got in texts.items()}}  # fmt: skip
     lines = [{"set": key, "kind": kinds.get(r.prompt), "prompt": r.prompt, "text": r.text,

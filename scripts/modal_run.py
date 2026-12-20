@@ -8,8 +8,8 @@ Experiments named together, with commas, run at the same time, each in its own c
 they wait for nothing from each other. The GPU and the batch size are named on every launch (AGENTS.md, principle
 5). The launcher refuses uncommitted code, so that every result names its commit; it sends each experiment's
 elicitation and the ordinary messages to the volume first, appends what each run took and cost to gpu.toml, then
-rewrites the explorer's views. A run pays only for the stages not yet in the volume; --again finds the circuit again,
-and so pays for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf,
+rewrites the explorer's views. A run pays only for the stages not yet in the volume; --again measures the attribution
+again, and so pays for every stage after it. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf,
 results in neural-circuits-data; the judges' key comes from the Modal secret tinker. The image starts from NVIDIA's
 CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when the image is built.
 """
@@ -29,7 +29,7 @@ from modal.types import FileEntryType
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 75 * 60  # the most a launch can cost
 
-app = modal.App("neural-circuits")
+app = modal.App("grna")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
 results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
 image = (
@@ -45,7 +45,7 @@ image = (
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         }
     )  # fmt: skip
-    .add_local_python_source("neural_circuits", "experiments", ignore=["**/__pycache__/**"])
+    .add_local_python_source("grna", "experiments", ignore=["**/__pycache__/**"])
 )
 
 
@@ -54,7 +54,7 @@ image = (
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str, batch_size: int, again: bool) -> dict:
-        os.environ["NEURAL_CIRCUITS_COMMIT"] = commit
+        os.environ["GRNA_COMMIT"] = commit
         if again:
             (Path("/data/circuits") / experiment / "circuit.parquet").unlink(missing_ok=True)
         started = time.perf_counter()
@@ -78,7 +78,7 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
     names = [name.strip() for name in experiment.split(",")]
     for name in names:  # a name that is no experiment fails here, before a GPU starts
         importlib.import_module(f"experiments.{name}")
-    sent = (*names, importlib.import_module("neural_circuits.ordinary").NAME)
+    sent = (*names, importlib.import_module("grna.ordinary").NAME)
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():

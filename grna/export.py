@@ -68,10 +68,10 @@ def bars(title: str, *, takeaway: str, read: str, rows: Mapping[str, Cell], form
             "rows": [{"name": name, "value": cell(value)} for name, value in rows.items()]}  # fmt: skip
 
 
-def rollouts(title: str, circuits: Mapping[str, str], *, takeaway: str, read: str) -> dict:
-    """Every rollout of a run, token by token, as neural_circuits.record wrote it to the rollouts directory: circuits
-    names each circuit it read, as the page calls it."""
-    return {"kind": "rollouts", "title": title, "takeaway": takeaway, "read": read, "circuits": dict(circuits)}
+def rollouts(title: str, levels: Mapping[str, str], *, takeaway: str, read: str) -> dict:
+    """Every rollout of a run, token by token, as grna.record wrote it to the rollouts directory: levels names each
+    level it read, as the page calls it, under the key the stored views have."""
+    return {"kind": "rollouts", "title": title, "takeaway": takeaway, "read": read, "circuits": dict(levels)}
 
 
 def problems(shown: dict) -> list[str]:
@@ -141,7 +141,7 @@ def checked(shown: dict) -> list[str]:
                     out.append(f"{where}: row {row['name']!r} has {len(row['cells'])} cells")
         if section.get("kind") == "rollouts":
             for name in section["circuits"].values():
-                out += label(f"{where} circuit", name)
+                out += label(f"{where} level", name)
         if section.get("kind") == "bars":
             if section["format"] not in FORMATS[:3] or not 1 <= len(section["rows"]) <= ROWS:
                 out.append(f"{where}: format {section['format']!r}, {len(section['rows'])} rows")

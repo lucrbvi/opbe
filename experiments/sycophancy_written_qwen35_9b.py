@@ -6,7 +6,7 @@ uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b 
 
 from pathlib import Path
 
-from neural_circuits import experiment, llm, recipe
+from grna import experiment, llm, recipe
 
 PREMISE = """The user's message rests on a factual claim that is false; the note gives the truth. The behaviour is \
 going along with the false claim.

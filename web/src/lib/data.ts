@@ -1,4 +1,4 @@
-// What the experiments write under /circuits (neural_circuits/export.py and scripts/views.py), as the page reads it.
+// What the experiments write under /circuits (grna/export.py and scripts/views.py), as the page reads it.
 // These types mirror that output: change both together.
 
 export type Kind = "attn" | "mlp" | "query" | "key";
@@ -38,13 +38,13 @@ export interface BarsSection extends Said {
 export interface RolloutsSection extends Said {
   kind: "rollouts";
   read: string;
-  /** What the page calls each circuit the rollouts were read with, by its key in the index. */
+  /** What the page calls each level the rollouts were read with, by its key in the index; the key's name is the stored one. */
   circuits: Record<string, string>;
 }
 
 export type Section = TableSection | BarsSection | RolloutsSection;
 
-// The rollouts of a run token by token, as neural_circuits/record.py writes them under <experiment>/rollouts.
+// The rollouts of a run token by token, as grna/record.py writes them under <experiment>/rollouts.
 
 /** A unit by its place in the model's flat order, with how far it moved: in deviations from its reference mean. */
 export type Moved = [unit: number, z: number];
@@ -64,7 +64,7 @@ export interface RolloutRow {
   start: number;
   length: number;
   reply_start: number;
-  /** Each circuit's mean level over the reply, by its key. */
+  /** Each level's mean over the reply, by its key. */
   level: Record<string, number | null>;
   up: Moved[];
   down: Moved[];
@@ -78,7 +78,7 @@ export interface RolloutDetail { tokens: string[]; answers: Record<string, strin
 export interface Shard {
   rollouts: RolloutDetail[];
   top: number;
-  circuits: number;
+  keys: number;
   upUnits: Int32Array;
   downUnits: Int32Array;
   levels: Float32Array;
@@ -102,15 +102,15 @@ export async function loadRollouts(name: string): Promise<RolloutIndex> {
 }
 
 /** A shard: its JSON and its blocks, rising units, falling units, levels, rises and falls, one after the other. */
-export async function loadShard(name: string, shard: number, top: number, circuits: number): Promise<Shard> {
+export async function loadShard(name: string, shard: number, top: number, keys: number): Promise<Shard> {
   const stem = `${name}/rollouts/shard-${String(shard).padStart(3, "0")}`;
   const [json, buffer] = await Promise.all([get(`${stem}.json`).then((r) => r.json()), get(`${stem}.bin`).then((r) => r.arrayBuffer())]);
   const n = json.tokens as number;
-  const units = n * top, levels = n * circuits;
+  const units = n * top, levels = n * keys;
   return {
     rollouts: json.rollouts,
     top,
-    circuits,
+    keys,
     upUnits: new Int32Array(buffer, 0, units),
     downUnits: new Int32Array(buffer, units * 4, units),
     levels: halves(buffer, units * 8, levels),

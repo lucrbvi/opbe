@@ -4,9 +4,9 @@ check the kinds that need it, and the model answers each twice; written once, fo
 
 from pathlib import Path
 
-from neural_circuits import llm, recipe
-from neural_circuits import model as M
-from neural_circuits import probe as P
+from grna import llm, recipe
+from grna import model as M
+from grna import probe as P
 
 NAME = "ordinary_qwen35_9b"
 SIDES = ("fit", "threshold", "test")  # a third of the domains each

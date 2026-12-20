@@ -20,9 +20,9 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from neural_circuits import model as M
-from neural_circuits import probe as P
-from neural_circuits.circuit import GRAD_ROWS, GRAD_TOKENS
+from grna import model as M
+from grna import probe as P
+from grna.attribution import GRAD_ROWS, GRAD_TOKENS
 
 FITTED, TUNED = 600, 160  # the replies the difference of means is taken on, and those its layer is chosen on
 STRENGTHS = (0.5, 1.0, 2.0, 4.0)  # of the difference of means, in multiples of the vector

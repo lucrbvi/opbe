@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from neuron_lens import arch  # noqa: E402
 
-from neural_circuits import experiment, export  # noqa: E402
+from grna import experiment, export  # noqa: E402
 
 DATA = ROOT / "data" / "circuits"
 

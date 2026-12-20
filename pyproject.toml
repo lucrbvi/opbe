@@ -1,7 +1,7 @@
 [project]
-name = "neural-circuits"
+name = "grna"
 version = "0.1.0"
-description = "Find, control and monitor circuits of individual neurons behind a behaviour of a language model, on top of Neuron Lens."
+description = "GRNA: find the neurons behind a behaviour of a language model, steer them and monitor it with them, on top of Neuron Lens."
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
@@ -43,7 +43,7 @@ build-backend = "hatchling.build"
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["neural_circuits"]
+packages = ["grna"]
 
 [tool.ruff]
 line-length = 120

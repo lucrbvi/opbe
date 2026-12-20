@@ -16,7 +16,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from neural_circuits import llm, recipe  # noqa: E402
+from grna import llm, recipe  # noqa: E402
 
 name, count, seed = sys.argv[1], int(sys.argv[2]), int(sys.argv[4])
 llm.CONCURRENCY = int(sys.argv[3])  # ty: ignore[invalid-assignment]

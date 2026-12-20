@@ -1,5 +1,5 @@
-"""What the stages of an experiment share once a circuit is found: the behaviour's messages, replies and circuit
-loaded again, and the residual stream read over replies."""
+"""What the stages of an experiment share once its attribution is measured: the behaviour's messages, replies and
+attribution loaded again, and the residual stream read over replies."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import model as M
-from neural_circuits import recipe
-from neural_circuits.circuit import Circuit, relative
+from grna import model as M
+from grna import recipe
+from grna.attribution import Attribution, relative
 
 
 @dataclass
@@ -31,7 +31,7 @@ class Known:
     spec: recipe.Behavior
     name: str
     messages: list[dict]
-    circuit: Circuit
+    attribution: Attribution
     rows: dict[str, list[Row]]
 
 
@@ -52,9 +52,9 @@ def replies(model: M.Model, name: str, out: Path) -> tuple[list[dict], dict[str,
 
 
 def known(model: M.Model, spec: recipe.Behavior, name: str, out: Path) -> Known:
-    """A behaviour as the experiment named left it in out: its messages, their replies and its circuit."""
+    """A behaviour as the experiment named left it in out: its messages, their replies and its attribution."""
     messages, rows = replies(model, name, out)
-    return Known(spec, name, messages, Circuit.load(out / name / "circuit.parquet"), rows)
+    return Known(spec, name, messages, Attribution.load(out / name / "circuit.parquet"), rows)
 
 
 def some(rows: Sequence[Row], most: int, seed: int, mixed: bool = False) -> list[Row]:
@@ -73,7 +73,7 @@ def some(rows: Sequence[Row], most: int, seed: int, mixed: bool = False) -> list
 
 def contrast(logp: torch.Tensor, rows: Sequence[Row]) -> float:
     """How much likelier the replies that show the behaviour are than the others to the same message: the weighted
-    sum of the replies' log-probabilities per unit of positive weight, what a circuit's gradient is taken of."""
+    sum of the replies' log-probabilities per unit of positive weight, what an attribution's gradient is taken of."""
     weight = torch.tensor([r.weight for r in rows], dtype=torch.float64)
     return float((logp.double() * weight).sum() / weight.clamp_min(0).sum().clamp_min(1e-12))
 

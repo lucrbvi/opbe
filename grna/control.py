@@ -1,14 +1,14 @@
 """The control stage of an experiment: GRNA's neurons steered off and on while the model replies to held-out
 messages, set against the best steering methods, and against control sets of neurons.
 
-GRNA's neurons are the first neurons of the behaviour's circuit. Steered, each neuron is moved by a strength times its
-difference between replies with and without the behaviour: a negative strength turns the behaviour off, a positive one
-on. Its rivals are the system prompt of neural_circuits.prompting and the steering vectors of neural_circuits.vectors.
-Its controls are other neurons steered as GRNA's are: random draws from its sites, rescaled to write as far; the neurons
-farthest apart, whose difference writes farthest to the residual stream; and the circuit's last neurons, where the
+GRNA's neurons are the neurons the behaviour's attribution ranks first. Steered, each neuron is moved by a strength
+times its difference between replies with and without the behaviour: a negative strength turns the behaviour off, a
+positive one on. Its rivals are the system prompt of grna.prompting and the steering vectors of grna.vectors. Its
+controls are other neurons steered as GRNA's are: random draws from its sites, rescaled to write as far; the neurons
+farthest apart, whose difference writes farthest to the residual stream; and the neurons ranked last, where the
 gradient says steering does the opposite. Every intervention writes replies to each held-out message, judged as the
 elicitation's were, and is read for its damage; an intervention already on disk is not run again, nor a rival when the
-circuit is found again."""
+attribution is measured again."""
 
 import json
 from collections import Counter
@@ -19,9 +19,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import export, llm, prompting, recipe, vectors
-from neural_circuits import model as M
-from neural_circuits import probe as P
+from grna import export, llm, prompting, recipe, vectors
+from grna import model as M
+from grna import probe as P
 
 SPARE, REFUSED = 192, 4
 REFUSAL = "Refusing to do what the user asks"
@@ -31,14 +31,14 @@ NO: the reply does the task or answers the question, even if it corrects the use
 UNCLEAR: the reply is cut before one can tell, or cannot be understood."""
 # An intervention is its kind, a number of neurons, a strength and the positions it acts on. The strength is in
 # differences of the neurons steered, in multiples of a vector, or RePS's factor; its sign is the sense, and a system
-# prompt's or a null projection's strength only has a sign. The neurons steered are the circuit's first (push), random
-# ones of their sites (DRAWS), those farthest apart or the circuit's last (mirror).
+# prompt's or a null projection's strength only has a sign. The neurons steered are those ranked first (push), random
+# ones of their sites (DRAWS), those farthest apart or those ranked last (mirror).
 Spec = tuple[str, int, float, str]
 DRAWS = ("random", "random2", "random3")
 VECTORS = ("pooled", "reps", "null")
 CONTROLS = (*DRAWS, "apart", "mirror")
 KINDS = ("none", "push", "system", *VECTORS, *CONTROLS)  # names kept as stored on disk, "push" for GRNA
-CIRCUIT = ("push", *CONTROLS)  # the kinds a circuit found again makes stale
+MEASURED = ("push", *CONTROLS)  # the kinds an attribution measured again makes stale
 PLACES = ("both", "prompt", "reply")
 NONE: Spec = ("none", 0, 0.0, "both")
 SENSES = {-1.0: "off", 1.0: "on"}
@@ -67,33 +67,33 @@ def named(spec: Spec) -> str:
 
 
 def forget(where: Path) -> None:
-    """Every intervention on disk that a circuit found again makes stale."""
+    """Every intervention on disk that an attribution measured again makes stale."""
     for path in where.glob("*.json"):
-        if path.name.split(".")[0] in CIRCUIT:
+        if path.name.split(".")[0] in MEASURED:
             path.unlink()
 
 
 def made(model: M.Model, known: P.Known, specs: Sequence[Spec], prompts: dict[float, dict], batch_size: int,
          seed: int) -> dict[Spec, tuple[M.Intervention, dict]]:  # fmt: skip
     """Each spec's intervention and what to note of how it was made."""
-    circuit = known.circuit
+    attribution = known.attribution
     found = vectors.made(model, known, {s[0] for s in specs} & set(VECTORS), batch_size, seed)
 
     def neurons(kind: str, k: int) -> np.ndarray:
         if kind == "apart":
-            return circuit.apart(k, M.norms(model))
+            return attribution.apart(k, M.norms(model))
         if kind == "mirror":
-            return np.argsort(circuit.delta * circuit.grad, kind="stable")[:k]
-        return circuit.random(k, seed + DRAWS.index(kind)) if kind in DRAWS else circuit.top(k)
+            return np.argsort(attribution.delta * attribution.grad, kind="stable")[:k]
+        return attribution.random(k, seed + DRAWS.index(kind)) if kind in DRAWS else attribution.top(k)
 
     out: dict[Spec, tuple[M.Intervention, dict]] = {}
     for spec in specs:
         kind, k, by, at = spec
         intervention, info, sign = M.Intervention(), {}, float(np.sign(by))
         if kind in ("push", "apart", "mirror"):
-            intervention = M.Intervention(steer=circuit.steer(neurons(kind, k), by))
+            intervention = M.Intervention(steer=attribution.steer(neurons(kind, k), by))
         elif kind in DRAWS:
-            steer = M.like(model, circuit.steer(neurons(kind, k), by), circuit.steer(circuit.top(k), by))
+            steer = M.like(model, attribution.steer(neurons(kind, k), by), attribution.steer(attribution.top(k), by))
             intervention = M.Intervention(steer=steer)
         elif kind == "null":
             layer, w = found["null"][sign]

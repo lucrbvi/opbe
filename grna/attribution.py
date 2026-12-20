@@ -1,5 +1,6 @@
-"""A circuit is every neuron of the model ranked by grad: its weighted mean difference between replies that show the
-behaviour and replies that do not, times the gradient of how much likelier the former are."""
+"""An attribution is every neuron of the model with its score: its weighted mean difference between replies that show
+the behaviour and replies that do not, times the gradient of how much likelier the former are. GRNA's neurons are those
+it ranks first."""
 
 import json
 from collections.abc import Callable, Generator, Sequence
@@ -12,7 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import torch
 
-from neural_circuits import model as M
+from grna import model as M
 
 # A gradient pass holds every layer's activations: 16 rows of 196 tokens ran out of an L40S's 44 GB, 16 of 136 did not
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
@@ -23,7 +24,7 @@ DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
 
 
 @dataclass
-class Circuit:
+class Attribution:
     model: str
     behavior: str
     layer: np.ndarray
@@ -42,8 +43,8 @@ class Circuit:
         return np.argsort(-(self.delta * self.grad), kind="stable")[:k]
 
     def apart(self, k: int, norms: np.ndarray) -> np.ndarray:
-        """The k neurons whose difference writes farthest to the residual, norms being model.norms: the circuit's
-        choice without its gradient."""
+        """The k neurons whose difference writes farthest to the residual, norms being model.norms: the choice
+        of neurons without the gradient."""
         return np.argsort(-(np.abs(self.delta) * norms), kind="stable")[:k]
 
     def random(self, k: int, seed: int) -> np.ndarray:
@@ -70,7 +71,7 @@ class Circuit:
         pq.write_table(table.replace_schema_metadata({"circuit": json.dumps(meta)}), path, compression="zstd")
 
     @classmethod
-    def load(cls, path: Path) -> "Circuit":
+    def load(cls, path: Path) -> "Attribution":
         table = pq.read_table(path, columns=["layer", "kind", "neuron", *COLUMNS])
         meta = json.loads(table.schema.metadata[b"circuit"])
         cols = {c: table.column(c).to_numpy() for c in ("layer", "neuron", *COLUMNS)}
@@ -88,7 +89,7 @@ def relative(labels: Sequence[bool | None]) -> list[float]:
 
 
 def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: Sequence[list[int]],
-            weights: Sequence[float], info: dict) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+            weights: Sequence[float], info: dict) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """on and off are the weighted means, over the replies of positive and of negative weight, of each neuron's mean
     over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a steer of
     every neuron at every position, per unit of positive weight. Also returns each neuron's mean and floored deviation
@@ -126,7 +127,7 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
     spread = (square / max(count, 1) - mean**2).clamp_min(0).sqrt()
     for s in model.sites:
         spread[s.span] = spread[s.span].clamp_min(FLOOR * float(spread[s.span].median()))
-    circuit = Circuit(
+    attribution = Attribution(
         model.id, name,
         layer=np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
         kind=np.concatenate([np.full(s.width, s.kind) for s in model.sites]),
@@ -135,7 +136,7 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         off=(sums[-1] / max(hides, 1e-12)).float().cpu().numpy(),
         grad=(grad / max(shows, 1e-12)).numpy(), info={**info, "replies": len(rows), "weight": round(shows, 4)},
     )  # fmt: skip
-    return circuit, (mean.float(), spread.float())
+    return attribution, (mean.float(), spread.float())
 
 
 @torch.no_grad()
@@ -171,7 +172,7 @@ def auroc(scores: list[float], labels: list[bool]) -> float | None:
 
 @dataclass
 class Probe:
-    """A linear monitor: a row's score is ((x - mean) / spread) @ weights. Read token by token (neural_circuits.stream),
+    """A linear monitor: a row's score is ((x - mean) / spread) @ weights. Read token by token (grna.stream),
     a token's level is the mean of the last window scores of its reply, of all of them so far without a window. decay
     is the weight decay it was fitted with."""
 
@@ -232,15 +233,15 @@ def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int]) -> Probe:
 
 
 @contextmanager
-def monitor(model: M.Model, circuit: Circuit, neurons: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
-    """The circuit's level [batch, position] after a pass: 0 where its neurons sit at their means without the
+def monitor(model: M.Model, attribution: Attribution, neurons: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
+    """The level of the neurons named [batch, position] after a pass: 0 where they sit at their means without the
     behaviour, 1 where they sit at their means with it."""
-    delta = np.zeros_like(circuit.on)
-    delta[neurons] = circuit.delta[neurons]
+    delta = np.zeros_like(attribution.on)
+    delta[neurons] = attribution.delta[neurons]
     weight = torch.from_numpy(delta / max(float((delta**2).sum()), 1e-30))
     sites = [s for s in model.sites if bool(weight[s.span].any())]
     w = {s.start: weight[s.span].to(model.device) for s in sites}
-    off = {s.start: torch.from_numpy(circuit.off[s.span]).to(model.device) for s in sites}
+    off = {s.start: torch.from_numpy(attribution.off[s.span]).to(model.device) for s in sites}
     parts: dict[int, torch.Tensor] = {}
 
     def read(site: M.Site, x: torch.Tensor) -> None:

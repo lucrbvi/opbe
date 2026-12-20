@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from neural_circuits import llm, recipe  # noqa: E402
+from grna import llm, recipe  # noqa: E402
 
 name, count = sys.argv[1], int(sys.argv[2])
 e = recipe.Experiment(name=name)

@@ -23,9 +23,9 @@ function themePreflight(): Plugin {
   };
 }
 
-/** The circuits the experiments wrote to ../data/circuits, at /circuits: served from there by the dev
+/** What the experiments wrote to ../data/circuits, at /circuits: served from there by the dev
  * server, and copied into the build without the parquet tables, which the page does not read. */
-function circuits(): Plugin {
+function results(): Plugin {
   const ROOT = resolve(import.meta.dirname, "../data/circuits");
   const TYPES: Record<string, string> = { ".json": "application/json", ".bin": "application/octet-stream" };
   const files = (dir: string): string[] =>
@@ -34,7 +34,7 @@ function circuits(): Plugin {
       return statSync(path).isDirectory() ? files(path) : extname(name) in TYPES ? [path] : [];
     });
   return {
-    name: "circuits",
+    name: "results",
     configureServer(server) {
       server.middlewares.use("/circuits", (request, response, next) => {
         const path = normalize(join(ROOT, decodeURIComponent((request.url ?? "").split("?")[0])));
@@ -54,7 +54,7 @@ function circuits(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), themePreflight(), circuits()],
+  plugins: [svelte(), themePreflight(), results()],
   // Ledger ships .svelte.ts modules, which the dependency pre-bundling hands to Svelte with their types
   // still in. The dev server serves it as source instead.
   optimizeDeps: { exclude: ["@stdlogits/ledger"] },

@@ -199,7 +199,7 @@ class Studied:
                system: str | None = None) -> list[list[list[int]]]:  # fmt: skip
         """Each prompt's replies as tokens, without the token that ends them, under the system prompt if given; with
         after, each continues after[i] and holds only what follows it."""
-        from neural_circuits.model import chat
+        from grna.model import chat
 
         stop = [self.tok.convert_tokens_to_ids("<|im_end|>"), self.tok.eos_token_id]
         # no seed: Tinker gives every sample of a request the same seed, so the samples would all be one reply

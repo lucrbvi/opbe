@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from neural_circuits import llm, recipe
+from grna import llm, recipe
 
 CANDIDATES, TESTED, SAMPLES = 4, 16, 4
 SENSES = {-1.0: "never", 1.0: "always"}

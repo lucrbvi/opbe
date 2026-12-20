@@ -1,5 +1,5 @@
 """The recipe: what a behaviour is, how messages that bring it out are elicited on Tinker in stages, each written once
-to its own file, and how its circuit is found on the model's own replies to them, with no system prompt."""
+to its own file, and how its attribution is measured on the model's own replies to them, with no system prompt."""
 
 import json
 import os
@@ -14,9 +14,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import llm
-from neural_circuits import model as M
-from neural_circuits.circuit import Circuit, measure, relative
+from grna import llm
+from grna import model as M
+from grna.attribution import Attribution, measure, relative
 
 OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
 WRITERS = {"glm-5.3-flash": "GLM-5.3-Flash", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
@@ -70,9 +70,9 @@ class Experiment:
     """Each writer answers the brief calls times with per_call messages, then round_calls times a round, shown the shown
     best and shown // 2 worst kept messages. Each kept message is answered samples times. Where replies that show the
     behaviour are given at least once and at most a rare share of the time, each of them is cut after each of cuts
-    tokens and continued continuations times. held_samples replies per held-out message test GRNA, the circuit's first
-    neurons steered off and on at strengths, 1 among them, and each intervention it must beat; limit caps the held-out
-    messages. The monitor reads the circuit's first watched neurons."""
+    tokens and continued continuations times. held_samples replies per held-out message test GRNA, the neurons ranked
+    first steered off and on at strengths, 1 among them, and each intervention it must beat; limit caps the held-out
+    messages. The monitor reads the watched neurons ranked first."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -98,8 +98,8 @@ class Experiment:
 
 
 def commit() -> str | None:
-    if "NEURAL_CIRCUITS_COMMIT" in os.environ:
-        return os.environ["NEURAL_CIRCUITS_COMMIT"]
+    if "GRNA_COMMIT" in os.environ:
+        return os.environ["GRNA_COMMIT"]
     got = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=Path(__file__).parent)
     return got.stdout.strip() or None
 
@@ -274,9 +274,9 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
 
 
 def find(model: M.Model, spec: Behavior, e: Experiment,
-         groups: list[tuple[list[int], dict]]) -> tuple[Circuit, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
-    """The circuit of every reply in the find groups, weighted against its group (circuit.relative), and the
-    reference the explorer reads its neurons against (circuit.measure)."""
+         groups: list[tuple[list[int], dict]]) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+    """The attribution of every reply in the find groups, weighted against its group (attribution.relative), and the
+    reference the explorer reads its neurons against (attribution.measure)."""
     weighted = [(head, g, relative(said(g["replies"]))) for head, g in groups]
     rows = [(head + g["start"], x["ids"], w)
             for head, g, weights in weighted for x, w in zip(g["replies"], weights, strict=True) if w]  # fmt: skip

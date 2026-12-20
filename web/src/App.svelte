@@ -15,7 +15,7 @@
 
 <div class="site" use:tips>
   <header>
-    <a class="mark" href="#/">Neural Circuits</a>
+    <a class="mark" href="#/">GRNA</a>
     <nav aria-label="Site">
       <a href="https://neuron-lens.com" target="_blank" rel="noreferrer">Neuron Lens</a>
       <ThemeButton {theme} />

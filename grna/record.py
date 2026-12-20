@@ -1,5 +1,5 @@
-"""Rollouts read token by token for the explorer: the circuit's level, and the TOP neurons that rise and the TOP that
-fall most against the reference (in its deviations), at each token and over the reply.
+"""Rollouts read token by token for the explorer: the level of GRNA's neurons, and the TOP neurons that rise and the TOP
+that fall most against the reference (in its deviations), at each token and over the reply.
 
 In the directory given: index.json lists the rollouts; shard-NNN.json holds SHARD rollouts' tokens and details, and
 shard-NNN.bin their numbers block after block over the shard's tokens: rising neurons (int32, TOP a token), falling
@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from neural_circuits import model as M
-from neural_circuits.circuit import Circuit, monitor
+from grna import model as M
+from grna.attribution import Attribution, monitor
 
 TOP, SHARD, TOKENS = 8, 64, 8192
 
@@ -43,10 +43,10 @@ def listed(neurons: np.ndarray, values: np.ndarray) -> list[list[list]]:
 
 
 @torch.no_grad()
-def read(model: M.Model, circuit: Circuit, neurons: np.ndarray, rollouts: Sequence[Rollout],
+def read(model: M.Model, attribution: Attribution, neurons: np.ndarray, rollouts: Sequence[Rollout],
          steers: Mapping[str, torch.Tensor], reference: tuple[torch.Tensor, torch.Tensor],
          rows: int) -> list[dict]:  # fmt: skip
-    """Each rollout read under its steer, with the circuit's level at each token. An unsteered rollout also gets its
+    """Each rollout read under its steer, with the level of neurons at each token. An unsteered rollout also gets its
     reply's fluency from the same pass: its mean log-probability per token, NaN when empty."""
     mean, spread = (t.to(model.device) for t in reference)
 
@@ -63,7 +63,7 @@ def read(model: M.Model, circuit: Circuit, neurons: np.ndarray, rollouts: Sequen
                     found[key].append((top.values, top.indices + site.start))
 
         vector = steers.get(steer)
-        with M.intervene(model, M.Intervention(steer=vector)), monitor(model, circuit, neurons) as level:
+        with M.intervene(model, M.Intervention(steer=vector)), monitor(model, attribution, neurons) as level:
             with M.tap(model.sites, seen):
                 total, count = M.reply_logprobs(model, b)
             levels = level()
@@ -135,26 +135,26 @@ def write(model: M.Model, name: str, rollouts: Sequence[Rollout], got: list[dict
     return sorted(named)
 
 
-def labels(circuit: Circuit, neurons: list[int], where: Path) -> int:
+def labels(attribution: Attribution, neurons: list[int], where: Path) -> int:
     """Neuron Lens's labels of both poles of the neurons, a file per layer; none for a model it has not labelled."""
     import pyarrow.parquet as pq
     from huggingface_hub import hf_hub_download
     from neuron_lens import arch
 
     chosen = np.array(neurons, dtype=np.int64)
-    by_layer: dict[int, dict] = {layer: {} for layer in range(int(circuit.layer.max()) + 1)}
+    by_layer: dict[int, dict] = {layer: {} for layer in range(int(attribution.layer.max()) + 1)}
     none = lambda v: None if isinstance(v, float) and v != v else v  # noqa: E731
     try:
-        dataset, stem = arch.homes(circuit.model)[1], arch.stem(circuit.model)
-        for layer, kind in sorted({(int(circuit.layer[u]), str(circuit.kind[u])) for u in chosen}):
+        dataset, stem = arch.homes(attribution.model)[1], arch.stem(attribution.model)
+        for layer, kind in sorted({(int(attribution.layer[u]), str(attribution.kind[u])) for u in chosen}):
             folder = {"mlp": "neurons", "attn": "attn_neurons", "query": "query_neurons", "key": "query_neurons"}[kind]
             path = hf_hub_download(dataset, f"{stem}/{folder}/labels/L{layer:02d}.parquet", repo_type="dataset")
             fires = kind if kind in ("query", "key") else "fires"  # a query neuron's side fires where its key or query
             poles = {(r["neuron"], r["pole"]): {"fires": none(r[fires]), "fires_conf": none(r[f"{fires}_conf"]),
                                                 "writes": none(r["writes"]), "writes_conf": none(r["writes_conf"])}
                      for r in pq.read_table(path).to_pylist()}  # fmt: skip
-            for u in chosen[(circuit.layer[chosen] == layer) & (circuit.kind[chosen] == kind)].tolist():
-                plus, minus = poles.get((int(circuit.neuron[u]), 1)), poles.get((int(circuit.neuron[u]), -1))
+            for u in chosen[(attribution.layer[chosen] == layer) & (attribution.kind[chosen] == kind)].tolist():
+                plus, minus = poles.get((int(attribution.neuron[u]), 1)), poles.get((int(attribution.neuron[u]), -1))
                 if plus or minus:
                     by_layer[layer][u] = {"plus": plus, "minus": minus}
     except Exception as error:  # noqa: BLE001

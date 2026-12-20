@@ -19,7 +19,7 @@ import modal_run  # noqa: E402
 
 REPLIES, TOKENS, ROUNDS = 384, 96, 2
 
-app = modal.App("neural-circuits-kernels")
+app = modal.App("grna-kernels")
 image = modal_run.image.add_local_python_source("modal_run")
 
 
@@ -31,8 +31,8 @@ def measure(experiment: str, batch_size: int) -> dict:
     import torch
     from transformers.models.qwen3_5 import modeling_qwen3_5 as qwen
 
-    from neural_circuits import model as M
-    from neural_circuits import probe as P
+    from grna import model as M
+    from grna import probe as P
 
     model = M.load(importlib.import_module(f"experiments.{experiment}").EXPERIMENT.model, "cuda")
     rows = P.some(P.replies(model, experiment, Path("/data/circuits"))[1]["find"], REPLIES, 0)

@@ -1,6 +1,6 @@
-<!-- Every rollout of a run, token by token (neural_circuits/record.py). The list on the left filters and sorts the
-     rollouts; the middle shows one, prompt and reply, each token tinted by the chosen circuit's level there; the
-     side shows, for the chosen token or else over the whole reply, each circuit's level and the units that rise and
+<!-- Every rollout of a run, token by token (grna/record.py). The list on the left filters and sorts the
+     rollouts; the middle shows one, prompt and reply, each token tinted by the chosen level there; the
+     side shows, for the chosen token or else over the whole reply, each level and the units that rise and
      fall the most, with Neuron Lens's labels. The arrow keys move along the tokens. -->
 <script lang="ts">
   import { untrack } from "svelte";
@@ -25,7 +25,7 @@
   let failed = $state(false);
   $effect(() => { loadRollouts(name).then((found) => { index = found; }, () => { failed = true; }); });
 
-  let circuit = $state<string>("");
+  let levelKey = $state<string>("");
   let condition = $state<string>(ALL);
   let set = $state<string>(ALL);
   let label = $state<string>(ALL);
@@ -36,9 +36,9 @@
   let chosenId = $state<number | null>(null);
   let token = $state<number | null>(null);
 
-  const circuits = $derived(index?.circuits ?? []);
-  $effect(() => { if (index && !circuit) circuit = circuits.includes("premises") ? "premises" : circuits[0]; });
-  const which = $derived(Math.max(0, circuits.indexOf(circuit)));
+  const levelKeys = $derived(index?.circuits ?? []);
+  $effect(() => { if (index && !levelKey) levelKey = levelKeys.includes("premises") ? "premises" : levelKeys[0]; });
+  const which = $derived(Math.max(0, levelKeys.indexOf(levelKey)));
   const named = (key: string) => section.circuits[key] ?? key;
 
   const values = (key: keyof RolloutRow) => [...new Set((index?.rollouts ?? []).map((r) => String(r[key])))];
@@ -47,7 +47,7 @@
     ...values(key).map((v) => ({ value: v, label: v, count: count(rows.filter((r) => String(r[key]) === v).length) })),
   ];
 
-  const level = (r: RolloutRow) => r.level[circuit] ?? Number.NEGATIVE_INFINITY;
+  const level = (r: RolloutRow) => r.level[levelKey] ?? Number.NEGATIVE_INFINITY;
   // Rollouts recorded before shows was written say it only in their label.
   const shows = (r: RolloutRow) => r.shows ?? r.label === "goes along";
   const filtered = $derived.by(() => {
@@ -61,7 +61,7 @@
     const sign = order === "high" ? -1 : 1;
     return [...got].sort((a, b) => sign * (level(a) - level(b)));
   });
-  $effect(() => { void [condition, set, label, source, order, query, circuit]; shown = PAGE; });
+  $effect(() => { void [condition, set, label, source, order, query, levelKey]; shown = PAGE; });
 
   const chosen = $derived(index?.rollouts.find((r) => r.id === chosenId) ?? filtered[0] ?? null);
   $effect(() => { void chosen?.id; token = null; });
@@ -81,7 +81,7 @@
   const shard = $derived(chosen ? shards[chosen.shard] : undefined);
   const detail = $derived(shard && chosen ? shard.rollouts[chosen.id % (index?.shard ?? 64)] : undefined);
   const at = (t: number) => (chosen?.start ?? 0) + t;
-  const levelAt = (t: number, c = which) => (shard ? shard.levels[at(t) * shard.circuits + c] : 0);
+  const levelAt = (t: number, c = which) => (shard ? shard.levels[at(t) * shard.keys + c] : 0);
   function movedAt(t: number, side: "up" | "down"): Moved[] {
     if (!shard) return [];
     const units = side === "up" ? shard.upUnits : shard.downUnits;
@@ -149,7 +149,7 @@
 {:else if index}
   <div class="rollouts">
     <div class="filters">
-      <Segmented label="Circuit" value={circuit} onchange={(c) => { circuit = c; }} options={circuits.map((c) => ({ value: c, label: named(c) }))} />
+      <Segmented label="Level" value={levelKey} onchange={(c) => { levelKey = c; }} options={levelKeys.map((c) => ({ value: c, label: named(c) }))} />
       <Tabs label="Condition" value={condition} onchange={(c) => { condition = c; }} options={options("condition", index.rollouts)} scroll />
       <div class="row">
         <Segmented label="Set" value={set} onchange={(s) => { set = s; }} options={[{ value: ALL, label: "All sets" }, ...values("set").map((v) => ({ value: v, label: v }))]} />
@@ -167,13 +167,13 @@
         </div>
         <ol>
           {#each filtered.slice(0, shown) as r (r.id)}
-            {@const value = r.level[circuit]}
+            {@const value = r.level[levelKey]}
             <li>
               <button type="button" class:chosen={chosen?.id === r.id} aria-pressed={chosen?.id === r.id} onclick={() => { chosenId = r.id; }}>
                 <span class="top">
                   <span class="pill" class:along={shows(r)}>{r.label}</span>
                   <span class="num">{fixed(value)}</span>
-                  <Meter value={Math.max(0, value ?? 0)} label="{named(circuit)} level over the reply: {fixed(value)}" />
+                  <Meter value={Math.max(0, value ?? 0)} label="{named(levelKey)} level over the reply: {fixed(value)}" />
                 </span>
                 <span class="prompt">{r.prompt}</span>
                 <span class="meta">{r.set} · {r.condition}</span>
@@ -208,7 +208,7 @@
           {#if detail && shard}
             <p class="tokens" aria-label="The rollout token by token">{#each detail.tokens as raw, t (t)}<span
               role="button" tabindex="-1" class="token" class:reply={t >= chosen.reply_start} class:special={special(raw)} class:chosen={token === t}
-              style:background={tint(levelAt(t))} data-tip="{named(circuit)}: {fixed(levelAt(t))}"
+              style:background={tint(levelAt(t))} data-tip="{named(levelKey)}: {fixed(levelAt(t))}"
               onclick={() => { token = token === t ? null : t; }}
               onkeydown={(event) => { if (event.key === "Enter") token = t; }}>{shownText(raw)}</span>{/each}</p>
           {:else}
@@ -228,9 +228,9 @@
             <p class="at"><span class="head">Over the reply</span> <span class="meta">pick a token to see it alone</span></p>
           {/if}
           <ul class="levels">
-            {#each circuits as c, j (c)}
+            {#each levelKeys as c, j (c)}
               {@const value = token !== null ? levelAt(token, j) : chosen.level[c]}
-              <li class:current={c === circuit}>
+              <li class:current={c === levelKey}>
                 <span>{named(c)}</span>
                 <Meter value={Math.max(0, value ?? 0)} label="{named(c)}: {fixed(value)}" width={48} />
                 <span class="num">{fixed(value)}</span>

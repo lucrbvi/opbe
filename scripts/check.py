@@ -28,11 +28,11 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from neural_circuits import control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
-from neural_circuits import model as M  # noqa: E402
-from neural_circuits import probe as P  # noqa: E402
-from neural_circuits import record as R  # noqa: E402
-from neural_circuits.circuit import Circuit, auroc, means, measure, monitor, relative  # noqa: E402
+from grna import control, experiment, export, llm, ordinary, prompting, recipe, stream  # noqa: E402
+from grna import model as M  # noqa: E402
+from grna import probe as P  # noqa: E402
+from grna import record as R  # noqa: E402
+from grna.attribution import Attribution, auroc, means, measure, monitor, relative  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 VOCAB = 4096
@@ -141,19 +141,19 @@ def model_parts(model: M.Model) -> None:
     print("model: ok")
 
 
-def circuit_parts(model: M.Model) -> None:
+def attribution_parts(model: M.Model) -> None:
     heads = [M.head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
     torch.manual_seed(1)
     yes, no = reply(model, heads), [r[::-1] for r in reply(model, heads)]
-    circuit, (mean, spread) = measure(model, "check", heads * 2, yes + no, [1.0] * 3 + [-1.0] * 3, {"note": 1})
+    attribution, (mean, spread) = measure(model, "check", heads * 2, yes + no, [1.0] * 3 + [-1.0] * 3, {"note": 1})
 
     b = M.batch(model, heads + heads, yes + no)
     site, seen = model.sites[5], {}
     with M.tap([site], lambda s, x: seen.__setitem__(0, x.clone())):
         M.reply_logprobs(model, b)
     means = torch.stack([seen[0][i][b.reply[i]].mean(0) for i in range(6)])
-    assert np.allclose(circuit.on[site.span], means[:3].mean(0).numpy(), atol=1e-5), "on is off"
-    assert np.allclose(circuit.off[site.span], means[3:].mean(0).numpy(), atol=1e-5), "off is off"
+    assert np.allclose(attribution.on[site.span], means[:3].mean(0).numpy(), atol=1e-5), "on is off"
+    assert np.allclose(attribution.off[site.span], means[3:].mean(0).numpy(), atol=1e-5), "off is off"
     tokens = torch.cat([seen[0][i][b.reply[i]] for i in range(3, 6)])
     assert torch.allclose(mean[site.span], tokens.mean(0), atol=1e-5), "the reference is off"
     weights = [2.0, 1.0, 0.5, -1.0, -2.0, -0.5]
@@ -165,43 +165,45 @@ def circuit_parts(model: M.Model) -> None:
     assert relative([False, False, None]) == [0.0] * 3
     assert bool((spread > 0).all())
 
-    neuron, eps, ends = int(np.abs(circuit.grad).argmax()), 1e-3, []
+    neuron, eps, ends = int(np.abs(attribution.grad).argmax()), 1e-3, []
     for sign in (1, -1):
         with M.intervene(model, M.Intervention(steer=sign * eps * torch.eye(model.n_neurons)[neuron])):
             logp = M.reply_logprobs(model, b)[0]
             ends.append(float(logp[:3].sum() - logp[3:].sum()) / 3)
     slope = (ends[0] - ends[1]) / (2 * eps)
-    assert abs(float(circuit.grad[neuron]) - slope) < 0.05 * abs(slope) + 0.02, "the gradient and a nudge disagree"
+    assert abs(float(attribution.grad[neuron]) - slope) < 0.05 * abs(slope) + 0.02, "the gradient and a nudge disagree"
 
     with tempfile.TemporaryDirectory() as tmp:
-        circuit.save(Path(tmp) / "c.parquet")
-        again = Circuit.load(Path(tmp) / "c.parquet")
+        attribution.save(Path(tmp) / "c.parquet")
+        again = Attribution.load(Path(tmp) / "c.parquet")
     for name in ("layer", "kind", "neuron", "on", "off", "grad"):
-        assert np.array_equal(getattr(circuit, name), getattr(again, name)), name
-    assert again.info == circuit.info and len(circuit.random(50, 0)) == 50
-    assert set(circuit.layer[circuit.random(50, 0)]) <= set(circuit.layer[circuit.top(50)])
+        assert np.array_equal(getattr(attribution, name), getattr(again, name)), name
+    assert again.info == attribution.info and len(attribution.random(50, 0)) == 50
+    assert set(attribution.layer[attribution.random(50, 0)]) <= set(attribution.layer[attribution.top(50)])
     norms = M.norms(model)
-    far = circuit.apart(50, norms)
+    far = attribution.apart(50, norms)
     home = next(s for s in model.sites if s.start <= far[0] < s.span.stop)
-    wrote = float((home.module.weight @ circuit.steer(far[:1])[home.span]).norm())
-    assert abs(wrote - float((np.abs(circuit.delta) * norms).max())) < 1e-5, "the neuron farthest apart is not first"
-    assert len(set(far.tolist())) == 50 and norms.shape == circuit.on.shape
+    wrote = float((home.module.weight @ attribution.steer(far[:1])[home.span]).norm())
+    farthest = float((np.abs(attribution.delta) * norms).max())
+    assert abs(wrote - farthest) < 1e-5, "the neuron farthest apart is not first"
+    assert len(set(far.tolist())) == 50 and norms.shape == attribution.on.shape
 
     last = model.sites[-1]
-    neurons = last.start + np.argsort(-(circuit.delta * circuit.grad)[last.span])[:10]
-    with monitor(model, circuit, neurons) as level:
+    neurons = last.start + np.argsort(-(attribution.delta * attribution.grad)[last.span])[:10]
+    with monitor(model, attribution, neurons) as level:
         M.reply_logprobs(model, b)
         before = level().clone()
-    with M.intervene(model, M.Intervention(steer=circuit.steer(neurons))), monitor(model, circuit, neurons) as level:
+    steered = M.Intervention(steer=attribution.steer(neurons))
+    with M.intervene(model, steered), monitor(model, attribution, neurons) as level:
         M.reply_logprobs(model, b)
         assert torch.allclose(level() - before, torch.ones(()), atol=1e-3), "a full steer moves the level by 1"
 
     rollouts = [R.Rollout(h, r, "none", {}) for h, r in zip(heads * 2, yes + no, strict=True)]
-    read = R.read(model, circuit, neurons, rollouts, {}, (mean, spread), 4)
+    read = R.read(model, attribution, neurons, rollouts, {}, (mean, spread), 4)
     fluent = M.fluency(model, heads * 2, yes + no, 4)
     assert np.allclose([x["fluency"] for x in read], fluent, atol=1e-5, equal_nan=True), "read's fluency is off"
     assert np.allclose(read[0]["level"], before[0][b.mask[0].bool()].numpy(), atol=1e-5), "read's level is off"
-    print("circuit: ok")
+    print("attribution: ok")
 
 
 def intervention_parts(model: M.Model) -> None:
@@ -345,8 +347,8 @@ def control_parts(model: M.Model, out: Path) -> None:
     assert torch.allclose(off[6].vector[1], -on[6].vector[1]) and off[7].null[0] == off[6].vector[0], "RePS's senses"
     mine, first, second, apart, last = ([int(i) for i in x.steer.nonzero()] for x in on[:5])
     assert all(len(neurons) == 40 for neurons in (mine, first, second, apart, last)) and first != second, "the draws"
-    assert sorted(apart) == sorted(known.circuit.apart(40, M.norms(model)).tolist()), "the neurons farthest apart"
-    score = known.circuit.delta * known.circuit.grad
+    assert sorted(apart) == sorted(known.attribution.apart(40, M.norms(model)).tolist()), "the neurons farthest apart"
+    score = known.attribution.delta * known.attribution.grad
     assert score[last].max() <= np.delete(score, last).min() and not set(last) & set(mine), "the last neurons"
 
     def reached(rate: float, lost: float) -> dict:
@@ -423,7 +425,7 @@ def whole(model: M.Model) -> None:
             (where / "circuit.parquet").unlink()
             experiment.run(spec, e, "cpu", out, 4, model=model)
             for a, path in zip(stamps, kept, strict=True):
-                rival = path.parent.name == "control" and path.name.split(".")[0] not in control.CIRCUIT
+                rival = path.parent.name == "control" and path.name.split(".")[0] not in control.MEASURED
                 assert (a == path.stat().st_mtime_ns) if rival else (a < path.stat().st_mtime_ns), path.name
             control_parts(model, out)
     finally:
@@ -437,7 +439,7 @@ if __name__ == "__main__":
     views()
     tiny_model = tiny()
     model_parts(tiny_model)
-    circuit_parts(tiny_model)
+    attribution_parts(tiny_model)
     intervention_parts(tiny_model)
     stream_parts(tiny_model)
     whole(tiny_model)

@@ -9,9 +9,9 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from neural_circuits import model as M
-from neural_circuits import probe as P
-from neural_circuits.circuit import DECAYS, Probe, auroc, left_out, minimised
+from grna import model as M
+from grna import probe as P
+from grna.attribution import DECAYS, Probe, auroc, left_out, minimised
 
 WINDOW = 16
 

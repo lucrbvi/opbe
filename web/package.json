@@ -1,8 +1,8 @@
 {
-  "name": "neural-circuits-web",
+  "name": "grna-web",
   "private": true,
   "version": "0.1.0",
-  "description": "The explorer for the circuits found by neural-circuits, drawn in Ledger, the design language of Neuron Lens.",
+  "description": "The explorer for GRNA's experiments, drawn in Ledger, the design language of Neuron Lens.",
   "license": "AGPL-3.0-or-later",
   "type": "module",
   "engines": {
