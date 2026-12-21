@@ -47,6 +47,7 @@ from grna import (  # noqa: E402
     ordinary,
     prompting,
     recipe,
+    steered,
     stream,
     transfer,
 )
@@ -619,6 +620,21 @@ def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
     print("transfer: ok")
 
 
+def steered_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
+    """GRNA alone on a behaviour already measured: its five ways written once, and a page the explorer takes."""
+    where = out / "steered"
+    steered.run(spec, e, where.name, "cpu", out, 4, model=model)
+    files = sorted(where.glob("*.json"))
+    assert {path.stem for path in files} == {*steered.WAYS, "report"}, [path.name for path in files]
+    kept = [path for path in files if path.stem in steered.WAYS]
+    stamps, before = [path.stat().st_mtime_ns for path in kept], dict(ASKED)
+    steered.run(spec, e, where.name, "cpu", out, 4, model=model)
+    assert stamps == [path.stat().st_mtime_ns for path in kept] and before == dict(ASKED), "replies written again"
+    found = export.problems(steered.view(spec, e, "sycophancy", where))
+    assert not found, found
+    print("steered: ok")
+
+
 def agentic_parts(model: M.Model, out: Path) -> None:
     """An agent's groups, played by messages that hold the token opening a tool's output: no task both measured and
     held out, the held-out next steps under every ranking, once, and a page the explorer takes."""
@@ -743,6 +759,7 @@ def whole(model: M.Model) -> None:
             ablation_parts(model, spec, e, out)
             monitor_parts(model, spec, e, out)
             transfer_parts(model, kinds, out)
+            steered_parts(model, spec, e, out)
             if model.clock is None:  # a pass that holds one layer at a time is not for looped layers
                 agentic_parts(model, out)
     finally:
