@@ -129,7 +129,10 @@ def write(model: M.Model, name: str, rollouts: Sequence[Rollout], got: list[dict
             start += length
         (where / f"shard-{shard:03d}.json").write_text(json.dumps({"tokens": start, "rollouts": detail},
                                                                   ensure_ascii=False))  # fmt: skip
-    sites = [{"layer": s.layer, "kind": s.kind, "width": s.width, "start": s.start} for s in model.sites]
+    # a layer's neurons of one kind, the experts of a sparse MLP together as their layer numbers them
+    sites = [{"layer": s.layer, "kind": s.kind, "width": sum(e.width for e in model.sites if (e.layer, e.kind) ==
+                                                              (s.layer, s.kind)), "start": s.start}
+             for s in model.sites if not s.first]  # fmt: skip
     head = {"circuits": [name], "top": TOP, "shard": SHARD, "layers": model.n_layers, "sites": sites}
     (where / "index.json").write_text(json.dumps(head | {"rollouts": index}, ensure_ascii=False))
     return sorted(named)

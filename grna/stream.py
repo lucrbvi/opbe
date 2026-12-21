@@ -57,12 +57,11 @@ def read(model: M.Model, rows: Sequence[P.Row], size: int, neurons: np.ndarray, 
             last = x[row[:, 0], b.ids.shape[1] - count[:, 0] - 1]
             first[mine_rows[:, None], columns[0]] = last[..., local].to(kept).cpu()
 
-        def stream(_module, _args, output) -> None:
-            hidden = output[0] if isinstance(output, tuple) else output
+        def stream(hidden: torch.Tensor) -> None:
             resid[mine_rows, : step.shape[1]] = take(hidden)
             before[mine_rows] = hidden[row[:, 0], b.ids.shape[1] - count[:, 0] - 1].to(kept).cpu()
 
-        hook = model.stack.layers[layer].register_forward_hook(stream)
+        hook = M.after(model, layer, stream)
         try:
             with M.tap([s for s in model.sites if len(mine[s.start])], see):
                 model.stack(input_ids=b.ids, attention_mask=b.mask)
@@ -178,6 +177,6 @@ def yes_no(model: M.Model, texts: Sequence[str], size: int) -> list[float]:
     yes, no = (model.tok(word, add_special_tokens=False).input_ids[0] for word in ("Yes", "No"))
     out = torch.zeros(len(texts))
     for part, b in M.passes(model, [M.head(model, t) for t in texts], None, size):
-        last = model.lm.lm_head(model.stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state[:, -1]).float()
+        last = M.logits(model, model.stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state[:, -1]).float()
         out[part] = (last[:, yes] - last[:, no]).cpu()
     return out.tolist()

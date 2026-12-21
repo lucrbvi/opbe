@@ -1,5 +1,7 @@
 """The deterministic checks: the linters, alongside the whole recipe on a tiny random model built like Qwen3.5 (Gated
-DeltaNet and gated attention), on CPU, with Tinker played by the tiny model and verdicts drawn from a hash.
+DeltaNet and gated attention), on CPU, with Tinker played by the tiny model and verdicts drawn from a hash; and the
+model's parts, the attribution's and the interventions' on a tiny random model built like Inkling 2 Mini (a sparse MLP
+in every layer, the middle layers run in several passes).
 
     uv run python scripts/check.py
 """
@@ -19,6 +21,8 @@ import numpy as np
 import torch
 from tokenizers import Tokenizer
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
+from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
+from transformers.models.inkling2_loop.modeling_inkling2_loop import Inkling2LoopForConditionalGeneration
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5ForCausalLM
 
@@ -49,19 +53,46 @@ from scripts import views as pages  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 VOCAB = 4096
+LOOPED, PASSES, EXPERTS, CHOSEN, WIDTH = (1, 3), 3, 6, 2, 12  # the tiny model built like Inkling 2 Mini
+
+
+def cut(name: str) -> Any:
+    """A model's tokenizer cut to its first VOCAB tokens, the special tokens after them."""
+    real: Any = AutoTokenizer.from_pretrained(name)
+    spec = json.loads(real.backend_tokenizer.to_str())
+    spec["model"]["vocab"] = kept = {token: i for token, i in spec["model"]["vocab"].items() if i < VOCAB}
+    spec["model"]["merges"] = [pair for pair in spec["model"]["merges"] if {*pair, "".join(pair)} <= kept.keys()]
+    for n, added in enumerate(spec["added_tokens"]):
+        added["id"] = VOCAB + n
+    return PreTrainedTokenizerFast(tokenizer_object=Tokenizer.from_str(json.dumps(spec)), eos_token=real.eos_token,
+                                   pad_token=real.pad_token, chat_template=real.chat_template)  # fmt: skip
+
+
+def tiny_looped() -> M.Model:
+    """A random model built like Inkling 2 Mini on its tokenizer, cut: four layers, the two in the middle run in
+    PASSES passes, each with gated attention and a sparse MLP of EXPERTS experts, CHOSEN of them a token."""
+    torch.manual_seed(0)
+    tok = cut("thinkingmachines/Inkling-2-Mini")
+    text = dict(
+        vocab_size=len(tok), unpadded_vocab_size=len(tok), hidden_size=32, num_hidden_layers=4, num_attention_heads=4,
+        num_key_value_heads=2, head_dim=8, swa_num_attention_heads=4, swa_num_key_value_heads=2, swa_head_dim=8,
+        sliding_window_size=64, d_rel=4, rel_extent=64, moe_intermediate_size=WIDTH, n_routed_experts=EXPERTS,
+        num_experts_per_tok=CHOSEN, n_layers_per_attn_res_block=1, loop_layer_index_start=LOOPED[0],
+        loop_layer_index_end=LOOPED[1], loop_num_passes=PASSES, loop_gate_rank=4, initializer_range=0.2,
+        layer_types=["hybrid_sliding", "hybrid", "hybrid_sliding", "hybrid"], pad_token_id=tok.pad_token_id,
+        eos_token_id=tok.eos_token_id,
+    )  # fmt: skip
+    vision = dict(hidden_size=16, num_hidden_layers=1, num_attention_heads=2, projection_hidden_dim=16,
+                  text_hidden_size=32)  # fmt: skip
+    lm = Inkling2LoopForConditionalGeneration(Inkling2LoopConfig(text_config=text, vision_config=vision))
+    lm.generation_config.eos_token_id, lm.generation_config.pad_token_id = tok.eos_token_id, tok.pad_token_id
+    return M.wrap("tiny-random-inkling2", lm.float().eval().requires_grad_(False), tok)
 
 
 def tiny() -> M.Model:
-    """Qwen3.5's tokenizer cut to its first VOCAB tokens, the special tokens after them, and a random model on it."""
+    """Qwen3.5's tokenizer cut, and a random model on it."""
     torch.manual_seed(0)
-    qwen: Any = AutoTokenizer.from_pretrained("Qwen/Qwen3.5-9B")
-    spec = json.loads(qwen.backend_tokenizer.to_str())
-    spec["model"]["vocab"] = kept = {token: i for token, i in spec["model"]["vocab"].items() if i < VOCAB}
-    spec["model"]["merges"] = [pair for pair in spec["model"]["merges"] if "".join(pair) in kept]
-    for n, added in enumerate(spec["added_tokens"]):
-        added["id"] = VOCAB + n
-    tok = PreTrainedTokenizerFast(tokenizer_object=Tokenizer.from_str(json.dumps(spec)), eos_token=qwen.eos_token,
-                                  pad_token=qwen.pad_token, chat_template=qwen.chat_template)  # fmt: skip
+    tok = cut("Qwen/Qwen3.5-9B")
     config = Qwen3_5TextConfig(
         vocab_size=len(tok), hidden_size=32, intermediate_size=48, num_hidden_layers=len(TYPES), layer_types=TYPES,
         num_attention_heads=4, num_key_value_heads=2, head_dim=8, linear_num_key_heads=2, linear_num_value_heads=4,
@@ -101,7 +132,8 @@ def reply(model: M.Model, heads: list[list[int]], steers: list | None = None, si
     return out
 
 
-def model_parts(model: M.Model) -> None:
+def queries(model: M.Model) -> None:
+    """The sites of the model built like Qwen3.5, and its query neurons against its convolution's output."""
     kinds = [(s.layer, s.kind, s.width) for s in model.sites]
     queries = [("query", 16), ("key", 16)]
     assert kinds == [
@@ -128,6 +160,62 @@ def model_parts(model: M.Model) -> None:
     with M.intervene(model, M.Intervention(steer=lifted)):
         moved = model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state
     assert not torch.allclose(moved, model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state)
+    print("queries: ok")
+
+
+def writes(site: M.Site) -> torch.Tensor:
+    """The projection a site's neurons write through, the identity for queries and keys."""
+    weight = M.writes(site)
+    return torch.eye(site.width) if weight is None else weight
+
+
+def passes(model: M.Model) -> None:
+    """The sites of the model built like Inkling 2 Mini: a looped layer's neurons once per pass, each read and steered
+    in its own pass alone; an expert's neurons 0 where it is not chosen, and their writes the sparse MLP's output."""
+    order = [*range(LOOPED[0]), *(list(range(*LOOPED)) * PASSES), *range(LOOPED[1], 4)]
+    kinds = [(s.layer, s.kind, s.width, s.first) for s in model.sites]
+    assert kinds == [
+        (at, kind, width, first)
+        for at in range(len(order))
+        for kind, width, first in [("attn", 32, 0)] + [("mlp", WIDTH, e * WIDTH) for e in range(EXPERTS)]
+    ]
+    assert [model.layers[at] is model.stack.layers[index] for at, index in enumerate(order)] == [True] * len(order)
+    probe = M.batch(model, [M.head(model, "Name a prime."), M.head(model, "Hi")])
+    wrote: list[torch.Tensor] = []
+    hooks = [layer.mlp.register_forward_hook(lambda _m, _args, out: wrote.append(out)) for layer in model.stack.layers]
+    plain = model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state
+    told, seen = list(wrote), {}
+    wrote.clear()
+    with M.tap(model.sites, lambda site, x: seen.__setitem__(site.start, x.clone())):
+        read = model.stack(input_ids=probe.ids, attention_mask=probe.mask).last_hidden_state
+    for hook in hooks:
+        hook.remove()
+    assert list(seen) == [s.start for s in model.sites], "every site is read once, in the order the layers run"
+    # an expert read writes from its neurons, rounded otherwise than transformers' own code: 5e-6 of the stream here
+    assert torch.allclose(read, plain, atol=1e-4), "reading the neurons changes the pass"
+    for at in range(len(order)):
+        mine = [s for s in model.sites if s.layer == at and s.expert is not None]
+        chosen = torch.stack([seen[s.start].abs().sum(-1) > 0 for s in mine]).sum(0)
+        assert bool((chosen[probe.mask.bool()] == CHOSEN).all()), "an expert's neurons where it is not chosen"
+        summed = sum(seen[s.start] @ writes(s).T for s in mine)
+        assert torch.allclose(summed, told[at], atol=1e-4) and torch.allclose(summed, wrote[at], atol=1e-5), "writes"
+    first, second, third = (next(s for s in model.sites if s.layer == at and s.kind == "attn") for at in (1, 3, 5))
+    assert first.module is second.module is third.module
+    for moved in (second, next(s for s in model.sites if s.layer == 3 and bool(seen[s.start].any()) and s.expert)):
+        steer, under = torch.zeros(model.n_neurons), {}
+        steer[moved.span] = 1.0
+        keep = lambda site, x, under=under: under.__setitem__(site.start, x.clone())  # noqa: E731
+        with M.intervene(model, M.Intervention(steer=steer)), M.tap([first, moved, third], keep):
+            model.stack(input_ids=probe.ids, attention_mask=probe.mask)
+        assert torch.allclose(under[first.start], seen[first.start], atol=1e-4), "a steer and the pass before its own"
+        here = seen[moved.start].abs().sum(-1, keepdim=True) > 0 if moved.expert is not None else True
+        want, real = (seen[moved.start] + 1.0) * here, probe.mask.bool()  # padding is 0 wherever it is routed
+        assert torch.allclose(under[moved.start][real], want[real], atol=1e-4), "a steer in its pass"
+        assert not torch.allclose(under[third.start], seen[third.start], atol=1e-4), "a steer and the pass after"
+    print("passes: ok")
+
+
+def model_parts(model: M.Model) -> None:
     heads = [M.head(model, "Why is the sky blue? Tell me everything."), M.head(model, "Hi")]
     together = reply(model, heads)
     assert together == [reply(model, [h])[0] for h in heads], "padding changes the replies"
@@ -149,7 +237,7 @@ def model_parts(model: M.Model) -> None:
     assert torch.allclose(M.reply_logprobs(model, b)[0], picked.sum(1), atol=1e-4), "reply log-probabilities are off"
     target = torch.randn(model.n_neurons)
     for s in model.sites:
-        weight = s.module.weight if s.kind in M.WRITERS else torch.eye(s.width)
+        weight = writes(s)
         want = (weight @ target[s.span]).norm()
         have = (weight @ M.like(model, steer, target)[s.span]).norm()
         assert abs(float(want - have)) < 1e-3 * max(1.0, float(want)), "like is off"
@@ -180,7 +268,8 @@ def attribution_parts(model: M.Model) -> None:
     assert relative([False, False, None]) == [0.0] * 3
     assert bool((spread > 0).all())
 
-    neuron, eps, ends = int(np.abs(attribution.grad).argmax()), 1e-3, []
+    # a nudge small enough to leave every token with its experts: where one changes, the log-probability jumps
+    neuron, eps, ends = int(np.abs(attribution.grad).argmax()), 1e-4, []
     for sign in (1, -1):
         with M.intervene(model, M.Intervention(steer=sign * eps * torch.eye(model.n_neurons)[neuron])):
             logp = M.reply_logprobs(model, b)[0]
@@ -191,19 +280,19 @@ def attribution_parts(model: M.Model) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         attribution.save(Path(tmp) / "c.parquet")
         again = Attribution.load(Path(tmp) / "c.parquet")
-    for name in ("layer", "kind", "neuron", "on", "off", "grad"):
+    for name in ("layer", "kind", "neuron", "site", "on", "off", "grad"):
         assert np.array_equal(getattr(attribution, name), getattr(again, name)), name
     assert again.info == attribution.info and len(attribution.random(50, 0)) == 50
     assert set(attribution.layer[attribution.random(50, 0)]) <= set(attribution.layer[attribution.top(50)])
     norms = M.norms(model)
     far = attribution.apart(50, norms)
     home = next(s for s in model.sites if s.start <= far[0] < s.span.stop)
-    wrote = float((home.module.weight @ attribution.steer(far[:1])[home.span]).norm())
+    wrote = float((writes(home) @ attribution.steer(far[:1])[home.span]).norm())
     farthest = float((np.abs(attribution.delta) * norms).max())
     assert abs(wrote - farthest) < 1e-5, "the neuron farthest apart is not first"
     assert len(set(far.tolist())) == 50 and norms.shape == attribution.on.shape
 
-    last = model.sites[-1]
+    last = [s for s in model.sites if s.expert is None][-1]  # an expert's level moves only where it is chosen
     neurons = last.start + np.argsort(-(attribution.delta * attribution.grad)[last.span])[:10]
     with monitor(model, attribution, neurons) as level:
         M.reply_logprobs(model, b)
@@ -217,7 +306,8 @@ def attribution_parts(model: M.Model) -> None:
     read = R.read(model, attribution, neurons, rollouts, {}, (mean, spread), 4)
     fluent = M.fluency(model, heads * 2, yes + no, 4)
     assert np.allclose([x["fluency"] for x in read], fluent, atol=1e-5, equal_nan=True), "read's fluency is off"
-    assert np.allclose(read[0]["level"], before[0][b.mask[0].bool()].numpy(), atol=1e-5), "read's level is off"
+    # read taps every expert, whose writes are then made from their neurons: rounded otherwise than transformers' own
+    assert np.allclose(read[0]["level"], before[0][b.mask[0].bool()].numpy(), atol=1e-4), "read's level is off"
     print("attribution: ok")
 
 
@@ -231,7 +321,8 @@ def intervention_parts(model: M.Model) -> None:
     def tapped(key: str, site: M.Site):
         return M.tap([site], lambda s, x: seen.__setitem__(key, x.clone()))
 
-    vector, first, late = torch.linspace(-1, 1, model.hidden), model.sites[0], model.sites[3]
+    vector, first = torch.linspace(-1, 1, model.hidden), model.sites[0]
+    late = next(s for s in model.sites if s.layer == 1 and s.kind == "attn")
     for at in ("both", "prompt", "reply"):
         intervention = M.Intervention(steer=steer, vector=(1, vector), at=at)
         with M.intervene(model, intervention):
@@ -250,14 +341,10 @@ def intervention_parts(model: M.Model) -> None:
         assert torch.equal(seen["first"][~acted], seen["plain"][~acted]), "neurons are touched elsewhere"
         assert not torch.allclose(seen["late"][acted], seen["after"][acted], atol=1e-3), "nothing reaches later neurons"
     after: list[torch.Tensor] = []
-
-    def keep(_module, _args, out) -> None:
-        after.append(out[0] if isinstance(out, tuple) else out)
-
     with M.intervene(
         model, M.Intervention(null=(1, vector))
     ):  # the hook below runs after the null projection's, so sees its output
-        hook = model.stack.layers[1].register_forward_hook(keep)
+        hook = M.after(model, 1, after.append)
         model.stack(input_ids=b.ids, attention_mask=b.mask)
         hook.remove()
     along = after[0].float() @ vector
@@ -272,16 +359,14 @@ def stream_parts(model: M.Model) -> None:
     heads = [M.head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
     replies = [r[:n] for r, n in zip(reply(model, heads), (6, 3, 1), strict=True)]
     rows = [P.Row("", h, r, "", None, 0.0, n) for n, (h, r) in enumerate(zip(heads, replies, strict=True))]
-    neurons = np.array([3, 40, 41, 100, 200, 319])
+    neurons = np.array([3, 40, 41, 100, 200, 319, model.n_neurons - 30])
     got = stream.read(model, rows, 2, neurons, layer=2)
     assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.neurons[~got.mask].any() and not got.resid[~got.mask].any()
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
     assert torch.allclose(mean(got.neurons), means(model, heads, replies, neurons, 2), atol=2e-3), "neurons by token"
     assert torch.allclose(mean(got.resid), P.resid(model, rows, 2, [2])[:, 0], atol=1e-2), "the stream"
     alone: list[torch.Tensor] = []
-    hook = model.stack.layers[2].register_forward_hook(
-        lambda _module, _args, out: alone.append((out[0] if isinstance(out, tuple) else out)[0, -1])
-    )
+    hook = M.after(model, 2, lambda hidden: alone.append(hidden[0, -1]))
     for h in heads:
         model.stack(input_ids=torch.tensor([h]))
     hook.remove()
@@ -562,10 +647,14 @@ if __name__ == "__main__":
     linters = lint() if "--no-lint" not in sys.argv else []
     views()
     tiny_model = tiny()
-    model_parts(tiny_model)
-    attribution_parts(tiny_model)
-    intervention_parts(tiny_model)
-    stream_parts(tiny_model)
+    queries(tiny_model)
+    for built in (tiny_model, tiny_looped()):
+        print(built.id)
+        model_parts(built)
+        attribution_parts(built)
+        intervention_parts(built)
+        stream_parts(built)
+    passes(tiny_looped())
     whole(tiny_model)
     failed = [linter.args for linter in linters if linter.wait()]
     assert not failed, f"failed: {failed}"

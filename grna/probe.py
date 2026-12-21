@@ -100,13 +100,12 @@ def resid(model: M.Model, rows: Sequence[Row], size: int, after: Sequence[int]) 
         weight = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
 
         def stream(at: int):
-            def hook(_module, _args, output):
-                hidden = output[0] if isinstance(output, tuple) else output
+            def hook(hidden: torch.Tensor) -> None:
                 out[part, at] = torch.einsum("btd,bt->bd", hidden.float(), weight).cpu()
 
             return hook
 
-        hooks = [model.stack.layers[layer].register_forward_hook(stream(at)) for at, layer in enumerate(after)]
+        hooks = [M.after(model, layer, stream(at)) for at, layer in enumerate(after)]
         try:
             model.stack(input_ids=b.ids, attention_mask=b.mask)
         finally:

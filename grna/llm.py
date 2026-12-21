@@ -187,11 +187,11 @@ class Studied:
 
     def __init__(self, model_id: str):
         import tinker
-        from neuron_lens import arch
-        from transformers import AutoTokenizer
+
+        from grna.model import tokenizer
 
         self.id, self.tinker = model_id, tinker
-        self.tok: Any = AutoTokenizer.from_pretrained(arch.chat_model(model_id))
+        self.tok: Any = tokenizer(model_id)
         self.client = tinker.ServiceClient(api_key=key()).create_sampling_client(base_model=model_id).result()
 
     def sample(self, prompts: Sequence[str], samples: int, max_tokens: int, temperature: float,
@@ -201,7 +201,8 @@ class Studied:
         after, each continues after[i] and holds only what follows it."""
         from grna.model import chat
 
-        stop = [self.tok.convert_tokens_to_ids("<|im_end|>"), self.tok.eos_token_id]
+        turn = self.tok.convert_tokens_to_ids("<|im_end|>")  # ends a Qwen reply before its eos; None elsewhere
+        stop = [self.tok.eos_token_id] + [turn] * (turn is not None and turn != self.tok.unk_token_id)
         # no seed: Tinker gives every sample of a request the same seed, so the samples would all be one reply
         params = self.tinker.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop)
         heads = [self.tok(chat(self.tok, p, system), add_special_tokens=False).input_ids for p in prompts]

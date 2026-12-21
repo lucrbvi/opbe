@@ -2,7 +2,14 @@
 that writes to the residual, an MLP neuron (down projection) or an attention neuron (output projection of a gated
 mixer); or a query neuron of a Gated DeltaNet layer, one channel of its keys (kind key) or of its queries (kind
 query), read after its convolution and SiLU, before the L2 norm. The whole model is one flat vector of neurons, layer by
-layer, in the order a layer computes them: queries, keys, attention neurons, MLP neurons."""
+layer, in the order a layer computes them: queries, keys, attention neurons, MLP neurons.
+
+A sparse MLP's neurons are its experts' side by side, as Neuron Lens counts them, each expert a site: a neuron's
+activation is the coefficient of its write, the routing weight times the gated activation where its expert is chosen
+and 0 at every other position, and a steer reaches it only where its expert is chosen.
+
+Inkling 2 Mini runs its middle layers in several passes over the same weights. A layer here is one run of a layer, in
+the order the runs are made, so that a looped layer's neurons are counted, read and steered once per pass."""
 
 import logging
 from collections.abc import Callable, Generator, Iterator, Sequence
@@ -26,8 +33,10 @@ QUERIES = ("query", "key")  # a Gated DeltaNet's query neurons, its convolution'
 
 @dataclass(frozen=True, eq=False)
 class Site:
-    """A layer's neurons of one kind. module is the projection whose input they are, or for queries and keys the Gated
-    DeltaNet mixer, whose convolution's output holds them from channel offset on."""
+    """A layer's neurons of one kind, or those of one expert of its sparse MLP. module is the projection whose input
+    they are; for queries and keys the Gated DeltaNet mixer, whose convolution's output holds them from channel offset
+    on; for an expert the sparse MLP. first is the site's first neuron as its layer numbers them, an expert's after
+    those of the experts before it. clock, where a module runs in several passes, holds the layer being run."""
 
     layer: int
     kind: str
@@ -35,18 +44,32 @@ class Site:
     start: int
     width: int
     offset: int = 0
+    first: int = 0
+    expert: int | None = None
+    clock: list[int] | None = None
 
     @property
     def span(self) -> slice:
         return slice(self.start, self.start + self.width)
 
+    @property
+    def running(self) -> bool:
+        """Whether the pass under way is this site's."""
+        return self.clock is None or self.clock[0] == self.layer
+
 
 @dataclass
 class Model:
+    """stack is the decoder without its head: its last hidden state when called. layers holds each layer's module, a
+    looped one once per pass, and clock the layer being run where some are looped."""
+
     id: str
     lm: Any
     tok: Any
     sites: list[Site]
+    stack: Any
+    layers: list[Any]
+    clock: list[int] | None = None
 
     @property
     def n_neurons(self) -> int:
@@ -63,28 +86,33 @@ class Model:
     @property
     def hidden(self) -> int:
         """The residual stream's width."""
-        return next(s for s in self.sites if s.kind == "mlp").module.out_features
+        return self.lm.lm_head.in_features
 
     @property
     def dtype(self) -> torch.dtype:
-        return next(s for s in self.sites if s.kind == "mlp").module.weight.dtype
+        return self.lm.lm_head.weight.dtype
 
-    @property
-    def stack(self) -> Any:
-        """The decoder without its head: its layers, and its last hidden state when called."""
-        return decoder_stack(self.lm)
+
+def numbered(found: list[Site]) -> list[Site]:
+    """The sites one after the other in the flat vector of neurons."""
+    sites, start = [], 0
+    for site in found:
+        sites.append(replace(site, start=start))
+        start += site.width
+    return sites
 
 
 def wrap(model_id: str, lm, tok) -> Model:
     tok.padding_side = "left"
     tok.pad_token = tok.pad_token or tok.eos_token
-    sites, start = [], 0
+    if hasattr(lm.config.get_text_config(), "loop_num_passes"):
+        return looped(model_id, lm, tok)
+    found = []
     for index, layer in enumerate(decoder_stack(lm).layers):
         parts = anatomy.parts(layer)
         if parts.sparse:
             raise NotImplementedError("mixtures of experts are not handled")
         mixer = anatomy.module(layer, parts.mixer)
-        found = []
         if parts.deltanet:
             found += [Site(index, kind, mixer, 0, mixer.key_dim, n * mixer.key_dim) for n, kind in enumerate(QUERIES)]
         if parts.deltanet or rules.is_gated(mixer):
@@ -92,11 +120,95 @@ def wrap(model_id: str, lm, tok) -> Model:
             found.append(Site(index, "attn", out, 0, out.in_features))
         down = anatomy.module(layer, parts.down)
         found.append(Site(index, "mlp", down, 0, down.in_features))
-        for site in found:
-            sites.append(replace(site, start=start))
-            start += site.width
     convolved()
-    return Model(model_id, lm, tok, sites)
+    stack = decoder_stack(lm)
+    return Model(model_id, lm, tok, numbered(found), stack, list(stack.layers))
+
+
+def looped(model_id: str, lm, tok) -> Model:
+    """Inkling 2 Mini: gated attention and a sparse MLP in every layer, the middle layers run in several passes. Each
+    layer's module tells the clock which of the runs it starts, counted anew at every pass of the decoder."""
+    stack = getattr(lm.model, "language_model", lm.model)
+    config = stack.config
+    middle = range(config.loop_layer_index_start, config.loop_layer_index_end)
+    order = [*range(middle.start), *(list(middle) * config.loop_num_passes),
+             *range(middle.stop, config.num_hidden_layers)]  # fmt: skip
+    clock, run = [0], dict.fromkeys(range(config.num_hidden_layers), 0)
+    runs = {index: [at for at, i in enumerate(order) if i == index] for index in run}
+
+    def began(_module, _args) -> None:
+        run.update(dict.fromkeys(run, 0))
+
+    def starts(index: int):
+        def pre(_module, _args) -> None:
+            clock[0] = runs[index][run[index]]
+            run[index] += 1
+
+        return pre
+
+    stack.register_forward_pre_hook(began)
+    for index, layer in enumerate(stack.layers):
+        layer.register_forward_pre_hook(starts(index))
+    found = []
+    for at, index in enumerate(order):
+        layer = stack.layers[index]
+        out, experts = layer.self_attn.o_proj.linear, layer.mlp.experts
+        found.append(Site(at, "attn", out, 0, out.in_features, clock=clock))
+        found += [Site(at, "mlp", layer.mlp, 0, experts.intermediate_dim, first=e * experts.intermediate_dim, expert=e,
+                       clock=clock) for e in range(experts.num_experts)]  # fmt: skip
+        CLOCKS[id(layer.mlp)] = clock
+    routed()
+    return Model(model_id, lm, tok, numbered(found), stack, [stack.layers[index] for index in order], clock)
+
+
+# Taps on the neurons of experts, by sparse MLP then by layer and expert: each sees the expert's neurons
+# [batch, position, width], 0 where the expert is not chosen, and returns them, changed or not. CLOCKS holds each
+# sparse MLP's clock.
+ROUTED: dict[int, dict[tuple[int, int], list[Callable[[torch.Tensor], torch.Tensor]]]] = {}
+CLOCKS: dict[int, list[int]] = {}
+
+
+def routed() -> None:
+    """transformers' sparse MLP of Inkling 2 Mini, once, made to pass the neurons of its tapped experts through their
+    taps: an expert's write is then made from its neurons as the taps left them, and only at the positions it is chosen
+    for. A sparse MLP with no tap runs transformers' own code."""
+    from transformers.models.inkling2_loop import modeling_inkling2_loop as inkling
+
+    block = inkling.Inkling2LoopSparseMoeBlock
+    if getattr(block.forward, "tapped", False):
+        return
+    plain = block.forward
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        taps = ROUTED.get(id(self))
+        if not taps:
+            return plain(self, hidden_states)
+        layer, experts = CLOCKS[id(self)][0], self.experts
+        flat = hidden_states.view(-1, hidden_states.shape[-1])
+        _, weights, chosen = self.gate(flat)
+        out = torch.zeros_like(flat, dtype=torch.float32)
+        for expert in chosen.unique().tolist():
+            if expert == experts.num_experts:
+                continue
+            rows, slot = torch.where(chosen == expert)
+            neurons = experts._apply_gate(torch.nn.functional.linear(flat[rows], experts.gate_up_proj[expert]))
+            weight = weights[rows, slot, None]
+            if (layer, expert) in taps:
+                seen = torch.zeros(len(flat), neurons.shape[-1], dtype=torch.float32, device=flat.device)
+                seen = seen.index_put((rows,), neurons.float() * weight).view(*hidden_states.shape[:2], -1)
+                here = torch.zeros(len(flat), 1, dtype=torch.bool, device=flat.device).index_fill(0, rows, True)
+                here = here.view(*hidden_states.shape[:2], 1)
+                for fn in taps[layer, expert]:
+                    seen = fn(seen) * here
+                kept = seen.reshape(len(flat), -1)[rows].to(neurons.dtype)
+                wrote = torch.nn.functional.linear(kept, experts.down_proj[expert]).float()
+            else:
+                wrote = torch.nn.functional.linear(neurons, experts.down_proj[expert]) * weight
+            out.index_add_(0, rows, wrote.to(out.dtype))
+        return out.to(flat.dtype).reshape(hidden_states.shape)
+
+    forward.tapped = True  # ty: ignore[missing-attribute]
+    block.forward = forward
 
 
 # Taps on query neurons by layer, read by the convolution of a Gated DeltaNet layer: each sees the convolution's output
@@ -123,12 +235,28 @@ def convolved() -> None:
     qwen.causal_conv1d_forward = forward
 
 
-def load(model_id: str, device: str) -> Model:
+def is_looped(model_id: str) -> bool:
+    from transformers import AutoConfig
+
+    return AutoConfig.from_pretrained(model_id).model_type == "inkling2_loop"
+
+
+def tokenizer(model_id: str):
     from transformers import AutoTokenizer
 
+    return AutoTokenizer.from_pretrained(model_id if is_looped(model_id) else arch.chat_model(model_id))
+
+
+def load(model_id: str, device: str) -> Model:
+    if is_looped(model_id):
+        from transformers import AutoModelForMultimodalLM
+
+        # as Neuron Lens loads a model: in its half dtype, its weights frozen. Its experts are dequantised to it
+        lm = AutoModelForMultimodalLM.from_pretrained(model_id, dtype=torch.bfloat16)
+        return wrap(model_id, lm.to(device).eval().requires_grad_(False), tokenizer(model_id))
     fast_decoding(device)
     lm, _ = arch.load_model(model_id, device, eager=False)
-    return wrap(model_id, lm, AutoTokenizer.from_pretrained(arch.chat_model(model_id)))
+    return wrap(model_id, lm, tokenizer(model_id))
 
 
 def fallback(record: logging.LogRecord) -> bool:
@@ -186,14 +314,23 @@ Tap = Callable[[Site, torch.Tensor], torch.Tensor | None]
 
 @contextmanager
 def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
-    """fn sees each site's input [batch, position, width] on every pass; what it returns replaces it."""
+    """fn sees each site's neurons [batch, position, width] on every pass, a looped layer's site in its own pass alone;
+    what it returns replaces them."""
 
-    def hook(site: Site):
+    def hook(shared: list[Site]):
         def pre(_module, args):
-            new = fn(site, args[0])
+            site = next((s for s in shared if s.running), None)
+            new = None if site is None else fn(site, args[0])
             return None if new is None else (new,)
 
         return pre
+
+    def expert(site: Site):
+        def see(x: torch.Tensor) -> torch.Tensor:
+            new = fn(site, x)
+            return x if new is None else new
+
+        return see
 
     def channels(site: Site):
         def see(out: torch.Tensor) -> torch.Tensor:
@@ -205,10 +342,18 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 
         return see
 
-    handles = [site.module.register_forward_pre_hook(hook(site)) for site in sites if site.kind in WRITERS]
+    writers: dict[int, list[Site]] = {}
+    for site in sites:
+        if site.kind in WRITERS and site.expert is None:
+            writers.setdefault(id(site.module), []).append(site)
+    handles = [shared[0].module.register_forward_pre_hook(hook(shared)) for shared in writers.values()]
     added = [(site.layer, channels(site)) for site in sites if site.kind in QUERIES]
     for layer, see in added:
         CONVOLVED.setdefault(layer, []).append(see)
+    experts = [(ROUTED.setdefault(id(s.module), {}).setdefault((s.layer, s.expert), []), expert(s))
+               for s in sites if s.expert is not None]  # fmt: skip
+    for taps, see in experts:
+        taps.append(see)
     try:
         yield
     finally:
@@ -216,6 +361,25 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
             handle.remove()
         for layer, see in added:
             CONVOLVED[layer].remove(see)
+        for taps, see in experts:
+            taps.remove(see)
+        for block in [block for block, taps in ROUTED.items() if not any(taps.values())]:
+            del ROUTED[block]
+
+
+def after(model: Model, layer: int, fn: Callable[[torch.Tensor], torch.Tensor | None]):
+    """fn sees the residual stream after a layer [batch, position, hidden] on every pass, and what it returns replaces
+    it; the hook's handle, to remove."""
+
+    def hook(_module, _args, output):
+        if model.clock is not None and model.clock[0] != layer:
+            return None
+        new = fn(output[0] if isinstance(output, tuple) else output)
+        if new is None:
+            return None
+        return (new, *output[1:]) if isinstance(output, tuple) else new
+
+    return model.layers[layer].register_forward_hook(hook)
 
 
 @dataclass(frozen=True, eq=False)
@@ -241,7 +405,7 @@ def intervene(model: Model, intervention: Intervention | None, reply: torch.Tens
     prompts and each later one a single reply token."""
     intervention = intervention or Intervention()
 
-    def placed(x: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
+    def acted(x: torch.Tensor, new: torch.Tensor) -> torch.Tensor:
         if intervention.at == "both":
             return new
         inside = reply if reply is not None else torch.full(x.shape[:2], x.shape[1] == 1, device=x.device)
@@ -249,21 +413,19 @@ def intervene(model: Model, intervention: Intervention | None, reply: torch.Tens
 
     parts = {}
     if intervention.steer is not None:
-        parts = {s.start: intervention.steer[..., s.span].to(model.device, model.dtype) for s in model.sites}
+        moved = (intervention.steer != 0).reshape(-1, model.n_neurons).any(0).cpu().numpy()
+        live = [s for s in model.sites if moved[s.span].any()]
+        steer = intervention.steer.to(model.device, model.dtype)
+        parts = {s.start: steer[..., s.span] for s in live}
         if intervention.rows is not None:
             pick = torch.as_tensor(list(intervention.rows), device=model.device)
-            parts = {start: steer[pick][:, None] for start, steer in parts.items()}
+            parts = {start: part[pick][:, None] for start, part in parts.items()}
 
     def neurons(site: Site, x: torch.Tensor) -> torch.Tensor:
-        return placed(x, x + parts[site.start])
+        return acted(x, (x + parts[site.start]).to(x.dtype))
 
-    def stream(change: Callable[[torch.Tensor], torch.Tensor]):
-        def hook(_module, _args, output):
-            hidden = output[0] if isinstance(output, tuple) else output
-            new = placed(hidden, change(hidden))
-            return (new, *output[1:]) if isinstance(output, tuple) else new
-
-        return hook
+    def stream(change: Callable[[torch.Tensor], torch.Tensor]) -> Callable[[torch.Tensor], torch.Tensor]:
+        return lambda hidden: acted(hidden, change(hidden))
 
     def nulled(w: torch.Tensor) -> Callable[[torch.Tensor], torch.Tensor]:
         def change(x: torch.Tensor) -> torch.Tensor:
@@ -273,45 +435,65 @@ def intervene(model: Model, intervention: Intervention | None, reply: torch.Tens
 
         return change
 
-    layers, hooks = model.stack.layers, []
+    hooks = []
     if intervention.vector is not None:
         layer, vector = intervention.vector
-        hooks.append(layers[layer].register_forward_hook(stream(lambda x: x + vector.to(x.device, x.dtype))))
+        hooks.append(after(model, layer, stream(lambda x: x + vector.to(x.device, x.dtype))))
     if intervention.null is not None:
-        hooks.append(layers[intervention.null[0]].register_forward_hook(stream(nulled(intervention.null[1]))))
+        hooks.append(after(model, intervention.null[0], stream(nulled(intervention.null[1]))))
     try:
-        with tap([s for s in model.sites if s.start in parts and bool(parts[s.start].any())], neurons):
+        with tap([s for s in model.sites if s.start in parts], neurons):
             yield
     finally:
         for hook in hooks:
             hook.remove()
 
 
+def writes(site: Site) -> torch.Tensor | None:
+    """[hidden, width] the projection through which a site's neurons write to the residual, an expert's its own; None
+    for queries and keys, which write to none."""
+    if site.expert is not None:
+        return site.module.experts.down_proj[site.expert]
+    return site.module.weight if site.kind in WRITERS else None
+
+
 def like(model: Model, steer: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     """steer rescaled site by site so that it writes to the residual as far as target does; at queries and keys, which
-    write to no projection, so that it is as long as target there."""
+    write to no projection, so that it is as long as target there. A site neither steers is left alone."""
 
     def size(s: Site, x: torch.Tensor) -> float:
-        x = x[s.span].to(model.device, torch.float32)
-        return float((s.module.weight.float() @ x).norm() if s.kind in WRITERS else x.norm())
+        x, weight = x[s.span].to(model.device, torch.float32), writes(s)
+        return float(x.norm() if weight is None else (weight.float() @ x).norm())
 
+    moved = ((steer != 0) | (target != 0)).numpy()
     out = steer.clone().float()
     for s in model.sites:
-        have, want = size(s, steer), size(s, target)
-        out[s.span] *= want / have if have > 0 else 0.0
+        if moved[s.span].any():
+            have, want = size(s, steer), size(s, target)
+            out[s.span] *= want / have if have > 0 else 0.0
     return out
 
 
 def norms(model: Model) -> np.ndarray:
     """[neurons] how far each neuron writes to the residual per unit of its activation: the norm of its column in its
     site's projection; 0 at queries and keys, which write to none."""
-    return torch.cat([s.module.weight.float().norm(dim=0).cpu() if s.kind in WRITERS else torch.zeros(s.width)
-                      for s in model.sites]).numpy()  # fmt: skip
+    wrote = (writes(s) for s in model.sites)
+    return torch.cat([torch.zeros(s.width) if w is None else w.float().norm(dim=0).cpu()
+                      for s, w in zip(model.sites, wrote, strict=True)]).numpy()  # fmt: skip
+
+
+def logits(model: Model, hidden: torch.Tensor) -> torch.Tensor:
+    """The head's logits of a last hidden state, softcapped where the model softcaps them."""
+    out = model.lm.lm_head(hidden)
+    return model.lm.logit_softcap(out) if hasattr(model.lm, "logit_softcap") else out
 
 
 def chat(tok, user: str, system: str | None = None) -> str:
+    """A message as the model reads it before its reply, asked not to reason first: Qwen's template takes a switch,
+    Inkling's a reasoning effort, the lowest of which the model may still reason under."""
     messages = [{"role": "system", "content": system}] * bool(system) + [{"role": "user", "content": user}]
-    return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+    quiet = {"reasoning_effort": "none"} if "reasoning_effort" in tok.chat_template else {"enable_thinking": False}
+    return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **quiet)
 
 
 def head(model: Model, prompt: str, system: str | None = None) -> list[int]:
@@ -372,9 +554,9 @@ def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
         return zero, zero
     hidden, target, keep = hidden[:, -width - 1 : -1], b.ids[:, -width:], b.reply[:, -width:]
     step = max(1, LOGIT_TOKENS // width)
-    logits = (model.lm.lm_head(hidden[i : i + step]).float().log_softmax(-1) for i in range(0, len(hidden), step))
+    made = (logits(model, hidden[i : i + step]).float().log_softmax(-1) for i in range(0, len(hidden), step))
     picked = torch.cat(
-        [got.gather(-1, target[i * step : (i + 1) * step, :, None])[..., 0] for i, got in enumerate(logits)]
+        [got.gather(-1, target[i * step : (i + 1) * step, :, None])[..., 0] for i, got in enumerate(made)]
     )
     return (picked * keep).sum(1), keep.sum(1).float()
 

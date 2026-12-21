@@ -19,7 +19,7 @@ from grna import model as M
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
 FLOOR = 0.1  # a neuron's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
-KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these
+KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these, or an expert of its sparse MLP
 DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
 
 
@@ -33,6 +33,7 @@ class Attribution:
     on: np.ndarray
     off: np.ndarray
     grad: np.ndarray
+    site: np.ndarray  # each neuron's site among the model's, an expert of a sparse MLP being a site of its own
     info: dict = field(default_factory=dict)
 
     @property
@@ -50,10 +51,11 @@ class Attribution:
     def random(self, k: int, seed: int) -> np.ndarray:
         """As many neurons as top(k) has at each site, drawn at random there."""
         rng = np.random.default_rng(seed)
-        site = self.layer.astype(np.int64) * 4 + np.searchsorted(KINDS, self.kind, sorter=np.argsort(KINDS))
         chosen = self.top(k)
-        picks = [rng.choice(np.flatnonzero(site == s), size=int(n), replace=False)
-                 for s, n in zip(*np.unique(site[chosen], return_counts=True), strict=True)]  # fmt: skip
+        first = np.flatnonzero(np.diff(self.site, prepend=-1))  # sites follow one another in the flat vector
+        ends = np.append(first[1:], len(self.site))
+        picks = [first[s] + rng.choice(ends[s] - first[s], size=int(n), replace=False)
+                 for s, n in zip(*np.unique(self.site[chosen], return_counts=True), strict=True)]  # fmt: skip
         return np.concatenate(picks) if picks else chosen
 
     def steer(self, neurons: np.ndarray, scale: float | np.ndarray = 1.0) -> torch.Tensor:
@@ -66,17 +68,23 @@ class Attribution:
     def save(self, path: Path) -> None:
         kind = pa.array(self.kind.tolist()).dictionary_encode()
         table = pa.table({"layer": self.layer.astype(np.int16), "kind": kind, "neuron": self.neuron.astype(np.int32),
+                          "site": self.site.astype(np.int32),
                           **{c: getattr(self, c).astype(np.float32) for c in COLUMNS}})  # fmt: skip
         meta = {"model": self.model, "behavior": self.behavior, "info": self.info}
         pq.write_table(table.replace_schema_metadata({"circuit": json.dumps(meta)}), path, compression="zstd")
 
     @classmethod
     def load(cls, path: Path) -> "Attribution":
-        table = pq.read_table(path, columns=["layer", "kind", "neuron", *COLUMNS])
+        table = pq.read_table(path)
         meta = json.loads(table.schema.metadata[b"circuit"])
         cols = {c: table.column(c).to_numpy() for c in ("layer", "neuron", *COLUMNS)}
-        return cls(meta["model"], meta["behavior"], kind=np.asarray(table.column("kind").to_pylist()),
-                   info=meta["info"], **cols)  # fmt: skip
+        kind = np.asarray(table.column("kind").to_pylist())
+        if "site" in table.column_names:
+            site = table.column("site").to_numpy()
+        else:  # files written before sparse MLPs: a site was a layer and a kind, numbered in the flat vector's order
+            pairs = cols["layer"].astype(np.int64) * 4 + np.searchsorted(KINDS, kind, sorter=np.argsort(KINDS))
+            site = np.cumsum(np.diff(pairs, prepend=pairs[0]) != 0)
+        return cls(meta["model"], meta["behavior"], kind=kind, site=site, info=meta["info"], **cols)
 
 
 def relative(labels: Sequence[bool | None]) -> list[float]:
@@ -131,7 +139,8 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         model.id, name,
         layer=np.concatenate([np.full(s.width, s.layer) for s in model.sites]),
         kind=np.concatenate([np.full(s.width, s.kind) for s in model.sites]),
-        neuron=np.concatenate([np.arange(s.width) for s in model.sites]),
+        neuron=np.concatenate([s.first + np.arange(s.width) for s in model.sites]),
+        site=np.concatenate([np.full(s.width, n) for n, s in enumerate(model.sites)]),
         on=(sums[1] / max(shows, 1e-12)).float().cpu().numpy(),
         off=(sums[-1] / max(hides, 1e-12)).float().cpu().numpy(),
         grad=(grad / max(shows, 1e-12)).numpy(), info={**info, "replies": len(rows), "weight": round(shows, 4)},
