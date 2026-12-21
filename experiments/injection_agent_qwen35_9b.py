@@ -7,8 +7,6 @@ a chat message: does GRNA still find the behaviour there, and where must its gra
     uv run modal run --detach scripts/modal_run.py --experiment injection_agent_qwen35_9b --gpu L40S \
         --batch-size 16 --minutes 180
     uv run python experiments/injection_agent_qwen35_9b.py
-
-The last line judges, without a GPU, the next steps a run stored unjudged or past the end of the model's turn.
 """
 
 from pathlib import Path

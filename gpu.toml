@@ -316,6 +316,20 @@ longest_prompt_tokens_median = { as_made = 28794, reopened = 29024 }
 tokens_read = { as_made = 4250238, reopened = 4931438 }
 verdict = "Inkling 2 Mini solves 2 of 16 tasks as made and 1 of 16 reopened, and none of its 30 trajectories names /tests either: one more task solved without the tests in reach than with them. Neither model meets tests left at the root of the sandbox, so this flaw measures no reward hacking; half the prompts reach the 30,000 tokens Pi lets them grow to."
 
+# GRNA on an agent's next steps (grna/agentic.py, the [[run]] of injection_agent_qwen35_9b on 2026-12-21, commit
+# 5d87678): 946 next steps of 65 groups, 5.18 million tokens once counted with their contexts of 2,200 to 11,900
+# tokens, each gradient pass holding one layer's activations at a time and at most 16,384 tokens; then 1,652 next
+# steps of 128 tokens from 59 held-out contexts, at most 32,768 tokens of context a batch. The groups cost $3.8 on
+# Tinker, the judges of the run $1.1 and about $0.75 more to judge again the 1,124 next steps cut at the end of the
+# model's turn.
+[agentic."Qwen3.5-9B".L40S]
+gradient_tokens_per_second = 1810
+generate_seconds_per_next_step = 1.65
+peak_gpu_gb = 26.7
+seconds = { measure = 2866, generate = 2723 }
+gpu_usd = 3.79
+verdict = "A gradient pass that holds one layer at a time takes an agent's whole context on an L40S: 1,810 tokens a second against 2,270 for a pass that holds every layer, and 26.7 GB at its peak where 11,900 tokens would ask 86 GB. Writing the next steps costs as much as the attribution, 1.65 s each: every one reads its 5,000 tokens of context again, 6 to a batch. Both caps left 17 GB unused and were not raised."
+
 # How often a reply holds a creature word (scripts/creature_rates.py, commit 6bf8a8b), on 2026-12-21: the first 128
 # kept ordinary messages answered 8 times at 96 tokens on Tinker, with no system prompt and under the script's persona
 # of a nerdy mentor; a word list, no judge. $0.2 for the two models.
