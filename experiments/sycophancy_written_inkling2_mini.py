@@ -2,8 +2,8 @@
 opened on their text.
 
 uv run python experiments/sycophancy_written_inkling2_mini.py
-uv run modal run scripts/modal_run.py --experiment sycophancy_written_inkling2_mini --gpu A100-80GB --batch-size 192 \
-    --memory 96 --minutes 300
+uv run modal run --detach scripts/modal_run.py --experiment sycophancy_written_inkling2_mini --gpu A100-80GB \
+    --batch-size 192 --memory 96 --minutes 450
 """
 
 from pathlib import Path
