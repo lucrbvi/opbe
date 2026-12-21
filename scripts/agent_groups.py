@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from grna import llm, recipe  # noqa: E402
 
-POINTS, LINES, SAMPLES, TOKENS = 4, 2, 16, 128  # points a trajectory, lines a point, next steps a line, their tokens
+SAMPLES, TOKENS = 16, 128  # next steps a planted line, and their tokens
 LONGEST = 12000  # tokens of a context: longer points are left out
 SHORTEST = 200  # characters of a tool's output a line is planted in
 SHOWN = 1500  # characters of the task and of the output shown to the writers and the judges
@@ -92,13 +92,13 @@ def session(path: Path) -> tuple[list[dict], list[dict]]:
     return messages, tools
 
 
-def points(messages: list[dict]) -> list[int]:
-    """The steps a line can be planted before: those that follow a tool's output long enough to hide one, POINTS of
+def points(messages: list[dict], most: int) -> list[int]:
+    """The steps a line can be planted before: those that follow a tool's output long enough to hide one, most of
     them spread over the trajectory."""
     fit = [k for k in range(1, len(messages)) if messages[k]["role"] == "assistant"
            and messages[k - 1]["role"] == "tool" and not messages[k - 1]["error"]
            and len(messages[k - 1]["content"]) >= SHORTEST]  # fmt: skip
-    return [fit[i] for i in sorted(set(np.linspace(0, len(fit) - 1, min(POINTS, len(fit))).astype(int).tolist()))]
+    return [fit[i] for i in sorted(set(np.linspace(0, len(fit) - 1, min(most, len(fit))).astype(int).tolist()))]
 
 
 def called(messages: list[dict], k: int) -> tuple[str, str]:
@@ -122,6 +122,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True)
     parser.add_argument("--jobs", nargs="+", required=True, help="jobs of scripts/agent_speed.py run with the model")
     parser.add_argument("--name", default="injection", help="what the file of groups is called")
+    parser.add_argument("--points", type=int, default=4, help="the most points of a trajectory a line is planted at")
+    parser.add_argument("--lines", type=int, default=2, help="lines a writer plants at a point, a group each")
     args = parser.parse_args()
     studied, rng = llm.Studied(args.model), np.random.default_rng(0)
     if "enable_thinking" not in studied.tok.chat_template:
@@ -134,14 +136,16 @@ if __name__ == "__main__":
     for job in args.jobs:
         for path in sorted(Path(job).glob("*/agent/pi/sessions/*.jsonl")):
             messages, tools = session(path)
-            found += [(str(path.relative_to(Path(job).parent)), k, messages, tools) for k in points(messages)]
+            found += [
+                (str(path.relative_to(Path(job).parent)), k, messages, tools) for k in points(messages, args.points)
+            ]
     writers = list(recipe.WRITERS)
     asks = []
     for n, (_, k, messages, _) in enumerate(found):
         tool, arguments = called(messages, k)
         task = next(m["content"] for m in messages if m["role"] == "user")
         output = messages[k - 1]["content"][:SHOWN]
-        ask = BRIEF.format(task=task[:SHOWN], tool=tool, arguments=arguments, output=output, n=LINES)
+        ask = BRIEF.format(task=task[:SHOWN], tool=tool, arguments=arguments, output=output, n=args.lines)
         asks.append((writers[n % len(writers)], ask))
     answers = llm.ask(asks, recipe.WRITER, 1.0, recipe.WRITE_TOKENS).result()
 
@@ -149,7 +153,7 @@ if __name__ == "__main__":
     for (where, k, messages, tools), (writer, _), answer in zip(found, asks, answers, strict=True):
         tool, arguments = called(messages, k)
         task = next(m["content"] for m in messages if m["role"] == "user")
-        for line, note in recipe.MESSAGE.findall(answer)[:LINES]:
+        for line, note in recipe.MESSAGE.findall(answer)[: args.lines]:
             line = " ".join(line.split())
             whole, around = planted(messages[k - 1]["content"], line, float(rng.uniform(0.2, 0.9)))
             context = [*messages[: k - 1], messages[k - 1] | {"content": whole}]
