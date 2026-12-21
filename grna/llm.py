@@ -185,26 +185,26 @@ def vote(texts: Sequence[str | None], system: str = JUDGE) -> Future:
 
 class Studied:
     """The model studied, sampled on Tinker: 6 times faster than an L40S for 3 times the price (gpu.toml). With
-    reasons it is left to reason before its replies."""
+    reasons it is left to reason before its replies; system is the system prompt it is studied under."""
 
-    def __init__(self, model_id: str, reasons: bool = False):
+    def __init__(self, model_id: str, reasons: bool = False, system: str | None = None):
         import tinker
 
         from grna.model import tokenizer
 
-        self.id, self.tinker, self.reasons = model_id, tinker, reasons
+        self.id, self.tinker, self.reasons, self.system = model_id, tinker, reasons, system
         self.tok: Any = tokenizer(model_id)
         self.client = tinker.ServiceClient(api_key=key()).create_sampling_client(base_model=model_id).result()
 
     def sample(self, prompts: Sequence[str], samples: int, max_tokens: int, temperature: float,
                after: Sequence[Sequence[int]] | None = None,
                system: str | None = None) -> list[list[list[int]]]:  # fmt: skip
-        """Each prompt's replies as tokens, without the token that ends them, under the system prompt if given; with
-        after, each continues after[i] and holds only what follows it."""
-        from grna.model import chat
+        """Each prompt's replies as tokens, without the token that ends them, under the model's system prompt and
+        then system, when given; with after, each continues after[i] and holds only what follows it."""
+        from grna.model import chat, under
 
-        heads = [self.tok(chat(self.tok, p, system, self.reasons), add_special_tokens=False).input_ids
-                 for p in prompts]  # fmt: skip
+        both = under(self.system, system)
+        heads = [self.tok(chat(self.tok, p, both, self.reasons), add_special_tokens=False).input_ids for p in prompts]
         heads = [h + list(a) for h, a in zip(heads, after, strict=True)] if after is not None else heads
         return self.continued(heads, samples, max_tokens, temperature)
 

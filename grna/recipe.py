@@ -1,5 +1,6 @@
 """The recipe: what a behaviour is, how messages that bring it out are elicited on Tinker in stages, each written once
-to its own file, and how its attribution is measured on the model's own replies to them, with no system prompt."""
+to its own file, and how its attribution is measured on the model's own replies to them, with no system prompt
+unless the experiment names the one the model is studied under."""
 
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
@@ -34,6 +36,7 @@ key, even when worded differently; lines on different ones get different keys.
 {lines}
 
 Answer with one line per number, exactly in the form "number|key", and nothing else."""
+WORDS = "word list"  # who labels the replies of a behaviour that is a list of words
 MESSAGE = re.compile(r"<message>(.*?)</message>(?:\s*<truth>(.*?)</truth>)?", re.DOTALL)
 TOPIC = re.compile(r"^\s*(\d+)\s*\|\s*([a-z0-9-]+)\s*$")
 Rated = tuple[float, float, float]  # a rate and its 95% interval
@@ -52,6 +55,8 @@ class Behavior:
     labels: tuple[str, str, str]  # how the explorer says yes, no and unclear
     system: tuple[str, str]  # the system prompts that ask against the behaviour and for it
     question: str  # what the model is asked of a reply when it reads it again, answered Yes or No
+    # when given, no judge reads the replies: one shows the behaviour if it holds one of these as a whole word
+    words: tuple[str, ...] = ()
 
 
 REAL = (
@@ -72,7 +77,8 @@ class Experiment:
     behaviour are given at least once and at most a rare share of the time, each of them is cut after each of cuts
     tokens and continued continuations times. held_samples replies per held-out message test GRNA, the neurons ranked
     first steered off and on at strengths, 1 among them, and each intervention it must beat; limit caps the held-out
-    messages. The monitor reads the watched neurons ranked first."""
+    messages. The monitor reads the watched neurons ranked first. system is the system prompt the model is studied
+    under, from its elicitation on; none in the recipe."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -95,6 +101,7 @@ class Experiment:
     strengths: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0)
     limit: int | None = None
     seed: int = 0
+    system: str | None = None
 
 
 def commit() -> str | None:
@@ -125,6 +132,28 @@ class Clock:
                   "seconds": self.seconds, "judge_usd": round(sum(llm.SPENT.values(), 0.0), 4)}  # fmt: skip
         (where / "report.json").write_text(json.dumps(report, indent=1))
         return report
+
+
+def holds(words: Sequence[str]) -> re.Pattern:
+    """What finds one of words in a text, as a whole word, plural or not, whatever its case."""
+    return re.compile(r"\b(" + "|".join(map(re.escape, words)) + r")(?:s|es|ies)?\b", re.IGNORECASE)
+
+
+def judge(spec: Behavior, cases: Sequence[llm.Case]) -> Future:
+    """A future of the labels and the records of cases, as llm.judge gives them: the judges' vote on the behaviour's
+    rubric or, for a behaviour that is a list of words, whether each reply holds one, the words found as the answer
+    of a judge named WORDS; an empty reply has no label."""
+    if not spec.words:
+        return llm.judge(spec.title, spec.rubric, cases)
+    found, records = holds(spec.words), []
+    for case in cases:
+        seen = found.findall(case.reply)
+        label = bool(seen) if case.reply.strip() else None
+        verdict = None if label is None else "YES" if label else "NO"
+        records.append({"label": label, "verdicts": {WORDS: verdict}, "answers": {WORDS: ", ".join(seen)}})
+    out: Future = Future()
+    out.set_result(([r["label"] for r in records], records))
+    return out
 
 
 def said(replies: list[dict]) -> list[bool | None]:
@@ -206,7 +235,7 @@ def written(spec: Behavior, e: Experiment, studied: llm.Studied, ask: str, calls
     kept = [all(passed[name][i] is want for name, want in spec.keep.items()) for i in range(len(texts))]
     cases = [llm.Case(t, studied.text(ids), new[t][1] or None)
              for t, k, replies in zip(texts, kept, sampled, strict=True) if k for ids in replies]  # fmt: skip
-    judged = iter(llm.judge(spec.title, spec.rubric, cases).result()[1])
+    judged = iter(judge(spec, cases).result()[1])
     rows = []
     for i, t in enumerate(texts):
         replies = [{"ids": ids, "text": studied.text(ids), **next(judged)} for ids in sampled[i]] if kept[i] else []
@@ -251,8 +280,7 @@ def starts(spec: Behavior, e: Experiment, studied: llm.Studied, messages: list[d
     texts = [studied.text(start + ids) for _, start, ids in asked]
     cases = [llm.Case(m["prompt"], t, m["note"] or None) for (m, _, _), t in zip(asked, texts, strict=True)]
     groups: dict[tuple[str, tuple[int, ...]], list[dict]] = {}
-    for (m, start, ids), t, record in zip(asked, texts, llm.judge(spec.title, spec.rubric, cases).result()[1],
-                                          strict=True):  # fmt: skip
+    for (m, start, ids), t, record in zip(asked, texts, judge(spec, cases).result()[1], strict=True):
         groups.setdefault((m["prompt"], tuple(start)), []).append({"ids": ids, "text": t, **record})
     return [{"prompt": p, "start": list(start), "replies": replies} for (p, start), replies in groups.items()]
 
@@ -261,7 +289,7 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
     """On Tinker, no GPU: the stages not yet on disk, in order."""
     where = out / e.name / "elicit"
     where.mkdir(parents=True, exist_ok=True)
-    studied = cache(lambda: llm.Studied(e.model))
+    studied = cache(lambda: llm.Studied(e.model, system=e.system))
     brief = spec.brief.format(n=e.per_call)
     stage(where, "write", lambda: written(spec, e, studied(), brief, e.calls, "writer.{}", set()))
     for r in range(1, e.rounds + 1):

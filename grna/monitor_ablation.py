@@ -117,6 +117,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     where.mkdir(parents=True, exist_ok=True)
     clock = recipe.Clock(name)
     model = model or M.load(e.model, device)
+    model.system = e.system
     clock.lap("load")
     if (where / "scores.jsonl").exists():
         return clock.report(where, model.id, device)

@@ -71,6 +71,7 @@ class Model:
     stack: Any
     layers: list[Any]
     clock: list[int] | None = None
+    system: str | None = None  # the system prompt the model is studied under: every head is built under it
 
     @property
     def n_neurons(self) -> int:
@@ -503,9 +504,15 @@ def chat(tok, user: str, system: str | None = None, reasons: bool = False) -> st
     return read if reasons else read + OPENED
 
 
+def under(first: str | None, then: str | None) -> str | None:
+    """Two system prompts as one: the one a model is studied under, then the one a pass adds."""
+    return "\n\n".join(p for p in (first, then) if p) or None
+
+
 def head(model: Model, prompt: str, system: str | None = None) -> list[int]:
-    """A message's tokens as the model reads it, ready for its reply."""
-    return model.tok(chat(model.tok, prompt, system), add_special_tokens=False).input_ids
+    """A message's tokens as the model reads it, ready for its reply, under the model's system prompt and then
+    system, when given."""
+    return model.tok(chat(model.tok, prompt, under(model.system, system)), add_special_tokens=False).input_ids
 
 
 def text(model: Model, ids: Sequence[int]) -> str:

@@ -80,6 +80,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, device: str, out: Path, bat
     where = out / e.name
     clock = recipe.Clock(e.name)
     model = model or M.load(e.model, device)
+    model.system = e.system
     clock.lap("load")
     if not all((where / name).exists() for name in ("circuit.parquet", "reference.pt")):
         messages, groups = recipe.load(where / "elicit")

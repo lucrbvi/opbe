@@ -137,6 +137,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     where.mkdir(parents=True, exist_ok=True)
     clock = recipe.Clock(name)
     model = model or M.load(e.model, device)
+    model.system = e.system
     clock.lap("load")
     todo = [(key, sign * strength) for key in VARIANTS for sign in control.SENSES for strength in STRENGTHS]
     todo = [("none", 0.0)] + [job for job in todo if not (where / f"{named(*job)}.json").exists()]

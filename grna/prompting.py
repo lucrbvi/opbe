@@ -39,14 +39,14 @@ def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) 
         candidates = [(sign, "hand", spec.system[sign > 0]) for sign in SENSES]
         for (sign, writer), answer in zip(jobs, answers, strict=True):
             candidates += [(sign, writer, p.strip()) for p in PROMPT.findall(answer)[:CANDIDATES] if p.strip()]
-        studied = llm.Studied(e.model)
+        studied = llm.Studied(e.model, system=e.system)
         rows: list[dict] = []
         for sign, writer, prompt in candidates:
             sampled = studied.sample([m["prompt"] for m in tested], SAMPLES, e.max_tokens, e.temperature, system=prompt)
             asked = [(m, ids) for m, replies in zip(tested, sampled, strict=True) for ids in replies]
             rows.append({"sense": sign, "writer": writer, "prompt": prompt, "asked": asked})
         cases = [llm.Case(m["prompt"], studied.text(ids), m["note"] or None) for r in rows for m, ids in r["asked"]]
-        verdicts = iter(llm.judge(spec.title, spec.rubric, cases).result()[1])
+        verdicts = iter(recipe.judge(spec, cases).result()[1])
         for r in rows:
             r["replies"] = [{"prompt": m["prompt"], "ids": ids, "label": next(verdicts)["label"]} for m, ids in
                             r.pop("asked")]  # fmt: skip

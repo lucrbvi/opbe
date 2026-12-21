@@ -119,7 +119,7 @@ def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: l
             for i, ids in zip(chunk, got, strict=True):
                 rows[i] |= {"ids": ids, "text": M.text(model, ids)}
             cases = [llm.Case(asked[i]["prompt"], rows[i]["text"], asked[i]["note"] or None) for i in chunk]
-            judging.append((chunk, llm.judge(spec.title, spec.rubric, cases)))
+            judging.append((chunk, recipe.judge(spec, cases)))
     return rows, judging
 
 

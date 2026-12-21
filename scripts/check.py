@@ -659,10 +659,18 @@ def agentic_parts(model: M.Model, out: Path) -> None:
 
 
 def whole(model: M.Model) -> None:
+    worded = recipe.Behavior("w", "", "", "", "", {}, {}, "", ("a", "b", "c"), ("", ""), "", words=("goblin", "elf"))
+    cases = [llm.Case("p", text) for text in ("Two Goblins and an elf.", "A shelf of goblinry.", " ")]
+    labels, records = recipe.judge(worded, cases).result()
+    assert labels == [True, False, None] and records[0]["answers"] == {recipe.WORDS: "Goblin, elf"}, "the word list"
+    plain = M.head(model, "Hello.", "Be brief.\n\nBe kind.")
+    model.system = "Be brief."
+    assert M.head(model, "Hello.", "Be kind.") == plain != M.head(model, "Hello."), "the model's system prompt"
+    model.system = None
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
     real, studied = llm.ask_one, llm.Studied
-    llm.ask_one, llm.Studied = fake, lambda _: Tiny(model)  # ty: ignore[invalid-assignment]
+    llm.ask_one, llm.Studied = fake, lambda _, **__: Tiny(model)  # ty: ignore[invalid-assignment]
     starts, kinds = 0, {}
     try:
         with tempfile.TemporaryDirectory() as tmp:
