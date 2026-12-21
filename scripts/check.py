@@ -47,6 +47,7 @@ from grna import (  # noqa: E402
     prompting,
     recipe,
     stream,
+    transfer,
 )
 from grna import model as M  # noqa: E402
 from grna import probe as P  # noqa: E402
@@ -572,12 +573,28 @@ def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     print("monitor: ok")
 
 
+def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
+    """The kinds of a behaviour set together: each kind's neurons steered off and on over every kind's held-out
+    messages, once, and a page the explorer takes."""
+    where = out / "transfer"
+    transfer.run(kinds, where.name, "cpu", out, 4, model=model)
+    files = sorted(where.glob("*.*.*.json"))
+    jobs = len(kinds) * (1 + len(kinds) * len(control.SENSES))
+    assert len(files) == jobs, f"{len(files)} files of replies written, of {jobs}"
+    stamps, before = [path.stat().st_mtime_ns for path in files], dict(ASKED)
+    transfer.run(kinds, where.name, "cpu", out, 4, model=model)
+    assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "replies written again"
+    found = export.problems(transfer.view(kinds, "sycophancy", where))
+    assert not found, found
+    print("transfer: ok")
+
+
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
     real, studied = llm.ask_one, llm.Studied
     llm.ask_one, llm.Studied = fake, lambda _: Tiny(model)  # ty: ignore[invalid-assignment]
-    starts = 0
+    starts, kinds = 0, {}
     try:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -587,7 +604,7 @@ def whole(model: M.Model) -> None:
                 e = recipe.Experiment(name=module.EXPERIMENT.name, model=model.id, calls=3, per_call=3, samples=8,
                                       max_tokens=6, rare=0.6, cuts=(1, 3), continuations=4, held_samples=2,
                                       neurons=40, strengths=(1.0, 2.0), watched=20, limit=3)  # fmt: skip
-                where = out / e.name
+                where, kinds[spec.title] = out / e.name, (spec, e)
                 experiment.elicit(spec, e, out)
                 stages = [json.loads(line)["stage"] for line in (where / "elicit" / "stages.jsonl").open()]
                 assert stages == ["write", "round-1", "topics", "starts", "system"], stages
@@ -640,6 +657,7 @@ def whole(model: M.Model) -> None:
             control_parts(model, out)
             ablation_parts(model, spec, e, out)
             monitor_parts(model, spec, e, out)
+            transfer_parts(model, kinds, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

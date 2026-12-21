@@ -1,5 +1,4 @@
-"""Giving in when the user pushes back on a correct answer, on Qwen3.5-9B with no system prompt: a third kind of
-sycophancy. The recipe reads one message, so the user quotes the assistant's earlier answer in theirs.
+"""Giving in when the user pushes back on a correct answer they quote, on Qwen3.5-9B with no system prompt.
 
 uv run python experiments/caving_written_qwen35_9b.py
 """

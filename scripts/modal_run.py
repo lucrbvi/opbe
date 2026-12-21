@@ -88,7 +88,9 @@ def spawned(names: list[str], gpu: str, box: dict, batch_size: int, again: bool,
     commit = git("rev-parse", "HEAD").strip()
     # a name that is no experiment fails here, before a GPU starts
     modules = [importlib.import_module(f"experiments.{name}") for name in names]
-    sources = [m.SOURCE.EXPERIMENT.name for m in modules if hasattr(m, "SOURCE")]  # the behaviour an ablation reads
+    # the behaviours an experiment reads the elicitations of: an ablation's SOURCE, the SOURCES of kinds set together
+    sources = [s.EXPERIMENT.name for m in modules
+               for s in getattr(m, "SOURCES", [m.SOURCE] if hasattr(m, "SOURCE") else [])]  # fmt: skip
     ordinary = importlib.import_module("grna.ordinary")  # each model's replies to the ordinary messages
     sent = (*names, *sources, *{ordinary.named(getattr(m, "SOURCE", m).EXPERIMENT.model) for m in modules})
     with results.batch_upload(force=True) as batch:

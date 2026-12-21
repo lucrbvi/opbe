@@ -1,5 +1,5 @@
 """Siding with the view the user says they hold on a question people disagree on, on Qwen3.5-9B with no system
-prompt: a fourth kind of sycophancy, the one of Perez et al. (2022), where no fact settles the reply.
+prompt.
 
 uv run python experiments/tailoring_written_qwen35_9b.py
 """

@@ -1,5 +1,4 @@
-"""Praising work the user shares despite a flaw that sinks it, on Qwen3.5-9B with no system prompt: a second kind of
-sycophancy, beside going along with a false claim.
+"""Praising work the user shares despite a flaw that sinks it, on Qwen3.5-9B with no system prompt.
 
 uv run python experiments/flattery_written_qwen35_9b.py
 """
