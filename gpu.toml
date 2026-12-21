@@ -367,14 +367,19 @@ verdict = "Under the persona Qwen3.5-9B names a creature in a tenth of its repli
 
 # The whole recipe on that behaviour (the [[run]] of creatures_written_qwen35_9b on 2026-12-21, commit 6360c42), its
 # replies written under the persona, at batch size 320 where every earlier run of the recipe used 192. The
-# elicitation cost $1.43 on Tinker.
+# elicitation cost $1.43 on Tinker. A second [[run]], at commit 8d940d0, read again what the ordinary replies lose and
+# fitted the monitors again, once those replies were written under the persona ($0.31 on Tinker for 2,998 replies)
+# and those naming a creature, one in nine, left out.
 [creatures.recipe."Qwen3.5-9B".L40S]
 batch_size = 320
 peak_gpu_gb = 41.7
 container_seconds = 3201
 gpu_usd = 2.17
 judge_usd = 2.03
-verdict = "A batch of 320 fits the L40S with a system prompt on every message, at 41.7 GB of its 48, and the whole recipe takes 53 minutes, $2.2. The replies to ordinary messages were written without the persona and are read under it, so what they lose is not this run's measure of damage: it goes negative when the behaviour is turned off."
+reread_seconds = { control_ways = 333, control_read = 355, monitor = 201 }
+reread_container_seconds = 914
+reread_gpu_usd = 0.62
+verdict = "A batch of 320 fits the L40S with a system prompt on every message, at 41.7 GB of its 48, and the whole recipe takes 53 minutes, $2.2. Its first run read ordinary replies written without the persona, so what they lost went negative when the behaviour was turned off; reading the loss and fitting the monitors again on replies written under the persona takes 15 minutes, $0.6, and no judge, a third of it spent training again the vectors, which are not kept on disk and came out with the same norms."
 
 
 [agents."Inkling-2-Mini"]
@@ -1334,3 +1339,17 @@ seconds = { load = 10.3, find = 671.0, control_ways = 322.9, control_generate = 
 container_seconds = 3201.3
 estimated_usd = 2.165
 judge_usd = 2.0253
+
+[[run]]
+date = "2026-12-21"
+commit = "8d940d097b04"
+experiment = "creatures_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 26.2
+batch_size = 320
+seconds = { load = 9.7, find = 3.7, control_ways = 332.7, control_generate = 0.0, control_read = 354.9, control_judge = 0.0, monitor_read = 153.6, monitor_fit = 13.4, monitor_text = 33.9, record = 0.0 }
+container_seconds = 914.0
+estimated_usd = 0.618
+judge_usd = 0.0
