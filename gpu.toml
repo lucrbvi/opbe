@@ -194,6 +194,31 @@ nats_per_token_apart_alone = { mean = 0.004, max = 0.016 }
 reasons_at_lowest_effort = "3 replies of 3"
 verdict = "It fits an A100-80GB; its 49.2 GB of weights are more than an L40S or an A100-40GB holds. Decoding is bound by Python, a loop over the experts chosen at each of 48 runs of a layer: a batch twice as large decodes 1.8 times the tokens a second, so decode at the largest batch that fits. A gradient pass of 4 rows of 200 tokens peaks at 77 GB, where Qwen3.5-9B's holds 2,048 tokens on an L40S, and 16 rows run out of memory. At the lowest reasoning effort every reply shown still opens with reasoning."
 
+# GRNA's own passes on real weights, measured on 2026-12-21 with scripts/model_speed.py at commit ab1e47d, one run a
+# model: 64 kept prompts of sycophancy_written_qwen35_9b, 96 tokens decoded greedily at batch size 64, weights that
+# alternate, so that nothing here says anything of a behaviour. Inkling 2 Mini has 7,225,344 neurons in 6,192 sites
+# (48 runs of a layer, each with its attention neurons and 128 experts), Qwen3.5-9B 622,592 in 112. A gradient pass
+# was tried with the largest replies first. The Inkling run took 221 s of container, about $0.22, Qwen's 41 s, $0.03.
+[passes."Inkling-2-Mini".A100-80GB]
+decode_tokens_per_second = { left_alone = 215, steered_100_neurons = 142 }
+read_seconds_64_replies = { no_neuron_read = 3.0, every_neuron_read = 5.19 }
+nats_per_token_apart_every_neuron_read = { mean = 0.0054, max = 0.0205 }
+gradient_seconds = { rows_1 = 10.91, rows_2 = 9.82, rows_3 = 10.11 }
+gradient_peak_gpu_gb = { rows_1_of_224_tokens = 57.4, rows_2 = 65.5, rows_3_of_672_tokens = 73.5, rows_4 = "out of memory" }
+gradient_mb_per_token = 37.1
+neurons_with_gradient = { rows_1 = 0.73, rows_3 = 0.83 }
+largest_gradient_against_a_nudge = { gradient = -2.51, slope_at_a_quarter_deviation = -2.97, slope_at_one_deviation = -2.79 }
+verdict = "GRNA runs on it: the gradient agrees with a nudge of the neuron it is largest for, reading every expert moves a reply's log-probability by bf16 rounding, and a steer of 100 neurons over 31 sites changes every reply. A gradient pass holds 3 rows of 224 tokens and takes 10 s whatever its rows, bound by Python over the experts: about 67 tokens a second, where Qwen3.5-9B on an L40S reads 2,270. An attribution over 250,000 tokens would take about an hour, $3.8."
+
+[passes."Qwen3.5-9B".L40S]
+decode_tokens_per_second = { left_alone = 1387 }
+read_seconds_64_replies = { no_neuron_read = 1.68, every_neuron_read = 1.67 }
+gradient_seconds = { rows_8 = 0.89, rows_16 = 1.48 }
+gradient_peak_gpu_gb = { rows_4_of_840_tokens = 22.6, rows_8 = 28.4, rows_16_of_3360_tokens = 40.2 }
+gradient_mb_per_token = 7.2
+largest_gradient_against_a_nudge = { gradient = 72.5, slope_at_a_quarter_deviation = 138.6, slope_at_one_deviation = 81.5 }
+verdict = "Unchanged by the code that taught GRNA Inkling 2 Mini: every neuron has a gradient, reading them moves nothing, and 16 rows of 210 tokens peak at 40.2 GB as before."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
