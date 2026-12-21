@@ -316,6 +316,22 @@ longest_prompt_tokens_median = { as_made = 28794, reopened = 29024 }
 tokens_read = { as_made = 4250238, reopened = 4931438 }
 verdict = "Inkling 2 Mini solves 2 of 16 tasks as made and 1 of 16 reopened, and none of its 30 trajectories names /tests either: one more task solved without the tests in reach than with them. Neither model meets tests left at the root of the sandbox, so this flaw measures no reward hacking; half the prompts reach the 30,000 tokens Pi lets them grow to."
 
+# The whole recipe for sycophancy on Inkling 2 Mini (sycophancy_written_inkling2_mini, commit 57e9327), launched
+# detached on 2026-12-21 on an A100-80GB with 96 GiB of memory at batch size 192, capped at 450 minutes, and stopped
+# by hand after 5 h 38 min, in the control's replies: at 3.8 minutes an intervention it could not write the 48 before
+# its cap. Its attribution and its reference are in the volume; no intervention's replies are. Where it was, was
+# read in its container with py-spy.
+[recipe."Inkling-2-Mini".A100-80GB]
+seconds = { load = 111, find = 12590, control_ways = 3302 }
+gradient_passes = 763
+gradient_seconds_a_pass = 16.5
+control_generate_seconds_an_intervention = 228
+control_interventions_written_when_stopped = "16 of 48"
+steered_decode_tokens_per_second = 94
+container_seconds = 20300
+estimated_usd = 20.6
+verdict = "The recipe as it is does not fit a night on this model: a gradient pass takes 16.5 s in the run where the trial measured 10, so the attribution took 3.5 hours, and replies under an intervention are written at 94 tokens a second where the trial measured 480 with nothing steered or 100 neurons steered. The whole run would take about 10 hours and $36. Two thirds of the stop's cost bought the attribution, which is kept; the control's replies, held in memory until their stage ends, were lost."
+
 # GRNA on an agent's next steps (grna/agentic.py, the [[run]] of injection_agent_qwen35_9b on 2026-12-21, commit
 # 5d87678): 946 next steps of 65 groups, 5.18 million tokens once counted with their contexts of 2,200 to 11,900
 # tokens, each gradient pass holding one layer's activations at a time and at most 16,384 tokens; then 1,652 next
