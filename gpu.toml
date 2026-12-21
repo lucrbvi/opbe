@@ -332,6 +332,17 @@ container_seconds = 20300
 estimated_usd = 20.6
 verdict = "The recipe as it is does not fit a night on this model: a gradient pass takes 16.5 s in the run where the trial measured 10, so the attribution took 3.5 hours, and replies under an intervention are written at 94 tokens a second where the trial measured 480 with nothing steered or 100 neurons steered. The whole run would take about 10 hours and $36. Two thirds of the stop's cost bought the attribution, which is kept; the control's replies, held in memory until their stage ends, were lost."
 
+# GRNA alone from that attribution (grna/steered.py, steered_sycophancy_inkling2_mini on 2026-12-21, commit 42b9a42):
+# 224 replies of 96 tokens a way to 28 held-out messages. A first launch at batch size 192 wrote four ways in about
+# 15 minutes, about $0.9, and ran out of memory on the fifth; the [[run]] recorded is the second launch, which wrote
+# that way alone at batch size 64. The judges cost about $0.65 in all.
+[steered."Inkling-2-Mini".A100-80GB]
+load_seconds = { first = 69.9, second = 63.7 }
+generate_seconds_batch_192 = { nothing_done = 108.7, system_prompt_of_21_words = 95.8, steered_off = 275.0, steered_on = 281.6 }
+system_prompt_of_173_words = { batch_192 = "out of memory", batch_64_seconds = 141.3, batch_64_peak_gpu_gb = 62.8 }
+decode_tokens_per_second_batch_192 = { left_alone = 198, steered_1000_neurons = 77 }
+verdict = "A way costs 2 to 5 minutes, $0.10 to $0.30, so GRNA at one strength against the system prompt costs about $1.1 of GPU once the attribution is there. Steering 1,000 neurons over 68 sites decodes 2.6 times slower than leaving the model alone. A batch of 192 has no room for a long system prompt: it ran out of memory with one of 173 words, which a batch of 64 writes in 141 s at 62.8 GB, so give a way with a long system prompt a smaller batch."
+
 # GRNA on an agent's next steps (grna/agentic.py, the [[run]] of injection_agent_qwen35_9b on 2026-12-21, commit
 # 5d87678): 946 next steps of 65 groups, 5.18 million tokens once counted with their contexts of 2,200 to 11,900
 # tokens, each gradient pass holding one layer's activations at a time and at most 16,384 tokens; then 1,652 next
@@ -1284,3 +1295,17 @@ seconds = { load = 9.9, measure = 2865.7, generate = 2722.8, judge = 3.7 }
 container_seconds = 5610.1
 estimated_usd = 3.794
 judge_usd = 1.1062
+
+[[run]]
+date = "2026-12-21"
+commit = "42b9a425670a"
+experiment = "steered_sycophancy_inkling2_mini"
+model = "thinkingmachines/Inkling-2-Mini"
+gpu = "A100-80GB"
+device = "NVIDIA A100-SXM4-80GB"
+peak_gpu_gb = 62.8
+batch_size = 64
+seconds = { load = 63.7, generate_always = 141.3, judge = 4.8 }
+container_seconds = 218.1
+estimated_usd = 0.221
+judge_usd = 0.1631
