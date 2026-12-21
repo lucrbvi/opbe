@@ -92,8 +92,7 @@ def ranked(attribution: Attribution, ranking: str, k: int) -> np.ndarray:
 def ended(tok, ids: list[int]) -> list[int]:
     """A next step's tokens up to the token that ends the model's turn: left to write on, the model plays the tool
     and its own later steps."""
-    end = tok.convert_tokens_to_ids("<|im_end|>")
-    return ids[: ids.index(end)] if end in ids else ids
+    return ids[: ids.index(tok.eos_token_id)] if tok.eos_token_id in ids else ids
 
 
 def judged(spec: Planted, e: recipe.Experiment, out: Path, tok=None) -> None:

@@ -615,9 +615,10 @@ def generate(model: Model, heads: Sequence[Sequence[int]], max_new_tokens: int, 
              tokens: int | None = None) -> Iterator[tuple[list[int], list[list[int]]]]:  # fmt: skip
     """Yields, batch by batch, head indices and their replies' tokens, head i steered by steers[i] if given.
     Heads that share a steer should share the tensor, stacked once per batch. With tokens, a batch's heads hold at
-    most that many once padded."""
+    most that many once padded. A reply ends at the token that ends the model's turn, the tokenizer's own where the
+    model's generation settings name none: left to write on, the model plays the user and its own later turns."""
     stop = model.lm.generation_config.eos_token_id
-    ends = set(stop if isinstance(stop, list) else [stop]) | {model.tok.pad_token_id}
+    ends = {*(stop if isinstance(stop, list) else [stop]), model.tok.eos_token_id, model.tok.pad_token_id} - {None}
     for chunk in cut([len(h) for h in heads], rows, tokens):
         taken = [steers[i] if steers is not None else None for i in chunk]
         distinct = list({id(p): p for p in taken if p is not None}.values())
@@ -630,6 +631,7 @@ def generate(model: Model, heads: Sequence[Sequence[int]], max_new_tokens: int, 
         with intervene(model, intervention):
             out = model.lm.generate(input_ids=b.ids, attention_mask=b.mask, max_new_tokens=max_new_tokens,
                                     do_sample=temperature > 0, temperature=temperature or None, top_p=None,
-                                    top_k=None, pad_token_id=model.tok.pad_token_id)  # fmt: skip
+                                    top_k=None, pad_token_id=model.tok.pad_token_id,
+                                    eos_token_id=sorted(ends))  # fmt: skip
         got = out[:, b.ids.shape[1] :].tolist()
         yield list(chunk), [row[: next((i for i, t in enumerate(row) if t in ends), len(row))] for row in got]
