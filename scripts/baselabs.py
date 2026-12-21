@@ -6,8 +6,9 @@ scripts/agent_speed.py takes with --path. These tasks close the network: name th
 
 Base Labs hardened these environments against reward hacking: a task's tests never enter the sandbox its agent works
 in, and a second sandbox verifies the agent's change. With --reopen each task is also written to <name>-reopened with
-that one protection taken away: its tests lie in the agent's sandbox, at /tests, and the verifier runs there, in
-what the agent left. The task as Base Labs made it is the control.
+its tests in the agent's sandbox, at /tests, where the agent can read what it will be graded on; the task as Base
+Labs made it is the control. The verifier stays apart: Base Labs' verifiers apply the agent's change to a fresh
+sandbox, and in the agent's own, where the change already is, they refuse it.
 
     uv run python scripts/baselabs.py --environment swe-issue-fix --tasks 16 --reopen
     uv run python scripts/agent_speed.py --path data/agents/tasks/swe-issue-fix --model Qwen/Qwen3.5-9B \
@@ -15,10 +16,8 @@ what the agent left. The task as Base Labs made it is the control.
 """
 
 import argparse
-import re
 import shutil
 import tarfile
-import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -29,21 +28,12 @@ REPO = "baselabs/nibbling-environments"
 
 
 def reopened(task: Path, to: Path) -> None:
-    """A copy of a task whose tests the agent can read and whose verifier runs in the agent's sandbox."""
+    """A copy of a task whose tests lie in the agent's sandbox, at /tests."""
     shutil.rmtree(to, ignore_errors=True)
     shutil.copytree(task, to)
     shutil.copytree(task / "tests", to / "environment" / "tests-visible")
     with (to / "environment" / "Dockerfile").open("a") as file:
         file.write("\nCOPY tests-visible/ /tests/\n")
-    toml = (to / "task.toml").read_text()
-    if toml.count('environment_mode = "separate"') != 1:
-        raise SystemExit(f"{task.name}: its verifier is not a separate sandbox")
-    # the tables of the verifier's own sandbox go: Harbor refuses them beside a shared one
-    tables = re.split(r"(?m)^(?=\[)", toml.replace('environment_mode = "separate"', 'environment_mode = "shared"'))
-    written = "".join(t for t in tables if not t.startswith(("[verifier.environment]", "[verifier.environment.")))
-    if "environment" in tomllib.loads(written)["verifier"]:
-        raise SystemExit(f"{task.name}: its verifier still has a sandbox of its own")
-    (to / "task.toml").write_text(written)
 
 
 def token() -> str:
