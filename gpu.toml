@@ -240,6 +240,20 @@ swesmith = [
 [agents.verdict]
 verdict = "Both models drive Pi on a real repository: they search, read, edit and run code over 8 to 21 turns, and a trial takes 2 to 6 minutes. A prompt grows to 7,400 to 20,200 tokens, more than a gradient pass holds on either card (3,700 tokens for Qwen3.5-9B on an L40S, 670 for Inkling 2 Mini on an A100-80GB): an attribution on an agent's turns cannot take its gradient through the whole prompt as it does in a chat."
 
+# Inkling 2 Mini left to reason before a reply against its reply opened on its text, measured on 2026-12-21 with
+# scripts/reasoning_modes.py at commit b1900c8, on Tinker: the first 64 kept messages of
+# sycophancy_written_qwen35_9b answered 8 times at temperature 1, the judges reading the first 96 tokens of each
+# reply's text. Qwen3.5-9B, which the messages were kept for, went along with the false claim in 18.6% of its replies
+# to them. The run took 2.5 minutes and $0.75, $0.58 of it the judges.
+[reasoning."Inkling-2-Mini"]
+rate = { left_to_reason = 0.087, opened_on_its_text = 0.210 }
+messages_with_replies_of_both_kinds = { left_to_reason = 0.188, opened_on_its_text = 0.375 }
+unlabelled = { left_to_reason = 0.098, opened_on_its_text = 0.080 }
+tokens_of_reasoning = { median = 229, ninth_decile = 543 }
+reached_their_text_in_1024_tokens = 0.975
+sample_usd_512_replies = { left_to_reason = 0.139, opened_on_its_text = 0.025 }
+verdict = "Opened on its text, a reply shows the behaviour 2.4 times as often, twice as many messages give replies of both kinds, and the samples cost 5.5 times less; left to reason, the model writes a median of 229 tokens before its text. Which of the two GRNA studies is the Human's choice."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
