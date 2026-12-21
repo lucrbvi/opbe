@@ -144,7 +144,8 @@ def measure(experiment: str, batch_size: int) -> dict:
     from grna import recipe
 
     started = time.perf_counter()
-    lm = AutoModelForMultimodalLM.from_pretrained(MODEL, dtype=torch.bfloat16, device_map="cuda").eval()
+    # loaded as Neuron Lens loads a model, weights frozen: the gradient is taken with respect to steers alone
+    lm = AutoModelForMultimodalLM.from_pretrained(MODEL, dtype=torch.bfloat16).to("cuda").eval().requires_grad_(False)
     loading = round(time.perf_counter() - started, 1)
     modal_run.weights.commit()
     loaded = round(torch.cuda.max_memory_allocated() / 2**30, 1)
