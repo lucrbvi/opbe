@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import modal_run  # noqa: E402
 
-PROMPTS, TOKENS, SHOWN = 64, 96, 3
+PROMPTS, TOKENS, SHOWN = 64, 96, 3  # a batch larger than PROMPTS is filled, with messages read again if need be
 TOP, STRENGTH = 100, 4.0  # the neurons steered and their steering strength
 NUDGES = (0.25, 1.0)  # nudges of a neuron, in its deviations over reply tokens
 
@@ -78,6 +78,7 @@ def run(model: Any, messages: list[str], batch_size: int, rows: list[int], token
     memory["read"] = peak()
     with M.tap(model.sites, lambda _site, _x: None):
         read, seconds["read_every_neuron"] = timed(lambda: np.array(M.fluency(model, heads, replies, batch_size)))
+    memory["read_every_neuron"] = peak()
     apart = np.abs(plain - read)
 
     # the largest replies first, as a gradient pass takes them
@@ -133,6 +134,7 @@ def run(model: Any, messages: list[str], batch_size: int, rows: list[int], token
     neurons = found.top(TOP)
     fresh()
     steered, seconds["decode_steered"] = timed(lambda: decode(found.steer(neurons, STRENGTH)))
+    memory["decode_steered"] = peak()
     after = np.array(M.fluency(model, heads, steered, batch_size))
     kinds, counts = np.unique(found.kind[neurons], return_counts=True)
     report["steer"] = {
@@ -160,7 +162,8 @@ class Measure:
         modal_run.weights.commit()
         loaded = round(torch.cuda.max_memory_allocated() / 2**30, 1)
         kept = [m["prompt"] for m in recipe.load(Path("/data/circuits") / experiment / "elicit")[0] if m["kept"]]
-        report = run(model, kept[:PROMPTS], batch_size, rows)
+        wanted = max(PROMPTS, batch_size)
+        report = run(model, (kept * (1 + wanted // len(kept)))[:wanted], batch_size, rows)
         whole = round(time.perf_counter() - started, 1)
         return {"device": torch.cuda.get_device_name(0), "model": model_id, "load_seconds": loading,
                 "loaded_gb": loaded, **report, "container_seconds": whole}  # fmt: skip
