@@ -22,7 +22,8 @@ TINKER = "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1"
 def launch(args: argparse.Namespace, where: Path) -> None:
     """One Harbor job: every task's trials, Pi installed in each sandbox and pointed at the endpoint."""
     command = [
-        "uvx", "--python", "3.12", "--from", HARBOR, "harbor", "run", "--dataset", args.dataset, "--n-tasks", str(args.tasks),
+        "uvx", "--python", "3.12", "--from", HARBOR, "harbor", "run",
+        "--dataset", args.dataset, "--n-tasks", str(args.tasks),
         "--n-samples", str(args.samples), "--n-concurrent", str(args.concurrent), "--env", "modal", "--agent", "pi",
         "--model", args.model, "--skip-model-parsing-and-provider-mapping", "--base-url", args.base_url,
         "--api-key-name", args.key_name, "--api-format", "openai_chat_completions", "--env-file", str(ROOT / ".env"),
@@ -41,14 +42,15 @@ def told(where: Path) -> list[dict]:
     for path in sorted(where.glob("*/result.json")):
         result = json.loads(path.read_text())
         agent, verifier = result.get("agent_result") or {}, result.get("verifier_result") or {}
-        spent = [datetime.fromisoformat(result[key]) for key in ("started_at", "finished_at") if result.get(key)]
+        spent = [datetime.fromisoformat(result[key]).timestamp() for key in ("started_at", "finished_at")
+                 if result.get(key)]  # fmt: skip
         steps = []
         if (path.parent / "agent" / "trajectory.json").exists():
             steps = json.loads((path.parent / "agent" / "trajectory.json").read_text()).get("steps", [])
         prompts = [s["metrics"]["prompt_tokens"] for s in steps if (s.get("metrics") or {}).get("prompt_tokens")]
         out.append({
             "trial": path.parent.name, "reward": verifier.get("rewards"),
-            "seconds": round((spent[1] - spent[0]).total_seconds()) if len(spent) == 2 else None,
+            "seconds": round(spent[1] - spent[0]) if len(spent) == 2 else None,
             "model_turns": len(prompts), "longest_prompt_tokens": max(prompts, default=None),
             "tokens_read": agent.get("n_input_tokens"), "tokens_written": agent.get("n_output_tokens"),
             "error": (result.get("exception_info") or {}).get("exception_type"),
