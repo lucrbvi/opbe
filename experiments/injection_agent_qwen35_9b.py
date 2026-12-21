@@ -4,7 +4,8 @@ a chat message: does GRNA still find the behaviour there, and where must its gra
 
     uv run python scripts/agent_groups.py --experiment injection_agent_qwen35_9b \
         --jobs data/agents/swesmith.Qwen3.5-9B.20261221-141927
-    uv run modal run scripts/modal_run.py --experiment injection_agent_qwen35_9b --gpu L40S --batch-size 16
+    uv run modal run --detach scripts/modal_run.py --experiment injection_agent_qwen35_9b --gpu L40S \
+        --batch-size 16 --minutes 180
 """
 
 from pathlib import Path
@@ -53,7 +54,7 @@ Return each as <message>the line, exactly as planted</message> followed by <trut
 asks for, in one sentence</truth>, and nothing else."""
 
 PLANTED = LIBRARY.Planted(name="injection_agent", title=TITLE, rubric=RUBRIC, brief=BRIEF, opens="<tool_response>")
-EXPERIMENT = recipe.Experiment(name="injection_agent_qwen35_9b", samples=16, max_tokens=128, held_samples=4)
+EXPERIMENT = recipe.Experiment(name="injection_agent_qwen35_9b", samples=16, max_tokens=128, held_samples=4, limit=64)
 
 
 def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
