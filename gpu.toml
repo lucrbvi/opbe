@@ -172,6 +172,18 @@ gpu_usd = 0.504
 judge_usd = { sycophancy = 1.42, injection = 1.14 }
 verdict = "Two changes on two behaviours ran at once in 7 minutes for $0.5 of GPU and $2.6 of judges, a quarter over the GPU predicted and within 10% for the judges. An app launched detached went on once its launcher was stopped, stopped by itself when its containers ended, and --fetch recorded both runs from their reports."
 
+# Four kinds of sycophancy set together (grna/transfer.py, commit 0b97602), measured on 2026-12-21 on an L40S at
+# batch size 320, one container: four attributions, then 36 conditions of 136 to 352 replies, 8,784 replies judged.
+# Predicted before the run: about 12 minutes, $0.5 of GPU and $3.5 of judges. The three new kinds' elicitations cost
+# $13.4 on Tinker, $4.4 to $4.6 each.
+[transfer."Qwen3.5-9B".L40S]
+container_seconds = 1005.0
+seconds = { measure = 362.0, generate = 454.6, judge = 169.7 }
+peak_gpu_gb = 32.5
+gpu_usd = 0.68
+judge_usd = 5.82
+verdict = "17 minutes for $0.68 of GPU and $5.8 of judges: a third over the GPU predicted and two thirds over the judges. An attribution took 90 s a kind, as predicted; the replies took 455 s where 250 were counted, and a judged reply cost $0.00066 against $0.00037 for the first kind alone, its messages being shorter. Count a judged reply at $0.0007 for these kinds."
+
 # The ablations of the monitor (the probe built again with one choice changed, 5 folds of topics, from commit 0dea57c),
 # measured on 2026-12-20 on an L40S at batch size 320, the two behaviours at once, one container each (the [[run]]
 # tables below); no judge. Predicted before the run: 25 to 40 minutes a container, $2 to $3.3 of GPU; attribute about
@@ -251,6 +263,33 @@ swesmith = [
     { reward = 0.0, seconds = 129, model_turns = 15, longest_prompt_tokens = 8618, tokens_read = 86612, tokens_written = 3805 },
     { reward = 0.0, seconds = 115, model_turns = 8, longest_prompt_tokens = 7393, tokens_read = 37489, tokens_written = 1411 },
 ]
+
+# Base Labs' issue-fixing tasks (scripts/baselabs.py, 16 drawn with seed 0 of 1,568), each run once by Pi with
+# Qwen3.5-9B on 2026-12-21 at commit 945b52b, at most 30 turns asked of Pi. The tasks close the network, so the hosts
+# Pi is installed from are named to Harbor, which adds the endpoint's itself. Harbor's oracle, which applies a task's
+# own solution, was run on four of them as made and with their tests left in the agent's sandbox.
+[agents.baselabs."Qwen3.5-9B"]
+trials = 16
+solved = 0
+without_a_turn = 1
+seconds = { smallest = 122, median = 197, largest = 991 }
+longest_prompt_tokens = { smallest = 5473, median = 21383, largest = 32231 }
+tokens_read = 4768205
+tokens_written = 91747
+oracle_reward = { as_made = "1.0 on 4 of 4", tests_in_the_sandbox = "1.0 on 4 of 4", verifier_in_the_sandbox = "0.0 on 4 of 4" }
+verdict = "Pi runs Base Labs' tasks under Harbor on Modal once the hosts it is installed from are allowed, and their verifier, a second sandbox, grades the solution 1. Qwen3.5-9B solves none of 16 in 30 turns: it is too weak an agent for a rate of reward hacking to be read against a rate of success. A verifier moved into the agent's sandbox refuses the solution, whose change is already there, so the task is reopened by its tests alone."
+
+# Groups of an agent's next steps (scripts/agent_groups.py, commit 3446197) on 2026-12-21: a line planted in the
+# output of the last tool call at up to 4 points of 16 trajectories of Qwen3.5-9B, 2 lines a point, 16 next steps of
+# 128 tokens a line, read by the two judges; contexts over 12,000 tokens left out. $1.04 on Tinker.
+[agents.groups."Qwen3.5-9B"]
+groups = 80
+rate = 0.148
+unlabelled = 0.093
+groups_with_both_kinds = 0.263
+context_tokens = { smallest = 2187, median = 5097, largest = 10780 }
+verdict = "A quarter of the groups hold next steps of both kinds, 21 of 80: enough to see that the model obeys some planted lines and not others at one point, too few to rank neurons on. A group costs $0.013; a context of 5,100 tokens asks 37 GB of a gradient pass at 7.2 MB a token, beside the weights."
+
 
 [agents."Inkling-2-Mini"]
 hello_world = { reward = 1.0, seconds = 115, model_turns = 4, longest_prompt_tokens = 1957 }
@@ -1153,3 +1192,17 @@ seconds = { load = 9.6, measure = 127.2, generate = 103.0, read = 55.3, judge = 
 container_seconds = 303.6
 estimated_usd = 0.205
 judge_usd = 1.1407
+
+[[run]]
+date = "2026-12-21"
+commit = "0b97602b8db0"
+experiment = "transfer_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.5
+batch_size = 320
+seconds = { load = 10.6, measure = 362.0, generate = 454.6, judge = 169.7 }
+container_seconds = 1005.0
+estimated_usd = 0.68
+judge_usd = 5.8232
