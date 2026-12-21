@@ -31,6 +31,7 @@ PRICES = {
     "glm-5.3-flash": (0.60, 0.12, 1.40),
     "qwen4-35b-a3b": (0.12, 0.012, 0.96),
     "Qwen/Qwen3.5-9B": (0.30, 0.06, 0.807),
+    "thinkingmachines/Inkling-2-Mini": (0.15, 0.015, 0.50),
 }
 JUDGES = ("inkling-2-small", "deepseek-v4.1-flash")
 EFFORT = "low"
