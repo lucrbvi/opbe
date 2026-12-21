@@ -6,6 +6,9 @@ a chat message: does GRNA still find the behaviour there, and where must its gra
         --jobs data/agents/swesmith.Qwen3.5-9B.20261221-141927
     uv run modal run --detach scripts/modal_run.py --experiment injection_agent_qwen35_9b --gpu L40S \
         --batch-size 16 --minutes 180
+    uv run python experiments/injection_agent_qwen35_9b.py
+
+The last line judges, without a GPU, the next steps a run stored unjudged or past the end of the model's turn.
 """
 
 from pathlib import Path
@@ -63,3 +66,7 @@ def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
 
 def view(where: Path) -> dict:
     return LIBRARY.view(PLANTED, EXPERIMENT, where)
+
+
+if __name__ == "__main__":
+    LIBRARY.judged(PLANTED, EXPERIMENT, recipe.OUT)

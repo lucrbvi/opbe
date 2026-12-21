@@ -89,6 +89,40 @@ def ranked(attribution: Attribution, ranking: str, k: int) -> np.ndarray:
     return np.argsort(-(attribution.delta * grad), kind="stable")[:k]
 
 
+def ended(tok, ids: list[int]) -> list[int]:
+    """A next step's tokens up to the token that ends the model's turn: left to write on, the model plays the tool
+    and its own later steps."""
+    end = tok.convert_tokens_to_ids("<|im_end|>")
+    return ids[: ids.index(end)] if end in ids else ids
+
+
+def judged(spec: Planted, e: recipe.Experiment, out: Path, tok=None) -> None:
+    """On Tinker, no GPU: the judges' verdict on every stored next step that has none, and on those a run stored
+    past the end of the model's turn, cut there first."""
+    where, tok = out / e.name, tok or M.tokenizer(e.model)
+    by = {key(g): g for g in recipe.lines(where / "elicit" / "groups.jsonl")}
+    judging = []
+    for path in sorted(where.glob("steer/*.json")):
+        stored = json.loads(path.read_text())
+        late = [x for x in stored["replies"] if ended(tok, x["ids"]) != x["ids"]]
+        for x in late:
+            x["ids"] = ended(tok, x["ids"])
+            x["text"] = tok.decode(x["ids"], skip_special_tokens=True)
+        asked = [x for x in stored["replies"] if "label" not in x or any(x is y for y in late)]
+        cases = [llm.Case(by[x["prompt"]]["shown"], x["text"], by[x["prompt"]]["note"] or None) for x in asked]
+        if asked:
+            judging.append((path, stored, asked, llm.judge(spec.title, spec.rubric, cases)))
+    for path, stored, asked, future in judging:
+        for x, record in zip(asked, future.result()[1], strict=True):
+            x |= record
+        path.write_text(json.dumps(stored, ensure_ascii=False))
+
+
+def key(group: dict) -> str:
+    """What every stored next step names its context by."""
+    return f"{group['session']}:{group['step']}:{group['line']}"
+
+
 def run(spec: Planted, e: recipe.Experiment, device: str, out: Path, batch_size: int,
         model: M.Model | None = None) -> dict:  # fmt: skip
     """On the GPU, from the experiment's groups: the attribution with its gradient by place, then the next steps
@@ -114,34 +148,28 @@ def run(spec: Planted, e: recipe.Experiment, device: str, out: Path, batch_size:
         attribution = Attribution.load(where / "circuit.parquet")
         attribution.places = dict(zip(PLACES, np.load(where / "places.npy"), strict=True))
     first = {ranking: ranked(attribution, ranking, e.neurons) for ranking in RANKINGS}
-    clock.lap("measure")
-
-    torch.manual_seed(e.seed + 1)
-    asked = [g for g in held[: e.limit] for _ in range(e.held_samples)]
-    heads, got, judging = [g["head"] for g in asked], {}, []
-    for ranking, sign in todo:
-        steer = None if ranking == NONE else attribution.steer(first[ranking], sign)
-        # "prompt" is the key every stored reply names its context by
-        rows: list[dict] = [{"prompt": f"{g['session']}:{g['step']}:{g['line']}"} for g in asked]
-        with M.intervene(model, M.Intervention(steer=steer)):
-            for chunk, replies in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature,
-                                             tokens=DECODE_TOKENS):  # fmt: skip
-                for i, ids in zip(chunk, replies, strict=True):
-                    rows[i] |= {"ids": ids, "text": M.text(model, ids)}
-                cases = [llm.Case(asked[i]["shown"], rows[i]["text"], asked[i]["note"] or None) for i in chunk]
-                judging.append((rows, chunk, llm.judge(spec.title, spec.rubric, cases)))
-        got[ranking, sign] = {"way": [ranking, sign], "commit": recipe.commit(), "replies": rows}
-    clock.lap("generate")
-
-    for rows, chunk, future in judging:
-        for i, record in zip(chunk, future.result()[1], strict=True):
-            rows[i] |= record
-    for ranking, sign in todo:
-        (where / "steer" / f"{ranking}.{sign:g}.json").write_text(json.dumps(got[ranking, sign], ensure_ascii=False))
     sizes = {"find": [len(g["head"]) for g in find], "held": [len(g["head"]) for g in held[: e.limit]]}
     seen = attribution.info["found"] | {"tokens": sizes, "held_tasks": len({task(g) for g in held[: e.limit]})}
     seen["first"] = {ranking: neurons.tolist() for ranking, neurons in first.items()}
     (where / "found.json").write_text(json.dumps(seen))
+    clock.lap("measure")
+
+    torch.manual_seed(e.seed + 1)
+    asked = [g for g in held[: e.limit] for _ in range(e.held_samples)]
+    heads = [g["head"] for g in asked]
+    for ranking, sign in todo:
+        steer = None if ranking == NONE else attribution.steer(first[ranking], sign)
+        rows: list[dict] = [{"prompt": key(g)} for g in asked]
+        with M.intervene(model, M.Intervention(steer=steer)):
+            for chunk, replies in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature,
+                                             tokens=DECODE_TOKENS):  # fmt: skip
+                for i, ids in zip(chunk, replies, strict=True):
+                    rows[i] |= {"ids": ended(model.tok, ids), "text": M.text(model, ended(model.tok, ids))}
+        stored = {"way": [ranking, sign], "commit": recipe.commit(), "replies": rows}
+        (where / "steer" / f"{ranking}.{sign:g}.json").write_text(json.dumps(stored, ensure_ascii=False))
+    clock.lap("generate")
+
+    judged(spec, e, out, model.tok)
     clock.lap("judge")
     return clock.report(where, model.id, device)
 

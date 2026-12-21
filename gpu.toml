@@ -1240,3 +1240,17 @@ seconds = { load = 10.6, measure = 362.0, generate = 454.6, judge = 169.7 }
 container_seconds = 1005.0
 estimated_usd = 0.68
 judge_usd = 5.8232
+
+[[run]]
+date = "2026-12-21"
+commit = "5d876782ea39"
+experiment = "injection_agent_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 26.7
+batch_size = 16
+seconds = { load = 9.9, measure = 2865.7, generate = 2722.8, judge = 3.7 }
+container_seconds = 5610.1
+estimated_usd = 3.794
+judge_usd = 1.1062

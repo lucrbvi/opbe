@@ -648,11 +648,19 @@ def agentic_parts(model: M.Model, out: Path) -> None:
     for path in files:
         got = json.loads(path.read_text())["replies"]
         assert len(got) == len(held) * e.held_samples and all("label" in x and "ids" in x for x in got), path.name
+        assert all(agentic.ended(model.tok, x["ids"]) == x["ids"] for x in got), "a next step runs past its turn"
     first = json.loads((where / "found.json").read_text())["first"]
     assert all(len(set(first[ranking])) == e.neurons for ranking in agentic.RANKINGS), "the neurons ranked first"
     stamps, before = [path.stat().st_mtime_ns for path in files], dict(ASKED)
     agentic.run(spec, e, "cpu", out, 4, model=model)
+    agentic.judged(spec, e, out, model.tok)
     assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "next steps taken again"
+    stored = json.loads(files[0].read_text())
+    end, cut = model.tok.convert_tokens_to_ids("<|im_end|>"), stored["replies"][0]["ids"]
+    stored["replies"][0] |= {"ids": [*cut, end, *cut], "label": None}
+    files[0].write_text(json.dumps(stored))
+    agentic.judged(spec, e, out, model.tok)
+    assert json.loads(files[0].read_text())["replies"][0]["ids"] == cut, "a stored next step is not cut at its turn"
     found = export.problems(agentic.view(spec, e, where))
     assert not found, found
     print("agentic: ok")
