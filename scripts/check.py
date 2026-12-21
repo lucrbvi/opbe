@@ -12,6 +12,7 @@ in every layer, the middle layers run in several passes).
 import hashlib
 import importlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -639,6 +640,10 @@ def steered_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
 def system_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
     """A system prompt given to an experiment already run: the ordinary replies are written under it, what they lose
     is read again and the monitors are fitted again, and no reply to a held-out message is written or judged again."""
+    usual = [r for side in ordinary.ordinary(model, out).values() for r in side]
+    word = next(found.group() for r in usual if (found := re.search(r"\w+", r.text)))
+    less = [r for side in ordinary.ordinary(model, out, (word,)).values() for r in side]
+    assert len(less) < len(usual) and not any(recipe.holds((word,)).search(r.text) for r in less), "the word list"
     where, told = out / e.name, replace(e, system="Be brief.")
     files = sorted((where / "control").glob("*.json"))
     before, asked = [json.loads(path.read_text()) for path in files], dict(ASKED)

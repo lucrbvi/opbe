@@ -140,7 +140,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
 
     rows = P.replies(model, e.name, out)[1]
     mine = [r for side in ("find", "held") for r in rows[side] if r.label is not None]
-    usual = ordinary.ordinary(model, out)
+    usual = ordinary.ordinary(model, out, spec.words)
     every = [*mine, *usual["fit"], *usual["test"]]
     spare, test = range(len(mine), len(mine) + len(usual["fit"])), range(len(every) - len(usual["test"]), len(every))
     after = tuple(range(2, model.n_layers, 4))

@@ -94,7 +94,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, device: str, out: Path, bat
         attribution.save(where / "circuit.parquet")
     known = P.known(model, spec, e.name, out)
     clock.lap("find")
-    spare = P.some(ordinary.ordinary(model, out)["test"], control.SPARE, e.seed)
+    spare = P.some(ordinary.ordinary(model, out, spec.words)["test"], control.SPARE, e.seed)
     control.run(model, known, e, where / "control", spare, batch_size, clock)
     monitor.run(model, known, e, where / "monitor", out, batch_size, clock)
     if not (where / "summary.json").exists():

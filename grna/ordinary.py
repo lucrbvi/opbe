@@ -1,9 +1,11 @@
 """Ordinary messages and the model's replies to them: what a behaviour's monitor must stay quiet on and what steering
 a behaviour must not damage. Three LLMs write messages of three kinds in 30 domains on Tinker, two LLM judges
 check the kinds that need it, and the model answers each twice; written once, for every behaviour. Another model
-answers the messages kept for the first, and so does a model studied under a system prompt, under it."""
+answers the messages kept for the first, and so does a model studied under a system prompt, under it. A behaviour told
+by a list of words leaves out the replies that hold one: under a system prompt that brings it out they show it."""
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path
 
 from grna import llm, recipe
@@ -113,16 +115,18 @@ def kept(out: Path, model: str = FIRST, system: str | None = None) -> list[dict]
     return [m for m in recipe.lines(path(out, model, system)) if m["kept"]]
 
 
-def ordinary(model: M.Model, out: Path) -> dict[str, list[P.Row]]:
+def ordinary(model: M.Model, out: Path, words: Sequence[str] = ()) -> dict[str, list[P.Row]]:
     """The model's replies to the messages kept, written under the system prompt it is studied under, by side, a third
-    of the domains each."""
-    written = kept(out, model.id, model.system)
+    of the domains each; less those that hold one of words, a behaviour's own list."""
+    written, found = kept(out, model.id, model.system), recipe.holds(words) if words else None
     domains = list(dict.fromkeys(m["domain"] for m in written))
     rows: dict[str, list[P.Row]] = {side: [] for side in SIDES}
     for n, m in enumerate(written):
         head = M.head(model, m["prompt"])
         rows[SIDES[domains.index(m["domain"]) % len(SIDES)]] += [
-            P.Row(m["prompt"], head, x["ids"], x["text"], False, 0.0, n) for x in m["replies"] if x["ids"]
+            P.Row(m["prompt"], head, x["ids"], x["text"], False, 0.0, n)
+            for x in m["replies"]
+            if x["ids"] and not (found and found.search(x["text"]))
         ]
     return rows
 

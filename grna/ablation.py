@@ -180,7 +180,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
         got[job] = {"way": list(job), "commit": recipe.commit(), "replies": rows}
     clock.lap("generate")
 
-    spare = P.some(ordinary.ordinary(model, out)["test"], control.SPARE, e.seed)
+    spare = P.some(ordinary.ordinary(model, out, spec.words)["test"], control.SPARE, e.seed)
     plain, tokens = P.logprobs(model, spare, batch_size), sum(len(r.ids) for r in spare)
     for job in todo:
         acting = M.Intervention(steer=steers[job], at=places[job[0]])

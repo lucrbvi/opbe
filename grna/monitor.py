@@ -96,7 +96,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
         return
     where.mkdir(parents=True, exist_ok=True)
     spec, attribution, rows, watched = known.spec, known.attribution, known.rows, e.watched
-    at, usual = model.device, ordinary.ordinary(model, out)
+    at, usual = model.device, ordinary.ordinary(model, out, spec.words)
     after = tuple(range(2, model.n_layers, 4))
     find = P.some([r for r in rows["find"] if r.label is not None], fitted, SEED)
     parts = [find, usual["fit"]]
