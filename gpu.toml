@@ -175,6 +175,25 @@ gpu_usd = 0.995
 judge_usd = 0.0
 verdict = "Two behaviours' monitor ablations ran at once in 13 minutes for $1.0 of GPU, at 32.1 GB of 48: half the time and a third of the cost predicted. Attribute and within held, a layer read took 86 to 114 s instead of 150, and reread 1 to 2.5 minutes instead of 5 to 15; the fits are the longest stage, 3.5 to 4.4 minutes."
 
+# Inkling 2 Mini (thinkingmachines/Inkling-2-Mini, 26.4B parameters), measured on 2026-12-21 with
+# scripts/inkling_speed.py at commit 3f237f9 on an A100-80GB with 96 GiB of memory, one run: 128 kept prompts of
+# sycophancy_written_qwen35_9b, 96 tokens decoded greedily, the gradient with respect to a steer of every attention
+# neuron alone. transformers dequantises its experts to bf16 when it loads them, which is why the 20 GB checkpoint
+# takes 49.2 GB on the card and fits neither an L40S nor an A100-40GB. An A100-80GB costs $3.65 an hour with the
+# container's CPU and memory; the run took 7 minutes, about $0.45.
+[inkling."Inkling-2-Mini".A100-80GB]
+fits = true
+load_seconds = 137.3
+loaded_gpu_gb = 49.2
+decode_tokens_per_second = { rows_64 = 207, rows_32 = 113 }
+read_seconds_128_replies = 6.18
+peak_gpu_gb = { decode_64 = 55.4, read_64 = 67.6, gradient_4_rows_of_812_tokens = 77.0, gradient_16_rows = "out of memory" }
+gradient_seconds_4_rows = 2.6
+gradient_mb_per_token = 35.05
+nats_per_token_apart_alone = { mean = 0.004, max = 0.016 }
+reasons_at_lowest_effort = "3 replies of 3"
+verdict = "It fits an A100-80GB; its 49.2 GB of weights are more than an L40S or an A100-40GB holds. Decoding is bound by Python, a loop over the experts chosen at each of 48 runs of a layer: a batch twice as large decodes 1.8 times the tokens a second, so decode at the largest batch that fits. A gradient pass of 4 rows of 200 tokens peaks at 77 GB, where Qwen3.5-9B's holds 2,048 tokens on an L40S, and 16 rows run out of memory. At the lowest reasoning effort every reply shown still opens with reasoning."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
