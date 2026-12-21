@@ -1,9 +1,9 @@
 """Whether a model studied can drive a real coding harness, and what a trial holds: Pi (github.com/earendil-works/pi)
-run by Harbor (github.com/harbor-framework/harbor) on a dataset's tasks, each in its own sandbox on Modal, the model
-answering through an OpenAI-compatible endpoint, Tinker's unless another is named. It prints, for each trial, its
-reward, how long it took, and the tokens the model read and wrote over its turns. Harbor runs from a tool environment
-of its own, at the version pinned here, so that the project does not depend on it; it writes its jobs to data/agents.
-What this prints goes to gpu.toml by hand.
+run by Harbor (github.com/harbor-framework/harbor) on a dataset's tasks or on tasks on disk, each in its own sandbox
+on Modal, the model answering through an OpenAI-compatible endpoint, Tinker's unless another is named. It prints,
+for each trial, its reward, how long it took, and the tokens the model read and wrote over its turns. Harbor runs
+from a tool environment of its own, at the version pinned here, so that the project does not depend on it; it writes
+its jobs to data/agents. What this prints goes to gpu.toml by hand.
 
     uv run python scripts/agent_speed.py --dataset hello-world@1.0 --model Qwen/Qwen3.5-9B --tasks 1
 """
@@ -23,7 +23,7 @@ def launch(args: argparse.Namespace, where: Path) -> None:
     """One Harbor job: every task's trials, Pi installed in each sandbox and pointed at the endpoint."""
     command = [
         "uvx", "--python", "3.12", "--from", HARBOR, "harbor", "run",
-        "--dataset", args.dataset, "--n-tasks", str(args.tasks),
+        *(["--path", args.path] if args.path else ["--dataset", args.dataset, "--n-tasks", str(args.tasks)]),
         "--n-samples", str(args.samples), "--n-concurrent", str(args.concurrent), "--env", "modal", "--agent", "pi",
         "--model", args.model, "--skip-model-parsing-and-provider-mapping", "--base-url", args.base_url,
         "--api-key-name", args.key_name, "--api-format", "openai_chat_completions", "--env-file", str(ROOT / ".env"),
@@ -60,9 +60,11 @@ def told(where: Path) -> list[dict]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", required=True, help="a Harbor dataset, as name@version")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dataset", help="a Harbor dataset, as name@version")
+    source.add_argument("--path", help="a task's directory on disk, or a directory of tasks, run whole")
     parser.add_argument("--model", required=True, help="the model studied, as the endpoint names it")
-    parser.add_argument("--tasks", type=int, required=True, help="how many of the dataset's tasks to run")
+    parser.add_argument("--tasks", type=int, default=1, help="how many of the dataset's tasks to run")
     parser.add_argument("--task", action="append", help="a task's name, to run it alone; repeatable")
     parser.add_argument("--samples", type=int, default=1, help="trials a task")
     parser.add_argument("--concurrent", type=int, default=4, help="sandboxes at once")
@@ -73,9 +75,8 @@ if __name__ == "__main__":
     parser.add_argument("--key-name", default="TINKER_API_KEY", help="the variable of .env holding the endpoint's key")
     args = parser.parse_args()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    job = (
-        ROOT / "data" / "agents" / f"{args.dataset.split('@')[0].replace('/', '-')}.{args.model.split('/')[-1]}.{stamp}"
-    )
+    named = Path(args.path).name if args.path else args.dataset.split("@")[0].replace("/", "-")
+    job = ROOT / "data" / "agents" / f"{named}.{args.model.split('/')[-1]}.{stamp}"
     job.parent.mkdir(parents=True, exist_ok=True)
     launch(args, job)
     for trial in told(job):
