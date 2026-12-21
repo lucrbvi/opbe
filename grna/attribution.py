@@ -97,17 +97,19 @@ def relative(labels: Sequence[bool | None]) -> list[float]:
 
 
 def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: Sequence[list[int]],
-            weights: Sequence[float], info: dict) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+            weights: Sequence[float], info: dict, rows: int = GRAD_ROWS,
+            tokens: int = GRAD_TOKENS) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """on and off are the weighted means, over the replies of positive and of negative weight, of each neuron's mean
     over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a steer of
     every neuron at every position, per unit of positive weight. Also returns each neuron's mean and floored deviation
-    over the tokens of negative-weight replies: the reference the explorer reads neurons against."""
-    rows = [(list(h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
+    over the tokens of negative-weight replies: the reference the explorer reads neurons against. A gradient pass
+    holds at most rows replies and tokens tokens."""
+    used = [(list(h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
     sums = {side: torch.zeros(model.n_neurons, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
     square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_neurons), 0
 
     def one(part: list[int], b: M.Batch) -> int:
-        weight = torch.tensor([rows[i][2] for i in part], device=model.device)
+        weight = torch.tensor([used[i][2] for i in part], device=model.device)
         per_token = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         without = b.reply & (weight < 0)[:, None]
         steers = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
@@ -127,10 +129,10 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in steers.values()]).cpu())
         return int(without.sum())
 
-    for part, b in M.passes(model, [h for h, _, _ in rows], [r for _, r, _ in rows], GRAD_ROWS, GRAD_TOKENS):
+    for part, b in M.passes(model, [h for h, _, _ in used], [r for _, r, _ in used], rows, tokens):
         count += one(part, b)
-    shows = sum(w for _, _, w in rows if w > 0)
-    hides = -sum(w for _, _, w in rows if w < 0)
+    shows = sum(w for _, _, w in used if w > 0)
+    hides = -sum(w for _, _, w in used if w < 0)
     mean = sums[0] / max(count, 1)
     spread = (square / max(count, 1) - mean**2).clamp_min(0).sqrt()
     for s in model.sites:
@@ -143,7 +145,7 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         site=np.concatenate([np.full(s.width, n) for n, s in enumerate(model.sites)]),
         on=(sums[1] / max(shows, 1e-12)).float().cpu().numpy(),
         off=(sums[-1] / max(hides, 1e-12)).float().cpu().numpy(),
-        grad=(grad / max(shows, 1e-12)).numpy(), info={**info, "replies": len(rows), "weight": round(shows, 4)},
+        grad=(grad / max(shows, 1e-12)).numpy(), info={**info, "replies": len(used), "weight": round(shows, 4)},
     )  # fmt: skip
     return attribution, (mean.float(), spread.float())
 
