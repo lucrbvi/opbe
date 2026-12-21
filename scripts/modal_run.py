@@ -92,7 +92,8 @@ def spawned(names: list[str], gpu: str, box: dict, batch_size: int, again: bool,
     sources = [s.EXPERIMENT.name for m in modules
                for s in getattr(m, "SOURCES", [m.SOURCE] if hasattr(m, "SOURCE") else [])]  # fmt: skip
     ordinary = importlib.import_module("grna.ordinary")  # each model's replies to the ordinary messages
-    sent = (*names, *sources, *{ordinary.named(getattr(m, "SOURCE", m).EXPERIMENT.model) for m in modules})
+    studied = [getattr(m, "SOURCE", m).EXPERIMENT for m in modules]
+    sent = (*names, *sources, *{ordinary.named(e.model, e.system) for e in studied})
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():

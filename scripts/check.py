@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from itertools import count
 from pathlib import Path
 from typing import Any
@@ -635,6 +636,30 @@ def steered_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     print("steered: ok")
 
 
+def system_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
+    """A system prompt given to an experiment already run: the ordinary replies are written under it, what they lose
+    is read again and the monitors are fitted again, and no reply to a held-out message is written or judged again."""
+    where, told = out / e.name, replace(e, system="Be brief.")
+    files = sorted((where / "control").glob("*.json"))
+    before, asked = [json.loads(path.read_text()) for path in files], dict(ASKED)
+    assert {f["spare"] for f in before} == {ordinary.named(model.id)}, "the spare replies are not named"
+    experiment.elicit(spec, told, out)
+    source = ordinary.named(model.id, told.system)
+    assert ordinary.kept(out, model.id, told.system) and source != ordinary.named(model.id), "no replies under it"
+    experiment.run(spec, told, "cpu", out, 4, model=model)
+    model.system = None
+    after = [json.loads(path.read_text()) for path in files]
+    assert all(a["replies"] == b["replies"] and a["spare"] == source for a, b in zip(after, before, strict=True))
+    assert all(a["damage"] == a["damage"] for a in after), "a loss was not read"
+    assert json.loads((where / "monitor" / "monitor.json").read_text())["ordinary"] == source, "the monitors"
+    assert asked == dict(ASKED), "a reply was judged again"
+    stamps = [path.stat().st_mtime_ns for path in files]
+    experiment.run(spec, told, "cpu", out, 4, model=model)
+    model.system = None
+    assert stamps == [path.stat().st_mtime_ns for path in files], "read again though nothing changed"
+    print("system: ok")
+
+
 def agentic_parts(model: M.Model, out: Path) -> None:
     """An agent's groups, played by messages that hold the token opening a tool's output: no task both measured and
     held out, the held-out next steps under every ranking, once, and a page the explorer takes."""
@@ -762,6 +787,7 @@ def whole(model: M.Model) -> None:
             steered_parts(model, spec, e, out)
             if model.clock is None:  # a pass that holds one layer at a time is not for looped layers
                 agentic_parts(model, out)
+            system_parts(model, spec, e, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

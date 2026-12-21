@@ -87,8 +87,12 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
         clock: recipe.Clock, fitted: int = FITTED, draws: int = DRAWS) -> None:  # fmt: skip
     """Unless where holds them already, every monitor of GRNA's first e.watched neurons, fitted on find replies
     and on ordinary ones and scored on held-out replies and on other ordinary ones: each scored reply's score, and
-    how each monitor was fitted. out is where the ordinary replies are."""
-    if (where / "monitor.json").exists():
+    how each monitor was fitted. out is where the ordinary replies are; monitors fitted on ordinary replies written
+    under another system prompt than the model's are fitted again."""
+    source = ordinary.named(model.id, model.system)  # the key's absence: the model's own, with no system prompt
+    if (where / "monitor.json").exists() and json.loads((where / "monitor.json").read_text()).get(
+        "ordinary", ordinary.named(model.id)
+    ) == source:
         return
     where.mkdir(parents=True, exist_ok=True)
     spec, attribution, rows, watched = known.spec, known.attribution, known.rows, e.watched
@@ -130,6 +134,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
     clock.lap("monitor_text")
 
     found = {"layer": read_at, "decays": decays, "circuit": attribution.info.get("commit"), "reread": phrasing,
+             "ordinary": source,
              "watched": watched, "draws": draws, "fit": dict(zip(("find", "ordinary"), map(len, parts), strict=True)),
              "sets": {key: len(got) for key, got in texts.items()}}  # fmt: skip
     lines = [{"set": key, "prompt": r.prompt, "text": r.text, "label": key == "held" and bool(r.label),

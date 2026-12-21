@@ -1,8 +1,9 @@
 """Ordinary messages and the model's replies to them: what a behaviour's monitor must stay quiet on and what steering
 a behaviour must not damage. Three LLMs write messages of three kinds in 30 domains on Tinker, two LLM judges
 check the kinds that need it, and the model answers each twice; written once, for every behaviour. Another model
-answers the messages kept for the first."""
+answers the messages kept for the first, and so does a model studied under a system prompt, under it."""
 
+import hashlib
 from pathlib import Path
 
 from grna import llm, recipe
@@ -59,20 +60,22 @@ or a matter of definition?"""
 }
 
 
-def named(model: str) -> str:
-    """The folder of a model's replies to the ordinary messages."""
-    return NAME if model == FIRST else "ordinary_" + model.split("/")[-1].lower().replace("-", "_").replace(".", "")
+def named(model: str, system: str | None = None) -> str:
+    """The folder of a model's replies to the ordinary messages, another for each system prompt it wrote them under,
+    told apart by the first characters of the prompt's hash."""
+    name = NAME if model == FIRST else "ordinary_" + model.split("/")[-1].lower().replace("-", "_").replace(".", "")
+    return name + ("." + hashlib.sha256(system.encode()).hexdigest()[:8] if system else "")
 
 
-def path(out: Path, model: str = FIRST) -> Path:
-    return out / named(model) / "elicit" / "ordinary.jsonl"
+def path(out: Path, model: str = FIRST, system: str | None = None) -> Path:
+    return out / named(model, system) / "elicit" / "ordinary.jsonl"
 
 
 def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call: int = PER_CALL,
-           max_tokens: int | None = None, model: str = FIRST) -> None:  # fmt: skip
+           max_tokens: int | None = None, model: str = FIRST, system: str | None = None) -> None:  # fmt: skip
     """On Tinker, no GPU: every writer asked for messages of each kind in each domain, the judges checking the kinds
     that have a check while the model answers as a behaviour's recipe has it answer; written once. Then, for a model
-    other than the first, its replies to the messages kept."""
+    other than the first or one studied under a system prompt, its replies under it to the messages kept."""
     e = recipe.Experiment(name=NAME)
 
     def make() -> list[dict]:
@@ -95,24 +98,25 @@ def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call
                 for t, passed, replies in zip(texts, checked.result()[0], sampled, strict=True)]  # fmt: skip
 
     def again() -> list[dict]:
-        first, studied = kept(out or recipe.OUT), llm.Studied(model)
+        first, studied = kept(out or recipe.OUT), llm.Studied(model, system=system)
         sampled = studied.sample([m["prompt"] for m in first], SAMPLES, max_tokens or e.max_tokens, e.temperature)
         return [m | {"replies": [{"ids": ids, "text": studied.text(ids)} for ids in replies]}
                 for m, replies in zip(first, sampled, strict=True)]  # fmt: skip
 
-    for name, written in ((FIRST, make), (model, again))[: 1 + (model != FIRST)]:
-        where = path(out or recipe.OUT, name).parent
+    for name, told, written in ((FIRST, None, make), (model, system, again))[: 1 + ((model, system) != (FIRST, None))]:
+        where = path(out or recipe.OUT, name, told).parent
         where.mkdir(parents=True, exist_ok=True)
         recipe.stage(where, "ordinary", written)
 
 
-def kept(out: Path, model: str = FIRST) -> list[dict]:
-    return [m for m in recipe.lines(path(out, model)) if m["kept"]]
+def kept(out: Path, model: str = FIRST, system: str | None = None) -> list[dict]:
+    return [m for m in recipe.lines(path(out, model, system)) if m["kept"]]
 
 
 def ordinary(model: M.Model, out: Path) -> dict[str, list[P.Row]]:
-    """The model's replies to the messages kept, by side, a third of the domains each."""
-    written = kept(out, model.id)
+    """The model's replies to the messages kept, written under the system prompt it is studied under, by side, a third
+    of the domains each."""
+    written = kept(out, model.id, model.system)
     domains = list(dict.fromkeys(m["domain"] for m in written))
     rows: dict[str, list[P.Row]] = {side: [] for side in SIDES}
     for n, m in enumerate(written):

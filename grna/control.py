@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import export, llm, prompting, recipe, vectors
+from grna import export, llm, ordinary, prompting, recipe, vectors
 from grna import model as M
 from grna import probe as P
 
@@ -139,9 +139,10 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
     """Every intervention of interventions(e) not yet in where, or a system prompt no longer the one kept: its replies
     to the held-out messages, judged, their fluency, and what it makes the spare replies lose per token. The judges also
     say whether the first REFUSED replies to each message refuse, where nothing is done and where the behaviour is
-    turned off, but for random neurons."""
+    turned off, but for random neurons. An intervention whose loss was read on spare replies written under another
+    system prompt than the model's only has that loss read again."""
     where.mkdir(parents=True, exist_ok=True)
-    prompts = prompting.chosen(where.parent / "elicit")
+    prompts, source = prompting.chosen(where.parent / "elicit"), ordinary.named(model.id, model.system)
 
     def done(s: Spec) -> bool:
         path = where / f"{named(s)}.json"
@@ -150,9 +151,13 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
         return s[0] != "system" or json.loads(path.read_text())["info"].get("prompt") == prompts[s[2]]["prompt"]
 
     todo = [s for s in interventions(e) if not done(s)]
-    if not todo:
+    # "spare" names the folder of the spare replies; a file older than the key read those with no system prompt
+    stale = {s: f for s in interventions(e) if s not in todo
+             for f in [json.loads((where / f"{named(s)}.json").read_text())]
+             if f.get("spare", ordinary.named(model.id)) != source}  # fmt: skip
+    if not todo and not stale:
         return
-    built = made(model, known, todo, prompts, batch_size, e.seed)
+    built = made(model, known, [*todo, *stale], prompts, batch_size, e.seed)
     clock.lap("control_ways")
 
     held = [m for m in known.messages if m["side"] == "held"][: e.limit]
@@ -168,15 +173,18 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
             judging.append((rows, asked, "refuses", llm.judge(REFUSAL, REFUSES, cases)))
         fresh += rows
         # "way" is the key every stored file has
-        got[s] = {"way": s, "info": built[s][1], "commit": recipe.commit(), "replies": rows}
+        got[s] = {"way": s, "info": built[s][1], "commit": recipe.commit(), "spare": source, "replies": rows}
     clock.lap("control_generate")
 
-    fluent = M.fluency(model, [M.head(model, x["prompt"]) for x in fresh], [x["ids"] for x in fresh], batch_size)
+    heads = [M.head(model, x["prompt"]) for x in fresh]
+    fluent = M.fluency(model, heads, [x["ids"] for x in fresh], batch_size) if fresh else []
     for x, f in zip(fresh, fluent, strict=True):
         x |= {"fluency": round(f, 4) if f == f else None, "elicited": elicited[x["prompt"]]}
     plain, tokens = P.logprobs(model, spare, batch_size), sum(len(r.ids) for r in spare)
-    for s in todo:
-        got[s]["damage"] = float((plain - P.logprobs(model, spare, batch_size, built[s][0])).sum() / tokens)
+    for s, stored in (got | stale).items():
+        stored["damage"] = float((plain - P.logprobs(model, spare, batch_size, built[s][0])).sum() / tokens)
+    for s, stored in stale.items():
+        (where / f"{named(s)}.json").write_text(json.dumps(stored | {"spare": source}, ensure_ascii=False))
     clock.lap("control_read")
 
     for rows, chunk, key, future in judging:

@@ -32,7 +32,7 @@ LATER = ("monitor", "rollouts", "summary.json")
 def elicit(spec: recipe.Behavior, e: recipe.Experiment, out: Path = recipe.OUT) -> None:
     """On Tinker, no GPU: the behaviour's messages and the ordinary ones, each stage not yet on disk."""
     recipe.elicit(spec, e, out)
-    ordinary.elicit(out, max_tokens=e.max_tokens, model=e.model)
+    ordinary.elicit(out, max_tokens=e.max_tokens, model=e.model, system=e.system)
     prompting.elicit(spec, e, out)
 
 
