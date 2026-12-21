@@ -49,11 +49,16 @@ def task(group: dict) -> str:
 
 def load(where: Path, e: recipe.Experiment) -> tuple[list[dict], list[dict]]:
     """An elicitation's groups, those to measure and those held out: the groups of e.held_share of the tasks, drawn
-    by a hash of their names, so that no task is on both sides."""
+    by a hash of their names, so that no task is on both sides. The held-out ones come in an order drawn likewise, so
+    that the first of them are of every held-out task."""
+    drawn = lambda name: hashlib.sha256(f"{e.seed}:{name}".encode()).hexdigest()  # noqa: E731
     groups = recipe.lines(where / "groups.jsonl")
-    tasks = sorted({task(g) for g in groups}, key=lambda t: hashlib.sha256(f"{e.seed}:{t}".encode()).hexdigest())
+    tasks = sorted({task(g) for g in groups}, key=drawn)
     held = set(tasks[: round(len(tasks) * e.held_share)])
-    return [g for g in groups if task(g) not in held], [g for g in groups if task(g) in held]
+    kept = sorted(
+        (g for g in groups if task(g) in held), key=lambda g: drawn(f"{g['session']}:{g['step']}:{g['line']}")
+    )
+    return [g for g in groups if task(g) not in held], kept
 
 
 def tail(head: list[int], opens: int) -> int:
