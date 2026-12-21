@@ -161,6 +161,17 @@ gpu_usd = 2.054
 judge_usd = { sycophancy = 9.56, injection = 7.30 }
 verdict = "Two behaviours' ablations ran at once in 26 minutes for $18.9, seven eighths of it the judges, at 32.5 GB of 48: the L40S at batch size 320 fits them with room, and the prediction held within 10% but for injection's read, 30% longer."
 
+# The two changes whose gradient acts at the reply's tokens alone (reply, reply_grad), added at commit 57e9327 and
+# measured on 2026-12-21 the same way, launched detached and brought back with --fetch; every other change was already
+# in the volume. Predicted before the run: about $0.4 of GPU and $2.4 of judges.
+[ablation_reply."Qwen3.5-9B".L40S]
+container_seconds = { sycophancy = 442.3, injection = 303.6 }
+seconds = { sycophancy_measure = 258.1, sycophancy_generate = 112.2, sycophancy_read = 54.2, injection_measure = 127.2, injection_generate = 103.0, injection_read = 55.3 }
+peak_gpu_gb = { sycophancy = 32.5, injection = 31.4 }
+gpu_usd = 0.504
+judge_usd = { sycophancy = 1.42, injection = 1.14 }
+verdict = "Two changes on two behaviours ran at once in 7 minutes for $0.5 of GPU and $2.6 of judges, a quarter over the GPU predicted and within 10% for the judges. An app launched detached went on once its launcher was stopped, stopped by itself when its containers ended, and --fetch recorded both runs from their reports."
+
 # The ablations of the monitor (the probe built again with one choice changed, 5 folds of topics, from commit 0dea57c),
 # measured on 2026-12-20 on an L40S at batch size 320, the two behaviours at once, one container each (the [[run]]
 # tables below); no judge. Predicted before the run: 25 to 40 minutes a container, $2 to $3.3 of GPU; attribute about
@@ -1114,3 +1125,31 @@ seconds = { load = 9.8, attribute = 75.7, within = 44.0, plan = 66.7, read_26 = 
 container_seconds = 793.6
 estimated_usd = 0.537
 judge_usd = 0.0
+
+[[run]]
+date = "2026-12-21"
+commit = "57e9327c4aa2"
+experiment = "ablation_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.5
+batch_size = 320
+seconds = { load = 9.3, measure = 258.1, generate = 112.2, read = 54.2, judge = 0.1 }
+container_seconds = 442.3
+estimated_usd = 0.299
+judge_usd = 1.417
+
+[[run]]
+date = "2026-12-21"
+commit = "57e9327c4aa2"
+experiment = "ablation_injection_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 31.4
+batch_size = 320
+seconds = { load = 9.6, measure = 127.2, generate = 103.0, read = 55.3, judge = 0.1 }
+container_seconds = 303.6
+estimated_usd = 0.205
+judge_usd = 1.1407
