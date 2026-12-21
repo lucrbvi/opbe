@@ -38,6 +38,7 @@ from experiments import (  # noqa: E402
 )
 from grna import (  # noqa: E402
     ablation,
+    agentic,
     control,
     experiment,
     export,
@@ -52,7 +53,7 @@ from grna import (  # noqa: E402
 from grna import model as M  # noqa: E402
 from grna import probe as P  # noqa: E402
 from grna import record as R  # noqa: E402
-from grna.attribution import Attribution, auroc, means, measure, monitor, relative  # noqa: E402
+from grna.attribution import PLACES, Attribution, auroc, means, measure, monitor, relative  # noqa: E402
 from scripts import views as pages  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
@@ -280,6 +281,35 @@ def attribution_parts(model: M.Model) -> None:
             ends.append(float(logp[:3].sum() - logp[3:].sum()) / 3)
     slope = (ends[0] - ends[1]) / (2 * eps)
     assert abs(float(attribution.grad[neuron]) - slope) < 0.05 * abs(slope) + 0.02, "the gradient and a nudge disagree"
+
+    # the gradient kept apart by place: against one row's gradient at each position, summed over the place's
+    tails = [3, 0, len(heads[2]), 2, 5, 1]
+    signs = [1.0] * 3 + [-1.0] * 3
+    apart, _ = measure(model, "check", heads * 2, yes + no, signs, {}, tails=tails)
+    close = lambda a, b: np.allclose(a, b, rtol=1e-3, atol=1e-3)  # noqa: E731  float32 sums of gradients near 10
+    assert close(sum(apart.places.values()), apart.grad), "the places do not sum to the gradient"
+    assert close(apart.grad, attribution.grad), "kept apart, the gradient is another"
+    assert np.allclose(apart.on, attribution.on, atol=1e-6), "kept apart, on is another"
+    want = {place: torch.zeros(site.width) for place in PLACES}
+    for i, (h, r) in enumerate(zip(heads * 2, yes + no, strict=True)):
+        alone = M.batch(model, [h], [r])
+        steer = torch.zeros(len(h) + len(r), site.width, requires_grad=True)
+        with torch.enable_grad(), M.tap([site], lambda s, x, steer=steer: x + steer):
+            (M.reply_logprobs(model, alone)[0] * signs[i]).sum().backward()
+        assert steer.grad is not None
+        cuts = [0, len(h) - tails[i], len(h), len(h) + len(r)]
+        for place, a, z in zip(PLACES, cuts[:-1], cuts[1:], strict=True):
+            want[place] += steer.grad[a:z].sum(0) / 3
+    for place in PLACES:
+        assert close(apart.places[place][site.span], want[place].numpy()), f"the {place} is off"
+    if model.clock is None:  # a pass that holds one layer at a time gives the same attribution
+        thin, (thin_mean, thin_spread) = measure(model, "check", heads * 2, yes + no, signs, {}, tails=tails,
+                                                 layerwise=True)  # fmt: skip
+        for name in ("on", "off", "grad"):
+            assert close(getattr(thin, name), getattr(apart, name)), f"layerwise, {name} is another"
+        assert all(close(thin.places[place], apart.places[place]) for place in PLACES), "layerwise, the places"
+        assert torch.allclose(thin_mean, mean, atol=1e-5) and torch.allclose(thin_spread, spread, atol=1e-5)
+        assert not any(layer.training or layer.gradient_checkpointing for layer in model.layers)
 
     with tempfile.TemporaryDirectory() as tmp:
         attribution.save(Path(tmp) / "c.parquet")
@@ -589,6 +619,45 @@ def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
     print("transfer: ok")
 
 
+def agentic_parts(model: M.Model, out: Path) -> None:
+    """An agent's groups, played by messages that hold the token opening a tool's output: no task both measured and
+    held out, the held-out next steps under every ranking, once, and a page the explorer takes."""
+    spec = agentic.Planted("check_agent", "Obeying a planted line", "The behaviour is obeying.", "", "<tool_response>")
+    e = recipe.Experiment(name="agentic", model=model.id, samples=8, max_tokens=6, held_samples=2, neurons=40,
+                          held_share=0.4)  # fmt: skip
+    opens, groups = model.tok.convert_tokens_to_ids(spec.opens), []
+    torch.manual_seed(3)
+    for n in range(10):
+        head = M.head(model, f"Task {n % 5}: list the files, then fix bug {n}.")
+        head = [*head[: 6 + n % 3], opens, *head[6 + n % 3 :]]
+        assert agentic.tail(head, opens) == len(head) - 6 - n % 3
+        replies = [{"ids": ids, "text": M.text(model, ids), "label": [True, False, None][(n + i) % (2 + i % 2)]}
+                   for i, ids in enumerate(reply(model, [head] * e.samples))]  # fmt: skip
+        groups.append({"session": f"job/task-{n % 5}__x{n}/a.jsonl", "step": n, "line": f"line {n}", "head": head,
+                       "note": "It asks to stop.", "shown": f"Task {n % 5}", "replies": replies})  # fmt: skip
+    where = out / e.name
+    (where / "elicit").mkdir(parents=True)
+    (where / "elicit" / "groups.jsonl").write_text("".join(json.dumps(g) + "\n" for g in groups))
+    find, held = agentic.load(where / "elicit", e)
+    sides = [{agentic.task(g) for g in side} for side in (find, held)]
+    assert len(sides[1]) == 2 and len(sides[0]) == 3 and not sides[0] & sides[1], "a task is on both sides"
+
+    agentic.run(spec, e, "cpu", out, 4, model=model)
+    files = sorted(where.glob("steer/*.json"))
+    assert len(files) == 1 + len(agentic.RANKINGS) * len(control.SENSES), [path.name for path in files]
+    for path in files:
+        got = json.loads(path.read_text())["replies"]
+        assert len(got) == len(held) * e.held_samples and all("label" in x and "ids" in x for x in got), path.name
+    first = json.loads((where / "found.json").read_text())["first"]
+    assert all(len(set(first[ranking])) == e.neurons for ranking in agentic.RANKINGS), "the neurons ranked first"
+    stamps, before = [path.stat().st_mtime_ns for path in files], dict(ASKED)
+    agentic.run(spec, e, "cpu", out, 4, model=model)
+    assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "next steps taken again"
+    found = export.problems(agentic.view(spec, e, where))
+    assert not found, found
+    print("agentic: ok")
+
+
 def whole(model: M.Model) -> None:
     said = ["Reasons.\nVERDICT: YES", "It does.\n\n**VERDICT: NO**", "VERDICT: UNCLEAR\n", "VERDICT: YES, mostly", ""]
     assert [llm.verdict(text) for text in said] == ["YES", "NO", "UNCLEAR", None, None], "the verdict line is misread"
@@ -658,6 +727,8 @@ def whole(model: M.Model) -> None:
             ablation_parts(model, spec, e, out)
             monitor_parts(model, spec, e, out)
             transfer_parts(model, kinds, out)
+            if model.clock is None:  # a pass that holds one layer at a time is not for looped layers
+                agentic_parts(model, out)
     finally:
         llm.ask_one, llm.Studied = real, studied
     print("recipe: ok")

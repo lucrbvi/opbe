@@ -4,7 +4,7 @@ it ranks first."""
 
 import json
 from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -23,6 +23,7 @@ HELD = {"thinkingmachines/Inkling-2-Mini": (3, 640)}
 FLOOR = 0.1  # a neuron's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
 KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these, or an expert of its sparse MLP
+PLACES = ("head", "tail", "reply")  # where a gradient's steer acts, when measure keeps them apart
 DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
 
 
@@ -38,6 +39,8 @@ class Attribution:
     grad: np.ndarray
     site: np.ndarray  # each neuron's site among the model's, an expert of a sparse MLP being a site of its own
     info: dict = field(default_factory=dict)
+    # the gradient by where its steer acts, when measure was given tails: their sum is grad. Not saved.
+    places: dict[str, np.ndarray] = field(default_factory=dict)
 
     @property
     def delta(self) -> np.ndarray:
@@ -106,14 +109,20 @@ def held(model: M.Model) -> tuple[int, int]:
 
 def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: Sequence[list[int]],
             weights: Sequence[float], info: dict, rows: int | None = None, tokens: int | None = None,
-            at: str = "both") -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+            at: str = "both", tails: Sequence[int] | None = None,
+            layerwise: bool = False) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """on and off are the weighted means, over the replies of positive and of negative weight, of each neuron's mean
     over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a steer of
     every neuron at every position, or at the reply's alone when at is reply, per unit of positive weight. Also
     returns each neuron's mean and floored deviation over the tokens of negative-weight replies: the reference the
     explorer reads neurons against. A gradient pass holds at most rows replies and tokens tokens, those the model's
-    holds unless given."""
+    holds unless given. With tails, the number of last tokens of each head that are its tail (what an agent read
+    last), the steer acts at every position and its gradient is also kept apart in places, by where it acts: the
+    head before its tail, the tail, the reply. layerwise makes a pass hold one layer's activations at a time
+    (model.checkpointed), for heads too long to hold every layer's."""
     used = [(list(h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
+    ends = [t for t, w in zip(tails, weights, strict=True) if w != 0] if tails is not None else None
+    apart = {place: torch.zeros(model.n_neurons) for place in PLACES} if ends is not None else {}
     sums = {side: torch.zeros(model.n_neurons, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
     square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_neurons), 0
 
@@ -121,22 +130,40 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         weight = torch.tensor([used[i][2] for i in part], device=model.device)
         per_token = b.reply.float() / b.reply.sum(1, keepdim=True).clamp_min(1)
         without = b.reply & (weight < 0)[:, None]
-        steers = {s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
+        # a steer of every neuron for each place kept apart, or one for every position
+        steers = [{s.start: torch.zeros(s.width, device=model.device, requires_grad=True) for s in model.sites}
+                  for _ in (PLACES if ends is not None else PLACES[:1])]  # fmt: skip
+        place = None  # [batch, position] the place each position is of
+        if ends is not None:
+            last = torch.tensor([ends[i] for i in part], device=model.device)
+            starts = b.ids.shape[1] - b.reply.sum(1) - last  # where each row's tail starts, rows padded on the left
+            in_tail = (torch.arange(b.ids.shape[1], device=model.device) >= starts[:, None]) & ~b.reply
+            place = b.reply.long() * 2 + in_tail.long()
+
+        counted = set()
 
         def read(site: M.Site, x: torch.Tensor) -> torch.Tensor:
-            with torch.no_grad():
-                means = torch.einsum("btw,bt->bw", x.float(), per_token).double()
-                sums[1][site.span] += (means * weight.clamp_min(0).double()[:, None]).sum(0)
-                sums[-1][site.span] += (means * (-weight).clamp_min(0).double()[:, None]).sum(0)
-                seen = x[without].double()
-                sums[0][site.span] += seen.sum(0)
-                square[site.span] += (seen**2).sum(0)
-            new = x.float() + steers[site.start]
+            if site.start not in counted:  # a layer run layerwise is seen again in the backward pass: counted once
+                counted.add(site.start)
+                with torch.no_grad():
+                    means = torch.einsum("btw,bt->bw", x.float(), per_token).double()
+                    sums[1][site.span] += (means * weight.clamp_min(0).double()[:, None]).sum(0)
+                    sums[-1][site.span] += (means * (-weight).clamp_min(0).double()[:, None]).sum(0)
+                    seen = x[without].double()
+                    sums[0][site.span] += seen.sum(0)
+                    square[site.span] += (seen**2).sum(0)
+            if place is not None:
+                return (x.float() + torch.stack([given[site.start] for given in steers])[place]).to(x.dtype)
+            new = x.float() + steers[0][site.start]
             return (new if at == "both" else torch.where(b.reply[..., None], new, x.float())).to(x.dtype)
 
-        with torch.enable_grad(), M.tap(model.sites, read):
+        with torch.enable_grad(), M.checkpointed(model) if layerwise else nullcontext(), M.tap(model.sites, read):
             (M.reply_logprobs(model, b)[0] * weight).sum().backward()
-        grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in steers.values()]).cpu())
+        got = [torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in given.values()]).cpu()
+               for given in steers]  # fmt: skip
+        grad.add_(torch.stack(got).sum(0))
+        for kept, g in zip(apart.values(), got, strict=False):
+            kept.add_(g)
         return int(without.sum())
 
     fits = held(model)
@@ -160,6 +187,7 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
         on=(sums[1] / max(shows, 1e-12)).float().cpu().numpy(),
         off=(sums[-1] / max(hides, 1e-12)).float().cpu().numpy(),
         grad=(grad / max(shows, 1e-12)).numpy(), info={**info, "replies": len(used), "weight": round(shows, 4)},
+        places={place: (g / max(shows, 1e-12)).numpy() for place, g in apart.items()},
     )  # fmt: skip
     return attribution, (mean.float(), spread.float())
 

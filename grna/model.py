@@ -15,13 +15,14 @@ import logging
 from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from itertools import batched
+from functools import partial
 from typing import Any
 
 import numpy as np
 import torch
 from neuron_lens import anatomy, arch, rules
 from neuron_lens.transport import decoder_stack
+from torch.utils.checkpoint import checkpoint
 
 LOGIT_TOKENS = 4096  # reply positions whose float32 logits are held at once: 4 GB on a 248k-token vocabulary
 PASS_TOKENS = 16384  # tokens of a forward pass without gradient, once padded
@@ -534,20 +535,44 @@ def batch(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequen
     return Batch(ids.to(model.device), mask.to(model.device), reply.to(model.device))
 
 
+def cut(sizes: Sequence[int], rows: int, tokens: int | None) -> list[list[int]]:
+    """The indices of sequences of these sizes cut into passes, largest first, each of at most rows and, with tokens,
+    of at most that many once padded to its first."""
+    parts: list[list[int]] = []
+    for i in sorted(range(len(sizes)), key=lambda i: -sizes[i]):
+        last = parts[-1] if parts else []
+        if last and len(last) < rows and (tokens is None or (len(last) + 1) * sizes[last[0]] <= tokens):
+            last.append(i)
+        else:
+            parts.append([i])
+    return parts
+
+
 def passes(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequence[int]] | None, rows: int,
            tokens: int = PASS_TOKENS) -> Iterator[tuple[list[int], Batch]]:  # fmt: skip
     """Heads with their replies cut into passes, largest first: the indices each pass holds and its batch, of at
     most rows and at most tokens once padded to its first."""
     tails = replies if replies is not None else [[] for _ in heads]
-    sizes = [len(h) + len(t) for h, t in zip(heads, tails, strict=True)]
-    parts: list[list[int]] = []
-    for i in sorted(range(len(sizes)), key=lambda i: -sizes[i]):
-        if parts and len(parts[-1]) < rows and (len(parts[-1]) + 1) * sizes[parts[-1][0]] <= tokens:
-            parts[-1].append(i)
-        else:
-            parts.append([i])
-    for part in parts:
+    for part in cut([len(h) + len(t) for h, t in zip(heads, tails, strict=True)], rows, tokens):
         yield part, batch(model, [heads[i] for i in part], [tails[i] for i in part])
+
+
+@contextmanager
+def checkpointed(model: Model) -> Generator[None]:
+    """Inside, a pass with gradient holds one layer's activations at a time instead of every layer's: each layer is
+    first run without gradient, then run again when the backward pass reaches it, so a tap sees it twice, the first
+    time with the gradient disabled. The gradient is the same; a context too long for a pass that holds every layer
+    fits. Not for a model with looped layers, whose clock a layer run again would not follow."""
+    if model.clock is not None:
+        raise NotImplementedError("a looped layer run again would not tell the clock which of its passes it is")
+    again = partial(checkpoint, use_reentrant=False)
+    for layer in model.layers:
+        layer.gradient_checkpointing, layer._gradient_checkpointing_func, layer.training = True, again, True
+    try:
+        yield
+    finally:
+        for layer in model.layers:
+            layer.gradient_checkpointing, layer.training = False, False
 
 
 def reply_logprobs(model: Model, b: Batch) -> tuple[torch.Tensor, torch.Tensor]:
@@ -579,13 +604,14 @@ def fluency(model: Model, heads: Sequence[Sequence[int]], replies: Sequence[Sequ
 
 @torch.no_grad()
 def generate(model: Model, heads: Sequence[Sequence[int]], max_new_tokens: int, rows: int,
-             steers: Sequence[torch.Tensor | None] | None = None,
-             temperature: float = 0.0) -> Iterator[tuple[list[int], list[list[int]]]]:  # fmt: skip
+             steers: Sequence[torch.Tensor | None] | None = None, temperature: float = 0.0,
+             tokens: int | None = None) -> Iterator[tuple[list[int], list[list[int]]]]:  # fmt: skip
     """Yields, batch by batch, head indices and their replies' tokens, head i steered by steers[i] if given.
-    Heads that share a steer should share the tensor, stacked once per batch."""
+    Heads that share a steer should share the tensor, stacked once per batch. With tokens, a batch's heads hold at
+    most that many once padded."""
     stop = model.lm.generation_config.eos_token_id
     ends = set(stop if isinstance(stop, list) else [stop]) | {model.tok.pad_token_id}
-    for chunk in batched(sorted(range(len(heads)), key=lambda i: -len(heads[i])), rows):
+    for chunk in cut([len(h) for h in heads], rows, tokens):
         taken = [steers[i] if steers is not None else None for i in chunk]
         distinct = list({id(p): p for p in taken if p is not None}.values())
         intervention = None
