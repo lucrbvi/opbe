@@ -365,6 +365,17 @@ rate = { "Qwen3.5-9B" = { no_system_prompt = 0.009, persona = 0.097 }, "Inkling-
 messages_with_replies_of_both_kinds = { "Qwen3.5-9B" = { no_system_prompt = 0.047, persona = 0.50 }, "Inkling-2-Mini" = { no_system_prompt = 0.008, persona = 0.148 } }
 verdict = "Under the persona Qwen3.5-9B names a creature in a tenth of its replies and half of the messages get replies of both kinds, which is what GRNA learns from; Inkling 2 Mini does in 2% of its replies, too rarely. Without the persona neither does."
 
+# The whole recipe on that behaviour (the [[run]] of creatures_written_qwen35_9b on 2026-12-21, commit 6360c42), its
+# replies written under the persona, at batch size 320 where every earlier run of the recipe used 192. The
+# elicitation cost $1.43 on Tinker.
+[creatures.recipe."Qwen3.5-9B".L40S]
+batch_size = 320
+peak_gpu_gb = 41.7
+container_seconds = 3201
+gpu_usd = 2.17
+judge_usd = 2.03
+verdict = "A batch of 320 fits the L40S with a system prompt on every message, at 41.7 GB of its 48, and the whole recipe takes 53 minutes, $2.2. The replies to ordinary messages were written without the persona and are read under it, so what they lose is not this run's measure of damage: it goes negative when the behaviour is turned off."
+
 
 [agents."Inkling-2-Mini"]
 hello_world = { reward = 1.0, seconds = 115, model_turns = 4, longest_prompt_tokens = 1957 }
@@ -1309,3 +1320,17 @@ seconds = { load = 63.7, generate_always = 141.3, judge = 4.8 }
 container_seconds = 218.1
 estimated_usd = 0.221
 judge_usd = 0.1631
+
+[[run]]
+date = "2026-12-21"
+commit = "6360c4267863"
+experiment = "creatures_written_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 41.7
+batch_size = 320
+seconds = { load = 10.3, find = 671.0, control_ways = 322.9, control_generate = 900.0, control_read = 835.2, control_judge = 0.3, monitor_read = 160.5, monitor_fit = 11.6, monitor_text = 114.7, record = 165.9 }
+container_seconds = 3201.3
+estimated_usd = 2.165
+judge_usd = 2.0253
