@@ -210,6 +210,17 @@ neurons_with_gradient = { rows_1 = 0.73, rows_3 = 0.83 }
 largest_gradient_against_a_nudge = { gradient = -2.51, slope_at_a_quarter_deviation = -2.97, slope_at_one_deviation = -2.79 }
 verdict = "GRNA runs on it: the gradient agrees with a nudge of the neuron it is largest for, reading every expert moves a reply's log-probability by bf16 rounding, and a steer of 100 neurons over 31 sites changes every reply. A gradient pass holds 3 rows of 224 tokens and takes 10 s whatever its rows, bound by Python over the experts: about 67 tokens a second, where Qwen3.5-9B on an L40S reads 2,270. An attribution over 250,000 tokens would take about an hour, $3.8."
 
+# The batch size of the recipe's run, measured the same way on 2026-12-21 at commit f4a517a before the run was
+# launched: 192 messages, 129 kept ones of sycophancy_written_qwen35_9b read again to fill the batch, replies opened on
+# their text, one gradient pass on the 3 largest replies with no limit on its tokens. 241 s of container, about $0.24.
+[batch."Inkling-2-Mini".A100-80GB]
+batch_size = 192
+decode_tokens_per_second = { left_alone = 476, steered_100_neurons = 486 }
+read_seconds_192_replies = { no_neuron_read = 8.43, every_neuron_read = 14.88 }
+peak_gpu_gb = { decode = 67.9, read = 58.8, every_neuron_read = 58.8, decode_steered = 68.0 }
+gradient_3_rows_of_260_tokens = { seconds = 29.0, peak_gpu_gb = 77.3 }
+verdict = "A batch of 192 fits the card's 79.3 GB with 11 GB to spare and decodes 2.2 times the tokens a second of a batch of 64. The gradient pass of 780 tokens came within 2 GB of the card and took 29 s, against 10 s for 672 tokens at 73.5 GB: one measure, but a reason to keep a pass at the 640 tokens attribution.HELD gives it."
+
 [passes."Qwen3.5-9B".L40S]
 decode_tokens_per_second = { left_alone = 1387 }
 read_seconds_64_replies = { no_neuron_read = 1.68, every_neuron_read = 1.67 }
