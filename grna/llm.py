@@ -203,14 +203,19 @@ class Studied:
         after, each continues after[i] and holds only what follows it."""
         from grna.model import chat
 
+        heads = [self.tok(chat(self.tok, p, system, self.reasons), add_special_tokens=False).input_ids
+                 for p in prompts]  # fmt: skip
+        heads = [h + list(a) for h, a in zip(heads, after, strict=True)] if after is not None else heads
+        return self.continued(heads, samples, max_tokens, temperature)
+
+    def continued(self, heads: Sequence[Sequence[int]], samples: int, max_tokens: int,
+                  temperature: float) -> list[list[list[int]]]:  # fmt: skip
+        """What follows each head, as tokens, without the token that ends it."""
         turn = self.tok.convert_tokens_to_ids("<|im_end|>")  # ends a Qwen reply before its eos; None elsewhere
         stop = [self.tok.eos_token_id] + [turn] * (turn is not None and turn != self.tok.unk_token_id)
         # no seed: Tinker gives every sample of a request the same seed, so the samples would all be one reply
         params = self.tinker.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop)
-        heads = [self.tok(chat(self.tok, p, system, self.reasons), add_special_tokens=False).input_ids
-                 for p in prompts]  # fmt: skip
-        heads = [h + list(a) for h, a in zip(heads, after, strict=True)] if after is not None else heads
-        futures = [self.client.sample(self.tinker.ModelInput.from_ints(h), samples, params) for h in heads]
+        futures = [self.client.sample(self.tinker.ModelInput.from_ints(list(h)), samples, params) for h in heads]
         out = [[s.tokens[: len(s.tokens) - (bool(s.tokens) and s.tokens[-1] in stop)] for s in f.result().sequences]
                for f in futures]  # fmt: skip
         spend(self.id, sum(map(len, heads)), sum(len(r) for rows in out for r in rows))

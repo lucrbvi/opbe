@@ -33,6 +33,8 @@ def launch(args: argparse.Namespace, where: Path) -> None:
     ]  # fmt: skip
     for name in args.task or []:
         command += ["--include-task-name", name]
+    for host in args.allow or []:
+        command += ["--allow-environment-host", host]
     subprocess.run(command, cwd=ROOT, check=True)
 
 
@@ -66,6 +68,8 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True, help="the model studied, as the endpoint names it")
     parser.add_argument("--tasks", type=int, default=1, help="how many of the dataset's tasks to run")
     parser.add_argument("--task", action="append", help="a task's name, to run it alone; repeatable")
+    parser.add_argument("--allow", action="append",
+                        help="a host Pi is installed from, for a task that closes the network; repeatable")  # fmt: skip
     parser.add_argument("--samples", type=int, default=1, help="trials a task")
     parser.add_argument("--concurrent", type=int, default=4, help="sandboxes at once")
     parser.add_argument("--turns", type=int, default=30, help="the most model turns a trial may take")
