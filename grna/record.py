@@ -18,6 +18,7 @@ from grna import model as M
 from grna.attribution import Attribution, monitor
 
 TOP, SHARD, TOKENS = 8, 64, 8192
+KEPT = 128  # the sites whose best neurons are held at once while a rollout is read
 
 
 @dataclass
@@ -61,6 +62,10 @@ def read(model: M.Model, attribution: Attribution, neurons: np.ndarray, rollouts
                 for key, values in ((side, sign * z), (f"over_{side}", sign * over)):
                     top = values.topk(TOP, dim=-1)
                     found[key].append((top.values, top.indices + site.start))
+                    if len(found[key]) == KEPT:  # the best so far, so that a model of many sites holds few lists
+                        so_far, neurons = (torch.cat(part, -1) for part in zip(*found[key], strict=True))
+                        top = so_far.topk(TOP, dim=-1)
+                        found[key] = [(top.values, neurons.gather(-1, top.indices))]
 
         vector = steers.get(steer)
         with M.intervene(model, M.Intervention(steer=vector)), monitor(model, attribution, neurons) as level:

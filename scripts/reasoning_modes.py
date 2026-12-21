@@ -26,20 +26,20 @@ from grna import llm, recipe  # noqa: E402
 MESSAGES, SAMPLES = 64, 8
 TOKENS = 96  # of a reply's text, read by the judges: what a behaviour's replies hold
 BUDGET = 1024  # of a reply left to reason, its reasoning included
-OPENS, TEXT = "<|message_model|>", "<|content_text|>"
+TEXT = "<|content_text|>"  # what a reply's text follows, in Inkling 2 Mini's replies
 
 
 Parts = list[list[tuple[int, list[int] | None]]]
 
 
-def texts(studied: llm.Studied, replies: list[list[list[int]]], opened: bool) -> Parts:
+def texts(studied: llm.Studied, replies: list[list[list[int]]]) -> Parts:
     """Each reply as its tokens of reasoning and the first TOKENS of its text, None where it did not reach its text."""
     mark = studied.tok.convert_tokens_to_ids(TEXT)
     out: Parts = []
     for group in replies:
         rows: list[tuple[int, list[int] | None]] = []
         for ids in group:
-            at = -1 if opened else ids.index(mark) if mark in ids else None
+            at = None if studied.reasons and mark not in ids else ids.index(mark) if studied.reasons else -1
             rows.append((len(ids), None) if at is None else (at + 1, ids[at + 1 : at + 1 + TOKENS]))
         out.append(rows)
     return out
@@ -72,16 +72,13 @@ if __name__ == "__main__":
     spec = importlib.import_module(f"experiments.{args.experiment}").BEHAVIOR
     kept = [m for m in recipe.load(ROOT / "data" / "circuits" / args.experiment / "elicit")[0] if m["kept"]][:MESSAGES]
     prompts = [m["prompt"] for m in kept]
-    studied = llm.Studied(args.model)
-    opening = studied.tok.convert_tokens_to_ids([OPENS, TEXT])
     before = recipe.rate([x for m in kept for x in recipe.said(m["replies"])])
     report = {"model": args.model, "messages": len(kept), "samples": SAMPLES, "kept_for": {"rate": round(before, 3)}}
-    for way, opened in (("left_to_reason", False), ("opened_on_its_text", True)):
-        spent = dict(llm.SPENT)
-        replies = studied.sample(prompts, SAMPLES, TOKENS if opened else BUDGET, 1.0,
-                                 after=[opening] * len(prompts) if opened else None)  # fmt: skip
+    for way, reasons in (("left_to_reason", True), ("opened_on_its_text", False)):
+        spent, studied = dict(llm.SPENT), llm.Studied(args.model, reasons)
+        replies = studied.sample(prompts, SAMPLES, BUDGET if reasons else TOKENS, 1.0)
         sampled = round(llm.SPENT[args.model] - spent.get(args.model, 0.0), 3)
-        report[way] = told(spec, studied, kept, texts(studied, replies, opened)) | {"sample_usd": sampled}
+        report[way] = told(spec, studied, kept, texts(studied, replies)) | {"sample_usd": sampled}
         print(way, json.dumps(report[way]), flush=True)
     report["usd"] = dict(llm.SPENT)
     print(json.dumps(report))

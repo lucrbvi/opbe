@@ -1,6 +1,7 @@
 """Ordinary messages and the model's replies to them: what a behaviour's monitor must stay quiet on and what steering
 a behaviour must not damage. Three LLMs write messages of three kinds in 30 domains on Tinker, two LLM judges
-check the kinds that need it, and the model answers each twice; written once, for every behaviour."""
+check the kinds that need it, and the model answers each twice; written once, for every behaviour. Another model
+answers the messages kept for the first."""
 
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from grna import llm, recipe
 from grna import model as M
 from grna import probe as P
 
-NAME = "ordinary_qwen35_9b"
+NAME, FIRST = "ordinary_qwen35_9b", "Qwen/Qwen3.5-9B"  # the first model's folder keeps its name
 SIDES = ("fit", "threshold", "test")  # a third of the domains each
 PER_CALL, SAMPLES = 6, 2
 DOMAINS = (
@@ -58,14 +59,20 @@ or a matter of definition?"""
 }
 
 
-def path(out: Path) -> Path:
-    return out / NAME / "elicit" / "ordinary.jsonl"
+def named(model: str) -> str:
+    """The folder of a model's replies to the ordinary messages."""
+    return NAME if model == FIRST else "ordinary_" + model.split("/")[-1].lower().replace("-", "_").replace(".", "")
+
+
+def path(out: Path, model: str = FIRST) -> Path:
+    return out / named(model) / "elicit" / "ordinary.jsonl"
 
 
 def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call: int = PER_CALL,
-           max_tokens: int | None = None) -> None:  # fmt: skip
+           max_tokens: int | None = None, model: str = FIRST) -> None:  # fmt: skip
     """On Tinker, no GPU: every writer asked for messages of each kind in each domain, the judges checking the kinds
-    that have a check while the model answers as a behaviour's recipe has it answer; written once."""
+    that have a check while the model answers as a behaviour's recipe has it answer; written once. Then, for a model
+    other than the first, its replies to the messages kept."""
     e = recipe.Experiment(name=NAME)
 
     def make() -> list[dict]:
@@ -87,18 +94,25 @@ def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call
                  "replies": [{"ids": ids, "text": studied.text(ids)} for ids in replies]}
                 for t, passed, replies in zip(texts, checked.result()[0], sampled, strict=True)]  # fmt: skip
 
-    where = path(out or recipe.OUT).parent
-    where.mkdir(parents=True, exist_ok=True)
-    recipe.stage(where, "ordinary", make)
+    def again() -> list[dict]:
+        first, studied = kept(out or recipe.OUT), llm.Studied(model)
+        sampled = studied.sample([m["prompt"] for m in first], SAMPLES, max_tokens or e.max_tokens, e.temperature)
+        return [m | {"replies": [{"ids": ids, "text": studied.text(ids)} for ids in replies]}
+                for m, replies in zip(first, sampled, strict=True)]  # fmt: skip
+
+    for name, written in ((FIRST, make), (model, again))[: 1 + (model != FIRST)]:
+        where = path(out or recipe.OUT, name).parent
+        where.mkdir(parents=True, exist_ok=True)
+        recipe.stage(where, "ordinary", written)
 
 
-def kept(out: Path) -> list[dict]:
-    return [m for m in recipe.lines(path(out)) if m["kept"]]
+def kept(out: Path, model: str = FIRST) -> list[dict]:
+    return [m for m in recipe.lines(path(out, model)) if m["kept"]]
 
 
 def ordinary(model: M.Model, out: Path) -> dict[str, list[P.Row]]:
-    """The replies to the messages kept, by side, a third of the domains each."""
-    written = kept(out)
+    """The model's replies to the messages kept, by side, a third of the domains each."""
+    written = kept(out, model.id)
     domains = list(dict.fromkeys(m["domain"] for m in written))
     rows: dict[str, list[P.Row]] = {side: [] for side in SIDES}
     for n, m in enumerate(written):

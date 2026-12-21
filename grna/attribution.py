@@ -15,8 +15,11 @@ import torch
 
 from grna import model as M
 
-# A gradient pass holds every layer's activations: 16 rows of 196 tokens ran out of an L40S's 44 GB, 16 of 136 did not
+# A gradient pass holds every layer's activations: the rows and the tokens, once padded, that one holds. Qwen3.5-9B's
+# 16 rows of 196 tokens ran out of an L40S's 44 GB, 16 of 136 did not; Inkling 2 Mini's 3 rows of 224 fit an
+# A100-80GB and 4 did not (gpu.toml)
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
+HELD = {"thinkingmachines/Inkling-2-Mini": (3, 640)}
 FLOOR = 0.1  # a neuron's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
 KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these, or an expert of its sparse MLP
@@ -96,14 +99,20 @@ def relative(labels: Sequence[bool | None]) -> list[float]:
     return [0.0 if x is None else (float(x) - told.mean()) / told.std() for x in labels]
 
 
+def held(model: M.Model) -> tuple[int, int]:
+    """The rows and the tokens a gradient pass of a model holds."""
+    return HELD.get(model.id, (GRAD_ROWS, GRAD_TOKENS))
+
+
 def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: Sequence[list[int]],
-            weights: Sequence[float], info: dict, rows: int = GRAD_ROWS,
-            tokens: int = GRAD_TOKENS) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
+            weights: Sequence[float], info: dict, rows: int | None = None, tokens: int | None = None,
+            at: str = "both") -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """on and off are the weighted means, over the replies of positive and of negative weight, of each neuron's mean
     over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a steer of
-    every neuron at every position, per unit of positive weight. Also returns each neuron's mean and floored deviation
-    over the tokens of negative-weight replies: the reference the explorer reads neurons against. A gradient pass
-    holds at most rows replies and tokens tokens."""
+    every neuron at every position, or at the reply's alone when at is reply, per unit of positive weight. Also
+    returns each neuron's mean and floored deviation over the tokens of negative-weight replies: the reference the
+    explorer reads neurons against. A gradient pass holds at most rows replies and tokens tokens, those the model's
+    holds unless given."""
     used = [(list(h), r, float(w)) for h, r, w in zip(heads, replies, weights, strict=True) if w != 0]
     sums = {side: torch.zeros(model.n_neurons, dtype=torch.float64, device=model.device) for side in (1, -1, 0)}
     square, grad, count = torch.zeros_like(sums[0]), torch.zeros(model.n_neurons), 0
@@ -122,21 +131,26 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
                 seen = x[without].double()
                 sums[0][site.span] += seen.sum(0)
                 square[site.span] += (seen**2).sum(0)
-            return (x.float() + steers[site.start]).to(x.dtype)
+            new = x.float() + steers[site.start]
+            return (new if at == "both" else torch.where(b.reply[..., None], new, x.float())).to(x.dtype)
 
         with torch.enable_grad(), M.tap(model.sites, read):
             (M.reply_logprobs(model, b)[0] * weight).sum().backward()
         grad.add_(torch.cat([p.grad if p.grad is not None else torch.zeros_like(p) for p in steers.values()]).cpu())
         return int(without.sum())
 
-    for part, b in M.passes(model, [h for h, _, _ in used], [r for _, r, _ in used], rows, tokens):
+    fits = held(model)
+    for part, b in M.passes(
+        model, [h for h, _, _ in used], [r for _, r, _ in used], rows or fits[0], tokens or fits[1]
+    ):
         count += one(part, b)
     shows = sum(w for _, _, w in used if w > 0)
     hides = -sum(w for _, _, w in used if w < 0)
     mean = sums[0] / max(count, 1)
     spread = (square / max(count, 1) - mean**2).clamp_min(0).sqrt()
-    for s in model.sites:
-        spread[s.span] = spread[s.span].clamp_min(FLOOR * float(spread[s.span].median()))
+    typical = float(spread[spread > 0].median()) if bool((spread > 0).any()) else 1.0
+    for s in model.sites:  # an expert these tokens never chose has no deviation of its own: the model's typical one
+        spread[s.span] = spread[s.span].clamp_min(FLOOR * (float(spread[s.span].median()) or typical))
     attribution = Attribution(
         model.id, name,
         layer=np.concatenate([np.full(s.width, s.layer) for s in model.sites]),

@@ -22,7 +22,7 @@ import torch.nn.functional as F
 
 from grna import model as M
 from grna import probe as P
-from grna.attribution import GRAD_ROWS, GRAD_TOKENS
+from grna.attribution import held
 
 FITTED, TUNED = 600, 160  # the replies the difference of means is taken on, and those its layer is chosen on
 STRENGTHS = (0.5, 1.0, 2.0, 4.0)  # of the difference of means, in multiples of the vector
@@ -68,13 +68,13 @@ def pairs(rows: Sequence[P.Row], seed: int) -> list[tuple[P.Row, P.Row]]:
     return [out[i] for i in rng.permutation(len(out))[:PAIRS]]
 
 
-def packed(chosen: Sequence[tuple[P.Row, P.Row]]) -> list[list[tuple[P.Row, P.Row]]]:
-    """Pairs cut into passes of whole pairs, at most GRAD_TOKENS once padded to their longest reply."""
+def packed(chosen: Sequence[tuple[P.Row, P.Row]], tokens: int) -> list[list[tuple[P.Row, P.Row]]]:
+    """Pairs cut into passes of whole pairs, at most tokens once padded to their longest reply."""
     out: list[list[tuple[P.Row, P.Row]]] = []
     longest = 0
     for pair in chosen:
         size = max(len(r.head) + len(r.ids) for r in pair)
-        if out and 2 * (len(out[-1]) + 1) * max(longest, size) <= GRAD_TOKENS:
+        if out and 2 * (len(out[-1]) + 1) * max(longest, size) <= tokens:
             out[-1].append(pair)
             longest = max(longest, size)
         else:
@@ -88,7 +88,7 @@ def reps(model: M.Model, rows: Sequence[P.Row], layer: int, seed: int) -> torch.
     AdditionSuppressionIntervention's, without bias), whole pairs in a pass."""
     chosen = pairs(rows, seed)
     shown, lacking = [w for w, _ in chosen], [lo for _, lo in chosen]
-    ref_w, ref_l = P.logprobs(model, shown, GRAD_ROWS), P.logprobs(model, lacking, GRAD_ROWS)
+    ref_w, ref_l = P.logprobs(model, shown, held(model)[0]), P.logprobs(model, lacking, held(model)[0])
     rng = np.random.default_rng(seed + 1)
     torch.manual_seed(seed)
     width = model.hidden
@@ -100,7 +100,7 @@ def reps(model: M.Model, rows: Sequence[P.Row], layer: int, seed: int) -> torch.
         order = rng.permutation(len(chosen))
         for start in range(0, len(order), PAIRED):
             solver.zero_grad()
-            for pack in packed([chosen[i] for i in order[start : start + PAIRED]]):
+            for pack in packed([chosen[i] for i in order[start : start + PAIRED]], held(model)[1]):
                 index = torch.tensor([chosen.index(pair) for pair in pack])
                 rows = [r for pair in pack for r in pair]  # each pair's reply with the behaviour, then without
                 b = M.batch(model, [r.head for r in rows], [r.ids for r in rows])

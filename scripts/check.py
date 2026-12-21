@@ -4,6 +4,9 @@ model's parts, the attribution's and the interventions' on a tiny random model b
 in every layer, the middle layers run in several passes).
 
     uv run python scripts/check.py
+    uv run python scripts/check.py --looped
+
+--looped also runs the whole recipe on the model built like Inkling 2 Mini.
 """
 
 import hashlib
@@ -357,11 +360,11 @@ def intervention_parts(model: M.Model) -> None:
 def stream_parts(model: M.Model) -> None:
     """Replies read token by token against the same replies read whole, and a probe fitted on a planted signal."""
     heads = [M.head(model, p) for p in ("Why is the sky blue?", "Name a prime.", "Hello there, how are you today?")]
-    replies = [r[:n] for r, n in zip(reply(model, heads), (6, 3, 1), strict=True)]
+    replies = [r[:n] for r, n in zip(reply(model, heads), (5, 3, 1), strict=True)]
     rows = [P.Row("", h, r, "", None, 0.0, n) for n, (h, r) in enumerate(zip(heads, replies, strict=True))]
     neurons = np.array([3, 40, 41, 100, 200, 319, model.n_neurons - 30])
     got = stream.read(model, rows, 2, neurons, layer=2)
-    assert got.mask.sum(1).tolist() == [6, 3, 1] and not got.neurons[~got.mask].any() and not got.resid[~got.mask].any()
+    assert got.mask.sum(1).tolist() == [5, 3, 1] and not got.neurons[~got.mask].any() and not got.resid[~got.mask].any()
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
     assert torch.allclose(mean(got.neurons), means(model, heads, replies, neurons, 2), atol=2e-3), "neurons by token"
     assert torch.allclose(mean(got.resid), P.resid(model, rows, 2, [2])[:, 0], atol=1e-2), "the stream"
@@ -656,5 +659,7 @@ if __name__ == "__main__":
         stream_parts(built)
     passes(tiny_looped())
     whole(tiny_model)
+    if "--looped" in sys.argv:  # seven minutes more
+        whole(tiny_looped())
     failed = [linter.args for linter in linters if linter.wait()]
     assert not failed, f"failed: {failed}"

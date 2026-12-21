@@ -1,13 +1,14 @@
-"""The ablations of a behaviour's recipe: GRNA built again with one choice changed, each steered off and on over the
-behaviour's held-out messages, to say whether any change does better.
+"""GRNA built again with one choice changed, each steered off and on over the behaviour's held-out messages: does any
+change do better?
 
 GRNA ranks neurons by their difference between replies with and without the behaviour times the gradient of how much
-likelier the former are, on groups of replies to one message or one start of a reply, each reply weighted against its
+likelier the former are, in groups of replies to one message or one start of a reply, each weighted against its
 group's rate. A change is to how replies are weighed (pairs: in each group, as many replies with the behaviour as
-without, each weighing one; pooled: every reply alike, whatever its message), to which replies are read (without the
-starts of replies; one half of the messages, then the other), to which neurons are taken (both ends: the neurons ranked
-first by the size of their score, those of negative score steered against their difference; without query neurons; MLP
-or attention neurons alone), or to how many are steered.
+without; pooled: every reply alike, whatever its message), to which replies are read (without the starts of replies;
+one half of the messages, then the other), to which neurons are taken (both ends: those ranked first by the size of
+their score, the negative ones steered against their difference; without query neurons; MLP or attention neurons
+alone), to how many are steered, or to where the gradient's steer acts (the reply's tokens alone, the neurons steered
+there or at every token).
 
 Strengths do not compare between sets of neurons, so changes meet GRNA at equal effect: what ordinary replies lose,
 per token, at the strength showing the behaviour as often as GRNA at ×1, read between the strengths run. GRNA's earlier
@@ -35,7 +36,8 @@ class Variant:
     """The recipe with one choice changed: said is how the page names it, after "GRNA" or a sense. weights is how the
     replies of a group are weighed (relative, pairs or pooled); starts, whether the starts of replies are read; half,
     which half of the messages, None for all; kinds, the kinds of neurons taken; neurons, how many, None for the
-    experiment's; ends, whether both ends of the ranking are taken."""
+    experiment's; ends, whether both ends of the ranking are taken; grad, the positions the gradient's steer acts on,
+    and place, those the neurons are steered at (both, or reply)."""
 
     said: str
     weights: str = "relative"
@@ -44,6 +46,8 @@ class Variant:
     kinds: tuple[str, ...] = tuple(KINDS.tolist())
     neurons: int | None = None
     ends: bool = False
+    grad: str = "both"
+    place: str = "both"
 
 
 GRNA = "grna"
@@ -62,6 +66,8 @@ VARIANTS = {
     "k300": Variant("300 neurons", neurons=300),
     "k3000": Variant("3,000 neurons", neurons=3000),
     "k10000": Variant("10,000 neurons", neurons=10000),
+    "reply": Variant("gradient and steer at the reply alone", grad="reply", place="reply"),
+    "reply_grad": Variant("gradient at the reply alone", grad="reply"),
 }
 # A section of the page: its title, the changes it sets against GRNA, and whether it says which neurons they share
 QUESTIONS = (
@@ -69,6 +75,7 @@ QUESTIONS = (
     ("Which replies are read", ("no_starts", "half_a", "half_b"), True),
     ("Which neurons are taken", ("ends", "no_queries", "mlp", "attn"), True),
     ("How many neurons are steered", ("k100", "k300", "k3000", "k10000"), False),
+    ("Where the gradient's steer acts", ("reply", "reply_grad"), True),
 )
 
 
@@ -143,13 +150,15 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     measured: dict[tuple, Attribution] = {}
 
     def attribution(v: Variant) -> Attribution:
-        if (v.weights, v.starts, v.half) not in measured:
-            measured[v.weights, v.starts, v.half] = recipe.find(model, spec, e, *read(v, find, e.seed))[0]
-        return measured[v.weights, v.starts, v.half]
+        if (v.weights, v.starts, v.half, v.grad) not in measured:
+            measured[v.weights, v.starts, v.half, v.grad] = recipe.find(model, spec, e, *read(v, find, e.seed),
+                                                                        at=v.grad)[0]  # fmt: skip
+        return measured[v.weights, v.starts, v.half, v.grad]
 
     mine = set(taken(attribution(VARIANTS[GRNA]), VARIANTS[GRNA], e.neurons)[0].tolist())
     found = json.loads((where / "found.json").read_text()) if (where / "found.json").exists() else {}
     steers: dict[tuple[str, float], torch.Tensor | None] = {("none", 0.0): None}
+    places = {key: v.place for key, v in VARIANTS.items()} | {"none": "both"}
     for key in dict.fromkeys(key for key, _ in todo if key != "none"):
         a, v = attribution(VARIANTS[key]), VARIANTS[key]
         neurons, senses = taken(a, v, e.neurons)
@@ -163,7 +172,8 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     torch.manual_seed(e.seed + 1)
     got, judging = {}, []
     for job in todo:
-        rows, verdicts = control.written(model, spec, e, held, M.Intervention(steer=steers[job]), batch_size)
+        acting = M.Intervention(steer=steers[job], at=places[job[0]])
+        rows, verdicts = control.written(model, spec, e, held, acting, batch_size)
         judging += [(rows, chunk, future) for chunk, future in verdicts]
         # "way" is the key every stored file of replies has
         got[job] = {"way": list(job), "commit": recipe.commit(), "replies": rows}
@@ -172,7 +182,8 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     spare = P.some(ordinary.ordinary(model, out)["test"], control.SPARE, e.seed)
     plain, tokens = P.logprobs(model, spare, batch_size), sum(len(r.ids) for r in spare)
     for job in todo:
-        steered = P.logprobs(model, spare, batch_size, M.Intervention(steer=steers[job])) if job[0] != "none" else plain
+        acting = M.Intervention(steer=steers[job], at=places[job[0]])
+        steered = P.logprobs(model, spare, batch_size, acting) if job[0] != "none" else plain
         got[job]["damage"] = float((plain - steered).sum() / tokens)
     clock.lap("read")
 

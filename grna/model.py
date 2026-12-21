@@ -488,12 +488,18 @@ def logits(model: Model, hidden: torch.Tensor) -> torch.Tensor:
     return model.lm.logit_softcap(out) if hasattr(model.lm, "logit_softcap") else out
 
 
-def chat(tok, user: str, system: str | None = None) -> str:
-    """A message as the model reads it before its reply, asked not to reason first: Qwen's template takes a switch,
-    Inkling's a reasoning effort, the lowest of which the model may still reason under."""
+OPENED = "<|message_model|><|content_text|>"  # what opens a reply of Inkling 2 Mini on its text
+
+
+def chat(tok, user: str, system: str | None = None, reasons: bool = False) -> str:
+    """A message as the model reads it before its reply, which does not reason first unless reasons. Qwen's template
+    takes a switch, and opens the reply on an empty block of reasoning. Inkling's takes a reasoning effort, at the
+    lowest of which the model still reasons (gpu.toml): its reply is opened on its text instead."""
     messages = [{"role": "system", "content": system}] * bool(system) + [{"role": "user", "content": user}]
-    quiet = {"reasoning_effort": "none"} if "reasoning_effort" in tok.chat_template else {"enable_thinking": False}
-    return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, **quiet)
+    if "reasoning_effort" not in tok.chat_template:
+        return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=reasons)
+    read = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, reasoning_effort="none")
+    return read if reasons else read + OPENED
 
 
 def head(model: Model, prompt: str, system: str | None = None) -> list[int]:

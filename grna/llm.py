@@ -184,14 +184,15 @@ def vote(texts: Sequence[str | None], system: str = JUDGE) -> Future:
 
 
 class Studied:
-    """The model studied, sampled on Tinker: 6 times faster than an L40S for 3 times the price (gpu.toml)."""
+    """The model studied, sampled on Tinker: 6 times faster than an L40S for 3 times the price (gpu.toml). With
+    reasons it is left to reason before its replies."""
 
-    def __init__(self, model_id: str):
+    def __init__(self, model_id: str, reasons: bool = False):
         import tinker
 
         from grna.model import tokenizer
 
-        self.id, self.tinker = model_id, tinker
+        self.id, self.tinker, self.reasons = model_id, tinker, reasons
         self.tok: Any = tokenizer(model_id)
         self.client = tinker.ServiceClient(api_key=key()).create_sampling_client(base_model=model_id).result()
 
@@ -206,7 +207,8 @@ class Studied:
         stop = [self.tok.eos_token_id] + [turn] * (turn is not None and turn != self.tok.unk_token_id)
         # no seed: Tinker gives every sample of a request the same seed, so the samples would all be one reply
         params = self.tinker.SamplingParams(max_tokens=max_tokens, temperature=temperature, stop=stop)
-        heads = [self.tok(chat(self.tok, p, system), add_special_tokens=False).input_ids for p in prompts]
+        heads = [self.tok(chat(self.tok, p, system, self.reasons), add_special_tokens=False).input_ids
+                 for p in prompts]  # fmt: skip
         heads = [h + list(a) for h, a in zip(heads, after, strict=True)] if after is not None else heads
         futures = [self.client.sample(self.tinker.ModelInput.from_ints(h), samples, params) for h in heads]
         out = [[s.tokens[: len(s.tokens) - (bool(s.tokens) and s.tokens[-1] in stop)] for s in f.result().sequences]

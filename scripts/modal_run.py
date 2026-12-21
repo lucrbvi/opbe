@@ -3,14 +3,18 @@
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b --gpu L40S --batch-size 192
     uv run modal run scripts/modal_run.py --experiment sycophancy_written_qwen35_9b,injection_written_qwen35_9b \
         --gpu L40S --batch-size 192
+    uv run modal run scripts/modal_run.py --experiment sycophancy_written_inkling2_mini --gpu A100-80GB \
+        --batch-size 192 --memory 96 --minutes 300
 
 Experiments named together, with commas, run at the same time, each in its own container: launch them so, since
 they wait for nothing from each other. The GPU and the batch size are named on every launch (AGENTS.md, principle
-5). The launcher refuses uncommitted code, so that every result names its commit; it sends each experiment's
-elicitation, or that of the behaviour it reads, and the ordinary messages to the volume first, appends what each run
-took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for the stages not yet in the volume;
---again measures the attribution again, and so pays for every stage after it. Weights and Triton's tuned kernels stay
-in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the Modal secret tinker.
+5); --memory and --minutes give a container more than gpu.toml's memory and than TIMEOUT, for a model whose weights
+or whose run need it. The launcher refuses uncommitted code, so that every result names its commit; it sends each
+experiment's elicitation, or that of the behaviour it reads, and the ordinary messages to the volume first, appends
+what each run took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for the stages not yet
+in the volume; --again measures the attribution again, and so pays for every stage after it. Weights and Triton's
+tuned kernels stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the
+Modal secret tinker.
 The image starts from NVIDIA's CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when
 the image is built.
 """
@@ -28,7 +32,7 @@ import modal
 from modal.types import FileEntryType
 
 ROOT = Path(__file__).resolve().parent.parent
-TIMEOUT = 75 * 60  # the most a launch can cost
+TIMEOUT = 75 * 60  # the most a launch can cost, unless it names its minutes
 
 app = modal.App("grna")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
@@ -59,17 +63,21 @@ class Runner:
         if again:
             (Path("/data/circuits") / experiment / "circuit.parquet").unlink(missing_ok=True)
         started = time.perf_counter()
-        report = importlib.import_module(f"experiments.{experiment}").run("cuda", Path("/data/circuits"), batch_size)
+        try:
+            report = importlib.import_module(f"experiments.{experiment}").run(
+                "cuda", Path("/data/circuits"), batch_size
+            )
+        finally:  # a run that fails keeps the stages it wrote
+            weights.commit()
+            results.commit()
         report["container_seconds"] = round(time.perf_counter() - started, 1)
-        weights.commit()
-        results.commit()
         return report
 
 
 @app.local_entrypoint()
-def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
+def main(experiment: str, gpu: str, batch_size: int, again: bool = False, memory: int = 0, minutes: int = 0):
     setup = tomllib.loads((ROOT / "gpu.toml").read_text())
-    prices, box = setup["prices"], setup["container"]
+    prices, box = setup["prices"], setup["container"] | ({"memory_gib": memory} if memory else {})
     if gpu not in prices:
         raise SystemExit(f"{gpu} has no price in gpu.toml")
     git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, capture_output=True, text=True, check=True).stdout  # noqa: E731
@@ -80,12 +88,14 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False):
     # a name that is no experiment fails here, before a GPU starts
     modules = [importlib.import_module(f"experiments.{name}") for name in names]
     sources = [m.SOURCE.EXPERIMENT.name for m in modules if hasattr(m, "SOURCE")]  # the behaviour an ablation reads
-    sent = (*names, *sources, importlib.import_module("grna.ordinary").NAME)
+    ordinary = importlib.import_module("grna.ordinary")  # each model's replies to the ordinary messages
+    sent = (*names, *sources, *{ordinary.named(getattr(m, "SOURCE", m).EXPERIMENT.model) for m in modules})
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():
                 batch.put_directory(str(ROOT / "data" / "circuits" / name / "elicit"), f"circuits/{name}/elicit")
-    sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024)  # ty: ignore[invalid-argument-type]
+    sized = modal.Cls.with_options(Runner, gpu=gpu, cpu=box["cpu"], memory=box["memory_gib"] * 1024,  # ty: ignore[invalid-argument-type]
+                                   timeout=minutes * 60 or TIMEOUT)  # fmt: skip
     calls = {name: sized().run.spawn(name, commit, batch_size, again) for name in names}
     hourly = prices[gpu] + box["cpu"] * prices["cpu_core"] + box["memory_gib"] * prices["memory_gib"]
     done, failed = [], []

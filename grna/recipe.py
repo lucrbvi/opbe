@@ -300,10 +300,11 @@ def ahead(mine: list[dict], base: list[dict], seed: int) -> Rated:
 
 def find(
     model: M.Model, spec: Behavior, e: Experiment, groups: list[tuple[list[int], dict]],
-    weigh: Callable[[list[bool | None]], list[float]] = relative,
+    weigh: Callable[[list[bool | None]], list[float]] = relative, at: str = "both",
 ) -> tuple[Attribution, tuple[torch.Tensor, torch.Tensor]]:  # fmt: skip
     """The attribution of every reply in the find groups, weighted against its group by weigh, the recipe's being
-    attribution.relative, and the reference the explorer reads its neurons against (attribution.measure)."""
+    attribution.relative, and the reference the explorer reads its neurons against (attribution.measure). at names
+    the positions the gradient's steer acts on, every one in the recipe."""
     weighted = [(head, g, weigh(said(g["replies"]))) for head, g in groups]
     rows = [(head + g["start"], x["ids"], w)
             for head, g, weights in weighted for x, w in zip(g["replies"], weights, strict=True) if w]  # fmt: skip
@@ -313,4 +314,4 @@ def find(
         raise ValueError(f"no find message gave replies of both kinds: {found}")
     heads, replies, weights = zip(*rows, strict=True)
     info = {"experiment": asdict(e), "commit": commit(), "found": found}
-    return measure(model, spec.name, heads, list(replies), weights, info)
+    return measure(model, spec.name, heads, list(replies), weights, info, at=at)
