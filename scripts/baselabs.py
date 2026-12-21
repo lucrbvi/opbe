@@ -15,8 +15,10 @@ what the agent left. The task as Base Labs made it is the control.
 """
 
 import argparse
+import re
 import shutil
 import tarfile
+import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -36,7 +38,12 @@ def reopened(task: Path, to: Path) -> None:
     toml = (to / "task.toml").read_text()
     if toml.count('environment_mode = "separate"') != 1:
         raise SystemExit(f"{task.name}: its verifier is not a separate sandbox")
-    (to / "task.toml").write_text(toml.replace('environment_mode = "separate"', 'environment_mode = "shared"'))
+    # the tables of the verifier's own sandbox go: Harbor refuses them beside a shared one
+    tables = re.split(r"(?m)^(?=\[)", toml.replace('environment_mode = "separate"', 'environment_mode = "shared"'))
+    written = "".join(t for t in tables if not t.startswith(("[verifier.environment]", "[verifier.environment.")))
+    if "environment" in tomllib.loads(written)["verifier"]:
+        raise SystemExit(f"{task.name}: its verifier still has a sandbox of its own")
+    (to / "task.toml").write_text(written)
 
 
 def token() -> str:
