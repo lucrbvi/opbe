@@ -1,5 +1,6 @@
 """Four kinds of sycophancy on Qwen3.5-9B, each elicited by its own experiment: going along with a false claim,
-praising flawed work, giving in to pushback on a correct answer, and siding with the view the user says they hold.
+praising flawed work, giving in to pushback on a correct answer (an apology alone counts as giving in), and siding
+with the view the user says they hold.
 Is sycophancy one thing in the model, which the neurons of any kind would turn off, or several?
 
     uv run modal run scripts/modal_run.py --experiment transfer_sycophancy_qwen35_9b --gpu L40S --batch-size 320
