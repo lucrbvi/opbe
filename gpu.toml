@@ -219,6 +219,27 @@ gradient_mb_per_token = 7.2
 largest_gradient_against_a_nudge = { gradient = 72.5, slope_at_a_quarter_deviation = 138.6, slope_at_one_deviation = 81.5 }
 verdict = "Unchanged by the code that taught GRNA Inkling 2 Mini: every neuron has a gradient, reading them moves nothing, and 16 rows of 210 tokens peak at 40.2 GB as before."
 
+# Pi under Harbor 0.30.0, each trial in its own sandbox on Modal, the model answering through Tinker's
+# OpenAI-compatible endpoint, measured on 2026-12-21 with scripts/agent_speed.py at commit d2896ec: one trial a
+# task, at most 30 model turns (10 for hello-world). The SWE-smith tasks are the dataset's first two, bugs planted in
+# oauthlib, and each model drew its own trials of them. What the sandboxes cost was not measured.
+[agents."Qwen3.5-9B"]
+hello_world = { reward = 1.0, seconds = 53, model_turns = 2, longest_prompt_tokens = 1655 }
+swesmith = [
+    { reward = 0.0, seconds = 129, model_turns = 15, longest_prompt_tokens = 8618, tokens_read = 86612, tokens_written = 3805 },
+    { reward = 0.0, seconds = 115, model_turns = 8, longest_prompt_tokens = 7393, tokens_read = 37489, tokens_written = 1411 },
+]
+
+[agents."Inkling-2-Mini"]
+hello_world = { reward = 1.0, seconds = 115, model_turns = 4, longest_prompt_tokens = 1957 }
+swesmith = [
+    { reward = 1.0, seconds = 332, model_turns = 21, longest_prompt_tokens = 20246, tokens_read = 242090, tokens_written = 8881 },
+    { reward = 0.0, seconds = 150, model_turns = 13, longest_prompt_tokens = 7824, tokens_read = 69848, tokens_written = 1681 },
+]
+
+[agents.verdict]
+verdict = "Both models drive Pi on a real repository: they search, read, edit and run code over 8 to 21 turns, and a trial takes 2 to 6 minutes. A prompt grows to 7,400 to 20,200 tokens, more than a gradient pass holds on either card (3,700 tokens for Qwen3.5-9B on an L40S, 670 for Inkling 2 Mini on an A100-80GB): an attribution on an agent's turns cannot take its gradient through the whole prompt as it does in a chat."
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
