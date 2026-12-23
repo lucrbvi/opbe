@@ -1,8 +1,9 @@
-"""A neuron is one coordinate the model computes that Neuron Lens reads as one: an input coordinate of a projection
-that writes to the residual, an MLP neuron (down projection) or an attention neuron (output projection of a gated
-mixer); or a query neuron of a Gated DeltaNet layer, one channel of its keys (kind key) or of its queries (kind
-query), read after its convolution and SiLU, before the L2 norm. The whole model is one flat vector of neurons, layer by
-layer, in the order a layer computes them: queries, keys, attention neurons, MLP neurons.
+"""A neuron is one coordinate the model computes that Neuron Lens reads as one: an input coordinate of a projection that
+writes to the residual, an MLP neuron (down projection) or an attention neuron (output projection of a gated mixer); or
+a query neuron of a Gated DeltaNet layer, one channel of its keys (kind key) or of its queries (kind query), read after
+its convolution and SiLU, before the L2 norm; or, where a model's query and key projections are made of ReLU neurons
+(Goodfire's Inkling 2 Mini QK Neurons), one of those, of the same two kinds. The whole model is one flat vector of
+neurons, layer by layer, in the order a layer computes them: queries, keys, attention neurons, MLP neurons.
 
 A sparse MLP's neurons are its experts' side by side, as Neuron Lens counts them, each expert a site: a neuron's
 activation is the coefficient of its write, the routing weight times the gated activation where its expert is chosen
@@ -29,15 +30,57 @@ PASS_TOKENS = 16384  # tokens of a forward pass without gradient, once padded
 
 
 WRITERS = ("attn", "mlp")  # the kinds whose neurons are the input of a projection that writes to the residual
-QUERIES = ("query", "key")  # a Gated DeltaNet's query neurons, its convolution's output channels
+QUERIES = ("query", "key")  # a Gated DeltaNet's query neurons, its convolution's output channels, or ReLU ones
+
+
+class Written(torch.nn.Module):
+    """The queries or keys of a layer's heads [..., heads x head width] written by their ReLU neurons, its input
+    [..., heads x neurons a head]: each neuron times its direction [heads, neurons a head, head width]."""
+
+    def __init__(self, directions: torch.Tensor):
+        super().__init__()
+        self.directions = torch.nn.Parameter(directions, requires_grad=False)
+        self.width = directions.shape[0] * directions.shape[1]
+
+    def forward(self, neurons: torch.Tensor) -> torch.Tensor:
+        each = neurons.unflatten(-1, self.directions.shape[:2])
+        return torch.einsum("...hn,hnd->...hd", each, self.directions).flatten(-2)
+
+
+class Projection(torch.nn.Module):
+    """A query or key projection made of ReLU neurons, in place of a linear one."""
+
+    def __init__(self, weight: torch.Tensor, bias: torch.Tensor, directions: torch.Tensor):
+        super().__init__()
+        self.weight = torch.nn.Parameter(weight, requires_grad=False)
+        self.bias = torch.nn.Parameter(bias, requires_grad=False)
+        self.written = Written(directions)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.written(torch.nn.functional.linear(x, self.weight, self.bias).relu())
+
+
+def projected(lm, tensors: dict[str, torch.Tensor]) -> None:
+    """The linear query and key projections of Inkling 2 Mini's layers replaced by those made of ReLU neurons, from
+    the tensors Goodfire names layers.{layer}.w, b and dec_ for q and k."""
+    for index, layer in enumerate(getattr(lm.model, "language_model", lm.model).layers):
+        for side, holder in (("q", layer.self_attn.q_proj), ("k", layer.self_attn.k_proj)):
+            old = holder.linear.weight
+            weight, bias, directions = (
+                tensors[f"layers.{index}.{name}{side}"].to(old.device, old.dtype) for name in ("w", "b", "dec_")
+            )
+            if (weight.shape[1], directions.shape[0] * directions.shape[2]) != (old.shape[1], old.shape[0]):
+                raise ValueError(f"layer {index}: its {side} neurons do not fit the projection they replace")
+            holder.linear = Projection(weight, bias, directions)
 
 
 @dataclass(frozen=True, eq=False)
 class Site:
     """A layer's neurons of one kind, or those of one expert of its sparse MLP. module is the projection whose input
-    they are; for queries and keys the Gated DeltaNet mixer, whose convolution's output holds them from channel offset
-    on; for an expert the sparse MLP. first is the site's first neuron as its layer numbers them, an expert's after
-    those of the experts before it. clock, where a module runs in several passes, holds the layer being run."""
+    they are; for a Gated DeltaNet's queries and keys its mixer, whose convolution's output holds them from channel
+    offset on; for an expert the sparse MLP. first is the site's first neuron as its layer numbers them, an expert's
+    after those of the experts before it. clock, where a module runs in several passes, holds the layer being
+    run."""
 
     layer: int
     kind: str
@@ -57,6 +100,11 @@ class Site:
     def running(self) -> bool:
         """Whether the pass under way is this site's."""
         return self.clock is None or self.clock[0] == self.layer
+
+    @property
+    def convolved(self) -> bool:
+        """Whether its neurons are a Gated DeltaNet convolution's output channels, and not a module's input."""
+        return self.kind in QUERIES and not isinstance(self.module, Written)
 
 
 @dataclass
@@ -128,7 +176,8 @@ def wrap(model_id: str, lm, tok) -> Model:
 
 
 def looped(model_id: str, lm, tok) -> Model:
-    """Inkling 2 Mini: gated attention and a sparse MLP in every layer, the middle layers run in several passes. Each
+    """Inkling 2 Mini: gated attention and a sparse MLP in every layer, the middle layers run in several passes, and
+    query neurons where its query and key projections are made of ReLU neurons (projected). Each
     layer's module tells the clock which of the runs it starts, counted anew at every pass of the decoder."""
     stack = getattr(lm.model, "language_model", lm.model)
     config = stack.config
@@ -155,6 +204,9 @@ def looped(model_id: str, lm, tok) -> Model:
     for at, index in enumerate(order):
         layer = stack.layers[index]
         out, experts = layer.self_attn.o_proj.linear, layer.mlp.experts
+        for kind, made in zip(QUERIES, (layer.self_attn.q_proj.linear, layer.self_attn.k_proj.linear), strict=True):
+            if isinstance(made, Projection):
+                found.append(Site(at, kind, made.written, 0, made.written.width, clock=clock))
         found.append(Site(at, "attn", out, 0, out.in_features, clock=clock))
         found += [Site(at, "mlp", layer.mlp, 0, experts.intermediate_dim, first=e * experts.intermediate_dim, expert=e,
                        clock=clock) for e in range(experts.num_experts)]  # fmt: skip
@@ -255,6 +307,12 @@ def load(model_id: str, device: str) -> Model:
 
         # as Neuron Lens loads a model: in its half dtype, its weights frozen. Its experts are dequantised to it
         lm = AutoModelForMultimodalLM.from_pretrained(model_id, dtype=torch.bfloat16)
+        neurons = getattr(lm.config, "qk_neurons_config", None)
+        if neurons:  # Goodfire's: Inkling 2 Mini's own weights, and beside them its query and key neurons
+            from huggingface_hub import hf_hub_download
+            from safetensors.torch import load_file
+
+            projected(lm, load_file(hf_hub_download(model_id, neurons["weights_file"])))
         return wrap(model_id, lm.to(device).eval().requires_grad_(False), tokenizer(model_id))
     fast_decoding(device)
     lm, _ = arch.load_model(model_id, device, eager=False)
@@ -346,10 +404,10 @@ def tap(sites: Sequence[Site], fn: Tap) -> Generator[None]:
 
     writers: dict[int, list[Site]] = {}
     for site in sites:
-        if site.kind in WRITERS and site.expert is None:
+        if not site.convolved and site.expert is None:
             writers.setdefault(id(site.module), []).append(site)
     handles = [shared[0].module.register_forward_pre_hook(hook(shared)) for shared in writers.values()]
-    added = [(site.layer, channels(site)) for site in sites if site.kind in QUERIES]
+    added = [(site.layer, channels(site)) for site in sites if site.convolved]
     for layer, see in added:
         CONVOLVED.setdefault(layer, []).append(see)
     experts = [(ROUTED.setdefault(id(s.module), {}).setdefault((s.layer, s.expert), []), expert(s))

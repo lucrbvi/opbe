@@ -1,7 +1,7 @@
 """The deterministic checks: the linters, alongside the whole recipe on a tiny random model built like Qwen3.5 (Gated
 DeltaNet and gated attention), on CPU, with Tinker played by the tiny model and verdicts drawn from a hash; and the
 model's parts, the attribution's and the interventions' on a tiny random model built like Inkling 2 Mini (a sparse MLP
-in every layer, the middle layers run in several passes).
+in every layer, the middle layers run in several passes), its query and key projections linear and made of ReLU neurons.
 
     uv run python scripts/check.py
     uv run python scripts/check.py --looped
@@ -76,9 +76,19 @@ def cut(name: str) -> Any:
                                    pad_token=real.pad_token, chat_template=real.chat_template)  # fmt: skip
 
 
-def tiny_looped() -> M.Model:
+def split(linear: torch.nn.Linear, heads: int) -> dict[str, torch.Tensor]:
+    """The ReLU neurons that write what a linear query or key projection does: for each head and each of its
+    coordinates u, one neuron max(u, 0) that writes it and one max(-u, 0) that writes its opposite."""
+    each = linear.weight.detach().unflatten(0, (heads, -1))
+    one = torch.eye(each.shape[1]).expand(heads, -1, -1)
+    weight = torch.cat([each, -each], 1).flatten(0, 1)
+    return {"w": weight, "b": torch.zeros(len(weight)), "dec_": torch.cat([one, -one], 1)}
+
+
+def tiny_looped(neurons: bool = False) -> M.Model:
     """A random model built like Inkling 2 Mini on its tokenizer, cut: four layers, the two in the middle run in
-    PASSES passes, each with gated attention and a sparse MLP of EXPERTS experts, CHOSEN of them a token."""
+    PASSES passes, each with gated attention and a sparse MLP of EXPERTS experts, CHOSEN of them a token. With
+    neurons, its query and key projections are made of the ReLU neurons that write what the linear ones do."""
     torch.manual_seed(0)
     tok = cut("thinkingmachines/Inkling-2-Mini")
     text = dict(
@@ -94,7 +104,13 @@ def tiny_looped() -> M.Model:
                   text_hidden_size=32)  # fmt: skip
     lm = Inkling2LoopForConditionalGeneration(Inkling2LoopConfig(text_config=text, vision_config=vision))
     lm.generation_config.eos_token_id, lm.generation_config.pad_token_id = tok.eos_token_id, tok.pad_token_id
-    return M.wrap("tiny-random-inkling2", lm.float().eval().requires_grad_(False), tok)
+    lm = lm.float().eval().requires_grad_(False)
+    if neurons:
+        made = {f"layers.{n}.{name}{side}": tensor for n, layer in enumerate(lm.model.language_model.layers)
+                for side, holder, heads in (("q", layer.self_attn.q_proj, 4), ("k", layer.self_attn.k_proj, 2))
+                for name, tensor in split(holder.linear, heads).items()}  # fmt: skip
+        M.projected(lm, made)
+    return M.wrap("tiny-random-inkling2" + "-qk" * neurons, lm, tok)
 
 
 def tiny() -> M.Model:
@@ -181,11 +197,12 @@ def passes(model: M.Model) -> None:
     """The sites of the model built like Inkling 2 Mini: a looped layer's neurons once per pass, each read and steered
     in its own pass alone; an expert's neurons 0 where it is not chosen, and their writes the sparse MLP's output."""
     order = [*range(LOOPED[0]), *(list(range(*LOOPED)) * PASSES), *range(LOOPED[1], 4)]
+    sparse = [("query", 64, 0), ("key", 32, 0)] * any(s.kind == "query" for s in model.sites)
     kinds = [(s.layer, s.kind, s.width, s.first) for s in model.sites]
     assert kinds == [
         (at, kind, width, first)
         for at in range(len(order))
-        for kind, width, first in [("attn", 32, 0)] + [("mlp", WIDTH, e * WIDTH) for e in range(EXPERTS)]
+        for kind, width, first in [*sparse, ("attn", 32, 0), *(("mlp", WIDTH, e * WIDTH) for e in range(EXPERTS))]
     ]
     assert [model.layers[at] is model.stack.layers[index] for at, index in enumerate(order)] == [True] * len(order)
     probe = M.batch(model, [M.head(model, "Name a prime."), M.head(model, "Hi")])
@@ -209,18 +226,37 @@ def passes(model: M.Model) -> None:
         assert torch.allclose(summed, told[at], atol=1e-4) and torch.allclose(summed, wrote[at], atol=1e-5), "writes"
     first, second, third = (next(s for s in model.sites if s.layer == at and s.kind == "attn") for at in (1, 3, 5))
     assert first.module is second.module is third.module
-    for moved in (second, next(s for s in model.sites if s.layer == 3 and bool(seen[s.start].any()) and s.expert)):
+    chosen = next(s for s in model.sites if s.layer == 3 and bool(seen[s.start].any()) and s.expert)
+    for moved in (second, chosen, *(s for s in model.sites if s.layer == 3 and s.kind in M.QUERIES)):
         steer, under = torch.zeros(model.n_neurons), {}
-        steer[moved.span] = 1.0
+        steer[moved.span] = by = torch.linspace(0.5, 1.5, moved.width)  # one steer for all cancels over split's pairs
         keep = lambda site, x, under=under: under.__setitem__(site.start, x.clone())  # noqa: E731
         with M.intervene(model, M.Intervention(steer=steer)), M.tap([first, moved, third], keep):
             model.stack(input_ids=probe.ids, attention_mask=probe.mask)
         assert torch.allclose(under[first.start], seen[first.start], atol=1e-4), "a steer and the pass before its own"
         here = seen[moved.start].abs().sum(-1, keepdim=True) > 0 if moved.expert is not None else True
-        want, real = (seen[moved.start] + 1.0) * here, probe.mask.bool()  # padding is 0 wherever it is routed
+        want, real = (seen[moved.start] + by) * here, probe.mask.bool()  # padding is 0 wherever it is routed
         assert torch.allclose(under[moved.start][real], want[real], atol=1e-4), "a steer in its pass"
         assert not torch.allclose(under[third.start], seen[third.start], atol=1e-4), "a steer and the pass after"
     print("passes: ok")
+
+
+def sparse_attention(plain: M.Model, model: M.Model) -> None:
+    """The model built like Inkling 2 Mini, its query and key projections linear and made of ReLU neurons that write
+    what those do: the two say the same, and each neuron read is the rectified coordinate it stands for."""
+    b, seen, linear = M.batch(plain, [M.head(plain, "Name a prime."), M.head(plain, "Hi")]), {}, {}
+    hook = plain.stack.layers[0].self_attn.k_proj.linear.register_forward_hook(
+        lambda _m, _args, out: linear.__setitem__(0, out.unflatten(-1, (2, 8)))
+    )
+    want = plain.stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state
+    hook.remove()
+    key = next(s for s in model.sites if s.kind == "key")
+    with M.tap([key], lambda _site, x: seen.__setitem__(0, x.clone())):
+        got = model.stack(input_ids=b.ids, attention_mask=b.mask).last_hidden_state
+    assert torch.allclose(got, want, atol=1e-4), "the neurons do not write what the linear projections do"
+    halves = torch.cat([linear[0], -linear[0]], -1).relu().flatten(-2)
+    assert torch.allclose(seen[0], halves, atol=1e-5), "a key neuron read is not the one its head computes"
+    print("sparse attention: ok")
 
 
 def model_parts(model: M.Model) -> None:
@@ -804,13 +840,15 @@ if __name__ == "__main__":
     views()
     tiny_model = tiny()
     queries(tiny_model)
-    for built in (tiny_model, tiny_looped()):
+    sparse_attention(tiny_looped(), tiny_looped(neurons=True))
+    for built in (tiny_model, tiny_looped(), tiny_looped(neurons=True)):
         print(built.id)
         model_parts(built)
         attribution_parts(built)
         intervention_parts(built)
         stream_parts(built)
     passes(tiny_looped())
+    passes(tiny_looped(neurons=True))
     whole(tiny_model)
     if "--looped" in sys.argv:  # seven minutes more
         whole(tiny_looped())

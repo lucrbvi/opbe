@@ -17,9 +17,9 @@ from grna import model as M
 
 # A gradient pass holds every layer's activations: the rows and the tokens, once padded, that one holds. Qwen3.5-9B's
 # 16 rows of 196 tokens ran out of an L40S's 44 GB, 16 of 136 did not; Inkling 2 Mini's 3 rows of 224 fit an
-# A100-80GB and 4 did not (gpu.toml)
+# A100-80GB and 4 did not (gpu.toml); the same model with query and key neurons is given as much, not yet measured
 GRAD_ROWS, GRAD_TOKENS = 16, 2048
-HELD = {"thinkingmachines/Inkling-2-Mini": (3, 640)}
+HELD = {"thinkingmachines/Inkling-2-Mini": (3, 640), "Goodfire/Inkling-2-Mini-QK-Neurons": (3, 640)}
 FLOOR = 0.1  # a neuron's reference deviation is floored at this share of its site's median
 COLUMNS = ("on", "off", "grad")
 KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these, or an expert of its sparse MLP
