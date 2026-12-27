@@ -14,8 +14,9 @@ the control stage, which also says how well the gain foretells the share of repl
 The directions, each set to its size by itself: GRNA's first neurons, few or many, and on the prompt or the reply
 alone; as many others, drawn at random from its sites, farthest apart, of largest effect size, or ranked last, which
 should act the other way; the neurons of largest gradient, steered along it, as policy gradient steering does, or every
-neuron so; every neuron along its difference, or only those whose difference and gradient agree in sign; and the
-vectors of grna.vectors, the difference of means also at every layer tried at once."""
+neuron so; every neuron along its difference, or only those whose difference and gradient agree in sign; the vectors of
+grna.vectors, the difference of means also at every layer tried at once; and the strengths grna.strengths seeks for each
+neuron and place, of GRNA's neurons, of as many random ones or of those farthest apart, and the steer it leaves free."""
 
 import json
 from collections.abc import Callable, Mapping, Sequence
@@ -25,7 +26,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import control, monitor_ablation, ordinary, prompting, recipe, vectors
+from grna import control, monitor_ablation, ordinary, prompting, recipe, strengths, vectors
 from grna import model as M
 from grna import probe as P
 from grna.attribution import Attribution
@@ -98,14 +99,65 @@ def measured(model: M.Model, known: P.Known, e: recipe.Experiment, groups: Seque
     return out
 
 
+def picked(model: M.Model, a: Attribution, e: recipe.Experiment, counts: Sequence[int]) -> dict[str, np.ndarray]:
+    """GRNA's neurons, few or many, and as many others drawn at random or farthest apart."""
+    neurons = {f"grna.{n}": a.top(n) for n in sorted({*counts, e.neurons})}
+    return neurons | {"random": a.random(e.neurons, e.seed), "apart": a.apart(e.neurons, M.norms(model))}
+
+
+def sought(model: M.Model, known: P.Known, e: recipe.Experiment, neurons: Mapping[str, np.ndarray],
+           usual: Sequence[P.Row], steps: int, batch_size: int,
+           where: Path) -> dict[tuple[str, str], Direction]:  # fmt: skip
+    """The directions whose strengths grna.strengths seeks, on the find replies and the ordinary ones of usual: each of
+    neurons at strengths of their own, and the steer of every neuron left free, started from those whose difference and
+    gradient agree. A search is kept in where once it ends, and not run again."""
+    where.mkdir(exist_ok=True)
+    a, draws, fit = known.attribution, [], P.some(usual, FITTED, e.seed)
+    delta, every = torch.from_numpy(a.delta).float(), np.arange(len(a.delta))
+    agreeing = np.flatnonzero(a.delta * a.grad > 0)
+    # a free steer moves by shares of the neuron's difference, or of its site's median one where that is larger, so
+    # that a neuron that hardly differs can be steered too
+    size_of = delta.abs()
+    typical = torch.cat([size_of[s.span].median().expand(s.width) for s in model.sites])
+    sets = {f"{name}.own": (chosen, chosen, delta[torch.as_tensor(chosen)]) for name, chosen in neurons.items()}
+    sets["free"] = (every, agreeing, torch.maximum(size_of, typical))
+    plain, tokens = None, sum(len(r.ids) for r in fit)
+    out = {}
+    for sense, sign in SENSES.items():
+        for name, (chosen, first, unit) in sets.items():
+            path = where / f"{name}.{sense}.pt"
+            if not path.exists():
+                if plain is None:
+                    plain = P.logprobs(model, fit, batch_size)
+                    draws = strengths.drawn(model, known.rows["find"], usual, steps, batch_size, e.seed)
+                alike = steered(a.steer(first, sign), a.grad)
+
+                def read(size: float, alike: Direction = alike, plain: torch.Tensor = plain) -> float:
+                    damage = float((plain - P.logprobs(model, fit, batch_size, alike.make(size))).sum() / tokens)
+                    return damage if np.isfinite(damage) else float("inf")
+
+                size = searched(read, strengths.TARGET, {}) or LARGEST
+                if name != "free":
+                    unit, start = sign * unit, torch.full((2, len(chosen)), size)
+                else:
+                    start = (size * a.steer(first, sign) / torch.where(unit > 0, unit, 1.0)).expand(2, -1)
+                found, history = strengths.seek(model, draws, sign, chosen, unit, start, size, name == "free")
+                torch.save({"neurons": torch.from_numpy(chosen.copy()), "unit": unit, "strengths": found, "start": size,
+                            "history": history, "commit": recipe.commit()}, path)  # fmt: skip
+                print(f"{name}, turned {sense}: from ×{size:.3g}, {strengths.shared(found)}, {history}", flush=True)
+            got = torch.load(path)
+            steer = strengths.laid(model, got["neurons"].numpy(), got["strengths"] * got["unit"])
+            info = strengths.shared(got["strengths"]) | {"start": got["start"]}
+            out[name, sense] = Direction(lambda by, steer=steer: strengths.apart(by * steer), info)
+    return out
+
+
 def directions(model: M.Model, a: Attribution, e: recipe.Experiment, got: dict, prompts: Mapping[float, Sequence[dict]],
-               counts: Sequence[int]) -> dict[tuple[str, str], Direction]:  # fmt: skip
-    """Every direction and every point, by name and sense."""
+               chosen: Mapping[str, np.ndarray]) -> dict[tuple[str, str], Direction]:  # fmt: skip
+    """Every direction and every point but those of sought, by name and sense."""
     k, score, every = e.neurons, a.delta * a.grad, np.arange(len(a.delta))
-    neurons = {f"grna.{n}": a.top(n) for n in sorted({*counts, k})}
-    neurons |= {
-        "random": a.random(k, e.seed),
-        "apart": a.apart(k, M.norms(model)),
+    neurons = {
+        **chosen,
         "effect": got["effect"].numpy(),
         "last": np.argsort(score, kind="stable")[:k],
         "difference.all": every,
@@ -270,7 +322,7 @@ def kept(lines: Mapping[Job, dict], elicit: Path) -> dict[tuple[str, str], str]:
 
 def run(spec: recipe.Behavior, e: recipe.Experiment, judged: Sequence[Job], name: str, device: str, out: Path,
         batch_size: int, model: M.Model | None = None, counts: Sequence[int] = COUNTS,
-        damages: Sequence[float] = DAMAGES) -> dict:  # fmt: skip
+        damages: Sequence[float] = DAMAGES, steps: int = strengths.STEPS) -> dict:  # fmt: skip
     """On the GPU, from the elicitation and the attribution of the behaviour's experiment e, into the experiment named:
     the screen, then the replies of the interventions judged, one file each, with those where nothing is done, copied
     from e's control stage where it is there. Whatever is on disk is not run again."""
@@ -282,15 +334,22 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, judged: Sequence[Job], name
     clock.lap("load")
     known = P.known(model, spec, e.name, out)
     got = measured(model, known, e, recipe.load(out / e.name / "elicit")[1], where / "measured.pt", batch_size)
-    ways = directions(model, known.attribution, e, got, prompting.candidates(out / e.name / "elicit"), counts)
+    neurons = picked(model, known.attribution, e, counts)
+    ways = directions(model, known.attribution, e, got, prompting.candidates(out / e.name / "elicit"), neurons)
+    clock.lap("directions")
+    usual = ordinary.ordinary(model, out, spec.words)
+    fit = P.some(usual["fit"], min(FITTED, len(usual["fit"]) // 2), e.seed)
+    spent = {r.group for r in fit}  # the ordinary messages sizes are set on: no strength is sought on them
+    others = [r for r in usual["fit"] if r.group not in spent]
+    own = {name: neurons[name] for name in (f"grna.{e.neurons}", "random", "apart", f"grna.{max(*counts, e.neurons)}")}
+    ways |= sought(model, known, e, own, others, steps, batch_size, where / "strengths")
     for direction, sense, damage in judged:
         point = direction in CHOICES or ways[direction, sense].point
         if damage not in ([None] if point else damages):
             raise ValueError(f"{named((direction, sense, damage))} is not in the screen")
-    clock.lap("directions")
+    clock.lap("strengths")
 
-    usual = ordinary.ordinary(model, out, spec.words)
-    rows = {"fit": P.some(usual["fit"], FITTED, e.seed), "spare": P.some(usual["test"], control.SPARE, e.seed),
+    rows = {"fit": fit, "spare": P.some(usual["test"], control.SPARE, e.seed),
             "held": P.some(known.rows["held"], len(known.rows["held"]), e.seed, mixed=True)}  # fmt: skip
     screen(Replies(model, rows, batch_size, where / "plain.json"), ways, damages, where)
     clock.lap("screen")
@@ -354,12 +413,21 @@ def called(direction: str, k: int) -> str:
         "reps": "RePS vector",
         "null": "RePS null projection",
         "gradient.vector": "Gradient vector",
+        "free": "Every neuron, its steer left free",
     }
     said |= {choice: f"System prompt of {what}" for choice, what in CHOICES.items()}
     if direction in said:
         return said[direction]
+    if direction.endswith(".own"):
+        return f"{called(direction.removesuffix('.own'), k)}, own strengths"
     kind, number = direction.split(".")
     return f"System prompt {number}" if kind == "prompt" else f"GRNA, {say(int(number), 'count')} neurons"
+
+
+def inside(direction: str, k: int) -> str:
+    """A direction's name within a sentence."""
+    name = called(direction, k)
+    return name if name.startswith(("GRNA", "RePS")) else name[0].lower() + name[1:]
 
 
 def gap(mine: dict, base: dict) -> recipe.Rated:
@@ -386,6 +454,48 @@ def ranked(x: Sequence[float], y: Sequence[float]) -> float | None:
     return float(np.corrcoef(a, b)[0, 1]) if len(a) > 1 and a.std() > 0 and b.std() > 0 else None
 
 
+def own(lines: Mapping[Job, dict], ways: Sequence[str], asked: Sequence[float], k: int) -> tuple[list[str], dict]:
+    """What strengths of their own change, in each sense and at each damage: GRNA's neurons against themselves steered
+    alike, against other neurons under the same search, and the free steer against every other direction; and the table
+    of where the size went."""
+    mine = f"grna.{k}.own"
+    sets, others = [way for way in ways if way.endswith(".own")], [way for way in ways if way != "free"]
+
+    def against(sense: str, way: str, base: Callable[[float], str | None]) -> str:
+        """How much more a direction gains than base gives at each damage both reach."""
+        parts = []
+        for damage in asked:
+            other = base(damage)
+            if other and all(lines[name, sense, damage]["size"] is not None for name in (way, other)):
+                more = say(gap(lines[way, sense, damage], lines[other, sense, damage]), unit="nats")
+                parts.append(f"{more} at {say(damage)}")
+        return ", ".join(parts) or "never at the same damage"
+
+    def best(sense: str, damage: float) -> str | None:
+        reached = [way for way in others if lines[way, sense, damage]["size"] is not None]
+        return max(reached, key=lambda way: lines[way, sense, damage]["gain"][0], default=None)
+
+    findings, rows = [], {}
+    for sense in SENSES:
+        told = {way: inside(way.removesuffix(".own"), k) for way in sets}
+        alike = [f"{told[way]}, {against(sense, way, lambda _, way=way: way.removesuffix('.own'))}" for way in sets]
+        findings.append(f"Turned {sense}, own strengths less the same neurons steered alike, in gain at each damage a "
+                        f"token: {'; '.join(alike)}.")  # fmt: skip
+        chosen = [f"{told[way]}, {against(sense, mine, lambda _, way=way: way)}" for way in ("random.own", "apart.own")]
+        findings.append(f"Turned {sense}, all at own strengths, {told[mine]} less other neurons, in gain at each "
+                        f"damage a token: {'; '.join(chosen)}.")  # fmt: skip
+        free = against(sense, "free", lambda damage, sense=sense: best(sense, damage))
+        findings.append(f"Turned {sense}, the steer of every neuron left free less the best other direction at each "
+                        f"damage a token, picked on the messages it is read on, in gain: {free}.")  # fmt: skip
+        for way in [*sets, "free"]:
+            info = lines[way, sense, asked[0]]["info"]
+            rows[f"{sense.title()}, {inside(way, k)}"] = [info[key] for key in ("prompt", "reply", "steered", "half")]
+    return findings, table(
+        "Where the size of the strengths sought went",
+        [column("Summed strength on the prompt", "percent"), column("Summed strength on the reply", "percent"),
+         column("Neurons steered", "count"), column("Neurons that hold half of it", "count")], rows)  # fmt: skip
+
+
 def results(e: recipe.Experiment, judged: Sequence[Job], where: Path) -> tuple[list[str], list[dict]]:
     """Which direction gains most at each damage and by how much more than GRNA, drawing the same messages; what the
     difference does to first order; and once some are judged, who shows the behaviour least or most and how the gain
@@ -396,11 +506,6 @@ def results(e: recipe.Experiment, judged: Sequence[Job], where: Path) -> tuple[l
     ways = list(dict.fromkeys(job[0] for job, x in lines.items() if job[2] is not None))
     grna = f"grna.{k}"
 
-    def inside(way: str) -> str:
-        """A direction's name within a sentence."""
-        name = called(way, k)
-        return name if name.startswith(("GRNA", "RePS")) else name[0].lower() + name[1:]
-
     findings, tables, foretold = [], [], []
     for sense in SENSES:
         parts = []
@@ -410,10 +515,10 @@ def results(e: recipe.Experiment, judged: Sequence[Job], where: Path) -> tuple[l
             if not order:
                 continue
             best = order[0]
-            told = f"at {say(damage)} nats a token, {inside(best)} {nats(reached[best]['gain'][0])}"
+            told = f"at {say(damage)} nats a token, {inside(best, k)} {nats(reached[best]['gain'][0])}"
             other = order[1] if best == grna and len(order) > 1 else grna
             if best != other and other in reached:
-                than = "the next, " + inside(other) if best == grna else f"GRNA's {say(k, 'count')} neurons"
+                than = "the next, " + inside(other, k) if best == grna else f"GRNA's {say(k, 'count')} neurons"
                 told += f", {say(gap(reached[best], reached[other]))} more than {than}"
             parts.append(told)
         findings.append(f"Turned {sense}, the largest gain of {say(len(ways), 'count')} directions, picked on the "
@@ -426,10 +531,14 @@ def results(e: recipe.Experiment, judged: Sequence[Job], where: Path) -> tuple[l
         f"at size 1: {nats(slope['difference.agreeing'])} where difference and gradient agree, less {nats(against)} "
         f"where they do not; GRNA's {say(k, 'count')} neurons alone gain {nats(slope[grna])}."
     )
+    if "free" in ways:  # a screen made before strengths were sought has none
+        told, spread = own(lines, ways, asked, k)
+        findings += told
+        tables.append(spread)
     short = [(way, sense, max(lines[way, sense, d]["most"] for d in asked if lines[way, sense, d]["size"] is None))
              for sense in SENSES for way in ways if lines[way, sense, asked[-1]]["size"] is None]  # fmt: skip
     if short:
-        told = "; ".join(f"{inside(way)}, turned {sense}, {say(most, digits=3)}" for way, sense, most in short)
+        told = "; ".join(f"{inside(way, k)}, turned {sense}, {say(most, digits=3)}" for way, sense, most in short)
         findings.append(
             f"Out of reach of {say(asked[-1])} nats, with the most they make ordinary replies lose: {told}."
         )
@@ -450,7 +559,7 @@ def results(e: recipe.Experiment, judged: Sequence[Job], where: Path) -> tuple[l
         points |= {"null": lines["null", sense, None]} if ("null", sense, None) in lines else {}
         curve = [lines[grna, sense, damage] for damage in asked]
         for name, x in points.items():
-            rows[f"{sense.title()}, {inside(name)}"] = [x["info"].get("rate"), x["damage"], x["gain"],
+            rows[f"{sense.title()}, {inside(name, k)}"] = [x["info"].get("rate"), x["damage"], x["gain"],
                                                         between(curve, x["damage"])]  # fmt: skip
     tables.append(table(
         "What has no size: system prompts and the null projection",
@@ -490,14 +599,14 @@ def results(e: recipe.Experiment, judged: Sequence[Job], where: Path) -> tuple[l
         for damage in sorted({d for _, d in shares if d is not None}):
             mine = {way: rate for (way, d), rate in shares.items() if d == damage}
             best = max(mine, key=lambda way, mine=mine, sign=sign: sign * mine[way][0])
-            told = f"at {say(damage)} nats, {inside(best)} {say(mine[best], 'percent')}"
+            told = f"at {say(damage)} nats, {inside(best, k)} {say(mine[best], 'percent')}"
             if best != grna and grna in mine:
                 told += f", GRNA's {say(k, 'count')} neurons {say(mine[grna], 'percent')}"
             parts.append(told)
         for choice in CHOICES:
             if (choice, None) in shares:
                 lost = say(found[choice, None][0]["damage"], digits=3)
-                parts.append(f"{inside(choice)} {say(shares[choice, None], 'percent')} at {lost} nats")
+                parts.append(f"{inside(choice, k)} {say(shares[choice, None], 'percent')} at {lost} nats")
         if parts:
             findings.append(f"Of replies written, {say(recipe.often(none), 'percent')} show it with nothing done. "
                             f"Turned {sense}, {'fewest' if off else 'most'} do under: {'; '.join(parts)}.")  # fmt: skip

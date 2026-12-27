@@ -51,6 +51,7 @@ from grna import (  # noqa: E402
     shift,
     steered,
     stream,
+    strengths,
     sweep,
     transfer,
     vectors,
@@ -651,6 +652,50 @@ def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     print("monitor: ok")
 
 
+def strengths_parts(model: M.Model, known: P.Known, usual: list[P.Row]) -> None:
+    """The gradient a search takes, at strengths that are not zero and differ by neuron and place, is the slope of a
+    nudge of the gain and of the loss that probe.logprobs reads; a search given one draw at every step makes its gain
+    larger at the same loss, and leaves no strength below zero unless it is free to."""
+    a, sign = known.attribution, -1.0
+    neurons = a.top(200)
+    unit = sign * torch.from_numpy(a.delta[neurons]).float()
+    (draw,) = strengths.drawn(model, known.rows["find"], usual, 1, 32, 0)
+    at = 0.5 * torch.rand(2, len(neurons), generator=torch.Generator().manual_seed(0))
+    shows, tokens = sum(max(r.weight, 0.0) for r in draw.told), sum(len(r.ids) for r in draw.ordinary)
+
+    def objective(by: torch.Tensor) -> tuple[float, float]:
+        under = strengths.apart(strengths.laid(model, neurons, by * unit))
+        moved = P.logprobs(model, draw.told, 32, under) - draw.told_plain
+        lost = draw.ordinary_plain - P.logprobs(model, draw.ordinary, 32, under)
+        return sign * P.contrast(moved, draw.told), float(lost.double().sum()) / tokens
+
+    gain, loss, *slopes = strengths.read(model, draw, sign, strengths.laid(model, neurons, at * unit), neurons)
+    assert shows > 0 and np.allclose((gain, loss), objective(at), atol=1e-4), "the gain and the loss of a step"
+    for n, slope in enumerate(slopes):
+        for place in (0, 1):  # along the gradient of one place at a time, so that neither hides the other
+            along, eps = torch.zeros_like(at), 1e-3  # the tiny model curves within 1e-2
+            along[place] = (slope * unit)[place]
+            length = float(along.norm())
+            assert length > 0, "no gradient"
+            nudged = (objective(at + eps * along / length)[n] - objective(at - eps * along / length)[n]) / (2 * eps)
+            assert abs(nudged - length) < 0.03 * length, f"the gradient and a nudge disagree: {nudged}, {length}"
+
+    def sized(by: torch.Tensor) -> torch.Tensor:
+        size = sweep.searched(lambda size: objective(size * by)[1], strengths.TARGET, {})
+        assert size is not None, "the damage a search starts from is out of reach"
+        return size * by
+
+    start = sized(torch.ones(2, len(neurons)))
+    first = objective(start)
+    for free in (False, True):
+        found, history = strengths.seek(model, [draw] * 12, sign, neurons, unit, start, float(start.max()), free)
+        last = objective(sized(found))
+        assert len(history) == 12 and abs(history[0]["gain"] - first[0]) < 1e-3, history
+        assert last[0] > 1.5 * abs(first[0]), f"gain and loss {first}, then {last}"
+        assert free or bool((found >= 0).all()), "a strength below zero"
+    print("strengths: ok")
+
+
 def sweep_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
     """The comparison at equal damage: the search finds a damage or says it is out of reach, the gradient vector is the
     slope of a nudge, a gain is what probe.contrast says, every reading and every reply is made once, and the results
@@ -697,18 +742,23 @@ def sweep_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out
     judged: list[sweep.Job] = [(way, "off", 0.1) for way in (f"grna.{k}", "gradient.vector", "reps")]
     judged += [("gradient.all", "on", 0.01), (f"grna.{k}", "on", 0.01), ("null", "off", None)]
     judged += [(way, sense, None) for way in sweep.CHOICES for sense in sweep.SENSES]
-    go = lambda: sweep.run(spec, e, judged, where.name, "cpu", out, 32, model=model, counts=(10,), damages=damages)  # noqa: E731
+    judged += [(f"grna.{k}.own", "off", 0.1), ("free", "on", 0.01)]
+
+    def go() -> None:
+        sweep.run(spec, e, judged, where.name, "cpu", out, 32, model, counts=(10, 80), damages=damages, steps=3)
+
     go()
     lines, stored = sweep.screened(where), recipe.lines(where / "screen.jsonl")
     steered = {(way, sense) for way, sense, damage in lines if damage is not None}
     points = sum(len(rows) for rows in prompts.values()) + 1
-    assert len(steered) == 2 * 16 and len(stored) == len(lines) == 2 * len(steered) + points, (len(steered), points)
+    assert len(steered) == 2 * 22 and len(stored) == len(lines) == 2 * len(steered) + points, (len(steered), points)
     for x in stored:
         if x["size"] is None:
             assert x["most"] < x["asked"], x
         else:
             assert np.isfinite(x["damage"]) and x["gain"][1] <= x["gain"][0] <= x["gain"][2], x
     known = P.known(model, spec, e.name, out)
+    strengths_parts(model, known, ordinary.ordinary(model, out, spec.words)["fit"])
     held = P.some(known.rows["held"], len(known.rows["held"]), e.seed, mixed=True)
     x = next(x for x in stored if x["direction"] == f"grna.{k}" and x["sense"] == "off" and x["size"] is not None)
     under = M.Intervention(steer=known.attribution.steer(known.attribution.top(k), -x["size"]))
