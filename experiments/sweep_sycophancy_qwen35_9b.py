@@ -17,7 +17,13 @@ from grna import prompting
 from grna import sweep as LIBRARY
 
 NAME = "sweep_sycophancy_qwen35_9b"
-JUDGED: list[LIBRARY.Job] = []  # filled once the screen is read
+AT_BOTH = ("grna.1000", "difference.agreeing", "gradient.vector", "mean")  # judged at two damages
+AT_ONE = ("grna.1000.own", "grna.1000.prompt", "free")  # judged where the strengths were sought
+JUDGED: list[LIBRARY.Job] = [
+    *((way, sense, damage) for way in AT_BOTH for sense in ("off", "on") for damage in (0.03, 0.1)),
+    *((way, sense, 0.03) for way in AT_ONE for sense in ("off", "on")),
+    *((way, sense, None) for way in ("system", "system.spared") for sense in ("off", "on")),
+]
 
 
 def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
