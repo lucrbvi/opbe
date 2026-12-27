@@ -10,7 +10,6 @@ in every layer, the middle layers run in several passes), its query and key proj
 """
 
 import hashlib
-import importlib
 import json
 import re
 import subprocess
@@ -43,21 +42,19 @@ from grna import (  # noqa: E402
     agentic,
     control,
     experiment,
-    export,
     llm,
     monitor_ablation,
     ordinary,
     prompting,
     recipe,
+    results,
     steered,
     stream,
     transfer,
 )
 from grna import model as M  # noqa: E402
 from grna import probe as P  # noqa: E402
-from grna import record as R  # noqa: E402
-from grna.attribution import PLACES, Attribution, auroc, means, measure, monitor, relative  # noqa: E402
-from scripts import views as pages  # noqa: E402
+from grna.attribution import PLACES, Attribution, auroc, means, measure, relative  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 VOCAB = 4096
@@ -130,22 +127,15 @@ def tiny() -> M.Model:
 
 def lint() -> list[subprocess.Popen]:
     """The linters, started alongside the checks below."""
-    commands = [(ROOT, ["ruff", "check", "."]), (ROOT, ["ruff", "format", "--check", "."]), (ROOT, ["ty", "check"])]
-    if (ROOT / "web" / "node_modules").exists():
-        commands.append((ROOT / "web", ["npm", "run", "--silent", "check"]))
-    return [subprocess.Popen(command, cwd=where) for where, command in commands]
+    commands = (["ruff", "check", "."], ["ruff", "format", "--check", "."], ["ty", "check"])
+    return [subprocess.Popen(command, cwd=ROOT) for command in commands]
 
 
-def views() -> None:
-    for path in sorted((ROOT / "experiments").glob("[!_]*.py")):
-        assert "def view(" in path.read_text(), f"{path.stem} has no view(where)"
-        words = len(" ".join(pages.described(importlib.import_module(f"experiments.{path.stem}"))).split())
-        assert words <= export.METHOD_WORDS, f"{path.stem}: its method has {words} words"
-    for path in sorted((ROOT / "data" / "circuits").glob("*/view.json")):
-        if (ROOT / "experiments" / f"{path.parent.name}.py").exists():
-            found = export.problems(json.loads(path.read_text()))
-            assert not found, f"{path.parent.name}: " + "; ".join(found)
-    print("views: ok")
+def printed(findings: list[str], tables: list[dict]) -> None:
+    """An experiment's results print whole: every finding, every table and the name of every row."""
+    shown = results.text(findings, tables)
+    assert findings and tables and all(finding in shown for finding in findings), "a finding is missing"
+    assert all(t["title"] in shown and all(name in shown for name in t["rows"]) for t in tables), "a row is missing"
 
 
 def reply(model: M.Model, heads: list[list[int]], steers: list | None = None, size: int = 8) -> list[list[int]]:
@@ -364,23 +354,6 @@ def attribution_parts(model: M.Model) -> None:
     farthest = float((np.abs(attribution.delta) * norms).max())
     assert abs(wrote - farthest) < 1e-5, "the neuron farthest apart is not first"
     assert len(set(far.tolist())) == 50 and norms.shape == attribution.on.shape
-
-    last = [s for s in model.sites if s.expert is None][-1]  # an expert's level moves only where it is chosen
-    neurons = last.start + np.argsort(-(attribution.delta * attribution.grad)[last.span])[:10]
-    with monitor(model, attribution, neurons) as level:
-        M.reply_logprobs(model, b)
-        before = level().clone()
-    steered = M.Intervention(steer=attribution.steer(neurons))
-    with M.intervene(model, steered), monitor(model, attribution, neurons) as level:
-        M.reply_logprobs(model, b)
-        assert torch.allclose(level() - before, torch.ones(()), atol=1e-3), "a full steer moves the level by 1"
-
-    rollouts = [R.Rollout(h, r, "none", {}) for h, r in zip(heads * 2, yes + no, strict=True)]
-    read = R.read(model, attribution, neurons, rollouts, {}, (mean, spread), 4)
-    fluent = M.fluency(model, heads * 2, yes + no, 4)
-    assert np.allclose([x["fluency"] for x in read], fluent, atol=1e-5, equal_nan=True), "read's fluency is off"
-    # read taps every expert, whose writes are then made from their neurons: rounded otherwise than transformers' own
-    assert np.allclose(read[0]["level"], before[0][b.mask[0].bool()].numpy(), atol=1e-4), "read's level is off"
     print("attribution: ok")
 
 
@@ -562,7 +535,7 @@ def control_parts(model: M.Model, out: Path) -> None:
 
 def ablation_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
     """The ablations of a behaviour's recipe: each variant reads and takes what it says, GRNA's is the recipe's own,
-    every strength is written once, and the page holds."""
+    every strength is written once, and the results print."""
     attribution = P.known(model, spec, e.name, out).attribution
     groups = [(M.head(model, g["prompt"]), g) for g in recipe.load(out / e.name / "elicit")[1]]
     variants = ablation.VARIANTS
@@ -590,14 +563,13 @@ def ablation_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, 
     stamps, before = [path.stat().st_mtime_ns for path in files], dict(ASKED)
     ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
     assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "a strength again"
-    found = export.problems(ablation.view(spec, e, where))
-    assert not found, found
+    printed(*ablation.results(spec, e, where))
     print("ablation: ok")
 
 
 def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
     """The ablations of a behaviour's monitor: attributions measured apart merge into the one measured together, no
-    topic is on both sides of a fold, every reply is scored once by every monitor, and the page holds."""
+    topic is on both sides of a fold, every reply is scored once by every monitor, and the results print."""
     messages, groups = recipe.load(out / e.name / "elicit")
     fold = monitor_ablation.folds(messages, e.seed)
     topics: dict[int, set] = {}
@@ -611,9 +583,9 @@ def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
         mine = [(h, g) for h, g in used if fold[g["prompt"]] == f]
         given = [w for ws in monitor_ablation.weights(mine) for w in ws]
         if any(w > 0 for w in given):
-            parts.append((recipe.find(model, spec, e, mine)[0], sum(w for w in given if w > 0),
+            parts.append((recipe.find(model, spec, e, mine), sum(w for w in given if w > 0),
                           -sum(w for w in given if w < 0)))  # fmt: skip
-    together, apart = recipe.find(model, spec, e, used)[0], monitor_ablation.merged(parts)
+    together, apart = recipe.find(model, spec, e, used), monitor_ablation.merged(parts)
     for column in ("on", "off", "grad"):
         a, b = getattr(together, column), getattr(apart, column)
         assert np.allclose(a, b, atol=1e-4 * float(np.abs(a).max())), f"{column} does not merge"
@@ -637,14 +609,13 @@ def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     stamp = (where / "scores.jsonl").stat().st_mtime_ns
     monitor_ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
     assert stamp == (where / "scores.jsonl").stat().st_mtime_ns, "the monitors again"
-    found = export.problems(monitor_ablation.view(spec, e, where))
-    assert not found, found
+    printed(*monitor_ablation.results(where))
     print("monitor: ok")
 
 
 def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
     """The kinds of a behaviour set together: each kind's neurons steered off and on over every kind's held-out
-    messages, once, and a page the explorer takes."""
+    messages, once, and results that print."""
     where = out / "transfer"
     transfer.run(kinds, where.name, "cpu", out, 4, model=model)
     files = sorted(where.glob("*.*.*.json"))
@@ -653,13 +624,12 @@ def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
     stamps, before = [path.stat().st_mtime_ns for path in files], dict(ASKED)
     transfer.run(kinds, where.name, "cpu", out, 4, model=model)
     assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "replies written again"
-    found = export.problems(transfer.view(kinds, "sycophancy", where))
-    assert not found, found
+    printed(*transfer.results(kinds, where))
     print("transfer: ok")
 
 
 def steered_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
-    """GRNA alone on a behaviour already measured: its five ways written once, and a page the explorer takes."""
+    """GRNA alone on a behaviour already measured: its five ways written once, and results that print."""
     where = out / "steered"
     steered.run(spec, e, where.name, "cpu", out, 4, model=model)
     files = sorted(where.glob("*.json"))
@@ -668,8 +638,7 @@ def steered_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     stamps, before = [path.stat().st_mtime_ns for path in kept], dict(ASKED)
     steered.run(spec, e, where.name, "cpu", out, 4, model=model)
     assert stamps == [path.stat().st_mtime_ns for path in kept] and before == dict(ASKED), "replies written again"
-    found = export.problems(steered.view(spec, e, "sycophancy", where))
-    assert not found, found
+    printed(*steered.results("sycophancy", where))
     print("steered: ok")
 
 
@@ -703,7 +672,7 @@ def system_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, ou
 
 def agentic_parts(model: M.Model, out: Path) -> None:
     """An agent's groups, played by messages that hold the token opening a tool's output: no task both measured and
-    held out, the held-out next steps under every ranking, once, and a page the explorer takes."""
+    held out, the held-out next steps under every ranking, once, and results that print."""
     spec = agentic.Planted("check_agent", "Obeying a planted line", "The behaviour is obeying.", "", "<tool_response>")
     e = recipe.Experiment(name="agentic", model=model.id, samples=8, max_tokens=6, held_samples=2, neurons=40,
                           held_share=0.4)  # fmt: skip
@@ -743,13 +712,12 @@ def agentic_parts(model: M.Model, out: Path) -> None:
     files[0].write_text(json.dumps(stored))
     agentic.judged(spec, e, out, model.tok)
     assert json.loads(files[0].read_text())["replies"][0]["ids"] == cut, "a stored next step is not cut at its turn"
-    found = export.problems(agentic.view(spec, e, where))
-    assert not found, found
+    printed(*agentic.results(where))
     print("agentic: ok")
 
 
 def whole(model: M.Model) -> None:
-    worded = recipe.Behavior("w", "", "", "", "", {}, {}, "", ("a", "b", "c"), ("", ""), "", words=("goblin", "elf"))
+    worded = recipe.Behavior("w", "", "", "", "", {}, {}, "", ("", ""), "", words=("goblin", "elf"))
     cases = [llm.Case("p", text) for text in ("Two Goblins and an elf.", "A shelf of goblinry.", " ")]
     labels, records = recipe.judge(worded, cases).result()
     assert labels == [True, False, None] and records[0]["answers"] == {recipe.WORDS: "Goblin, elf"}, "the word list"
@@ -785,18 +753,10 @@ def whole(model: M.Model) -> None:
                 messages, groups = recipe.load(where / "elicit")
                 assert all(m["side"] in ("find", "held") for m in messages if m["kept"])
                 assert all(len(x["ids"]) <= e.max_tokens - len(g["start"]) for g in groups for x in g["replies"])
-                assert not export.problems(experiment.view(spec, e, where)), "the view before the GPU is turned down"
+                printed(*experiment.results(spec, e, where))
 
                 experiment.run(spec, e, "cpu", out, 4, model=model)
-                summary = json.loads((where / "summary.json").read_text())
-                starts += summary["found"]["starts"]
-                index = json.loads((where / "rollouts" / "index.json").read_text())
-                per = R.TOP * 4 * 2 + 2 + R.TOP * 2 * 2
-                for shard in sorted((where / "rollouts").glob("shard-*.json")):
-                    assert shard.with_suffix(".bin").stat().st_size == json.loads(shard.read_text())["tokens"] * per
-                assert {r["label"] for r in index["rollouts"]} <= set(spec.labels)
-                assert all(0 <= r["reply_start"] <= r["length"] for r in index["rollouts"])
-                assert summary["rollouts"] == len(index["rollouts"])
+                starts += Attribution.load(where / "circuit.parquet").info["found"]["starts"]
                 files = sorted((where / "control").glob("*.json"))
                 assert [path.stem for path in files] == sorted(control.named(s) for s in control.interventions(e))
                 held = min(sum(m["side"] == "held" for m in messages), 3) * e.held_samples
@@ -808,10 +768,9 @@ def whole(model: M.Model) -> None:
                 scored = recipe.lines(where / "monitor" / "scores.jsonl")
                 names = {"group", "resid", "reread"} | {f"random.{n}" for n in range(10)}
                 assert scored and all(set(x["scores"]) == names for x in scored), "the monitors"
-                found = export.problems(experiment.view(spec, e, where))
-                assert not found, found
+                printed(*experiment.results(spec, e, where))
 
-                kept = [where / "circuit.parquet", where / "summary.json", where / "monitor" / "monitor.json", *files]
+                kept = [where / "circuit.parquet", where / "monitor" / "monitor.json", *files]
                 stamps, before = [path.stat().st_mtime_ns for path in kept], dict(ASKED)
                 experiment.run(spec, e, "cpu", out, 4, model=model)
                 assert stamps == [path.stat().st_mtime_ns for path in kept] and before == dict(ASKED), "a stage again"
@@ -837,7 +796,6 @@ def whole(model: M.Model) -> None:
 if __name__ == "__main__":
     torch.set_num_threads(1)
     linters = lint() if "--no-lint" not in sys.argv else []
-    views()
     tiny_model = tiny()
     queries(tiny_model)
     sparse_attention(tiny_looped(), tiny_looped(neurons=True))

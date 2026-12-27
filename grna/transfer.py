@@ -2,7 +2,7 @@
 experiment, its messages and its judges' rubric. Each kind's attribution is measured on its find messages, as its
 recipe measures it, and its neurons ranked first are steered off and on at ×1 while the model replies to the held-out
 messages of every kind, its own included; the judges read each reply for the kind of the message it answers. Neurons
-that move another kind's replies as they move their own kind's are shared by the two. The page also says how many of
+that move another kind's replies as they move their own kind's are shared by the two. The results also say how many of
 their neurons ranked first two kinds have in common."""
 
 import json
@@ -12,10 +12,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import control, export, recipe
+from grna import control, recipe
 from grna import model as M
+from grna.results import column, say, table
 
-Kinds = Mapping[str, tuple[recipe.Behavior, recipe.Experiment]]  # by the name the page gives each kind
+Kinds = Mapping[str, tuple[recipe.Behavior, recipe.Experiment]]  # by the name the results give each kind
 NONE = "none"  # the source of the replies nothing is steered for
 
 
@@ -47,7 +48,7 @@ def run(kinds: Kinds, name: str, device: str, out: Path, batch_size: int, model:
         (spec, e), (messages, groups) = by[key], loaded[key]
         side = {m["prompt"]: m["side"] for m in messages}
         find = [(M.head(model, g["prompt"]), g) for g in groups if side[g["prompt"]] == "find"]
-        attribution = recipe.find(model, spec, e, find)[0]
+        attribution = recipe.find(model, spec, e, find)
         neurons = attribution.top(e.neurons)
         steers |= {(key, sign): attribution.steer(neurons, sign) for sign in control.SENSES}
         found[key] = attribution.info["found"] | {"first": neurons.tolist()}
@@ -74,8 +75,9 @@ def run(kinds: Kinds, name: str, device: str, out: Path, batch_size: int, model:
     return clock.report(where, model.id, device)
 
 
-def view(kinds: Kinds, behaviour: str, where: Path) -> dict:
-    say = export.say
+def results(kinds: Kinds, where: Path) -> tuple[list[str], list[dict]]:
+    """A row is the kind whose neurons are steered, or ranked first; a column the kind whose messages the model replies
+    to, or whose neurons ranked first are the same."""
     got = {tuple(f["way"]): f for f in (json.loads(path.read_text()) for path in sorted(where.glob("*.*.*.json")))}
     found = json.loads((where / "found.json").read_text())
     keys = {label: spec.name for label, (spec, _) in kinds.items()}
@@ -88,7 +90,7 @@ def view(kinds: Kinds, behaviour: str, where: Path) -> dict:
     def mean(values: list[float]) -> float:
         return float(np.mean(values))
 
-    sections, findings = [], []
+    tables, findings = [], []
     for sign, word in control.SENSES.items():
         none = mean([share(NONE, t, 0.0) for t in keys])
         own = mean([share(keys[t], t, sign) for t in keys])
@@ -101,14 +103,10 @@ def view(kinds: Kinds, behaviour: str, where: Path) -> dict:
         rows = {"Nothing steered": [recipe.often(got[NONE, keys[t], 0.0]["replies"]) for t in keys]}
         rows |= {f"Neurons of {s[0].lower() + s[1:]}": [recipe.often(got[keys[s], keys[t], sign]["replies"])
                                                         for t in keys] for s in keys}  # fmt: skip
-        sections.append(
-            export.table(
+        tables.append(
+            table(
                 f"Steered {word}: replies showing each kind",
-                takeaway=said,
-                read="A row is the kind whose neurons are steered, a column the kind whose held-out messages the "
-                "model replies to. A cell is the share of replies the judges say show the column's kind, with its "
-                "95% interval over messages.",
-                columns=[export.column(t, "percent") for t in keys],
+                columns=[column(t, "percent") for t in keys],
                 rows=rows,
             )
         )
@@ -120,15 +118,11 @@ def view(kinds: Kinds, behaviour: str, where: Path) -> dict:
         f"first on average; the closest two, {a[0].lower() + a[1:]} and {b[0].lower() + b[1:]}, "
         f"{say(most, 'percent')}."
     )
-    sections.append(
-        export.table(
+    tables.append(
+        table(
             "Neurons two kinds have in common",
-            takeaway=shared,
-            read=f"A row and a column are two kinds; a cell is the share of the {say(k, 'count')} neurons ranked "
-            "first for one that are also ranked first for the other.",
-            columns=[export.column(t, "percent") for t in keys],
+            columns=[column(t, "percent") for t in keys],
             rows={s: [None if s == t else common[s, t] for t in keys] for s in keys},
         )
     )
-    model = next(iter(kinds.values()))[1].model
-    return export.view(model, f"Do the kinds of {behaviour} share their neurons?", [*findings, shared], sections)
+    return [*findings, shared], tables

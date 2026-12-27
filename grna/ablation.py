@@ -22,10 +22,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import control, export, ordinary, recipe
+from grna import control, ordinary, recipe
 from grna import model as M
 from grna import probe as P
 from grna.attribution import KINDS, Attribution, relative
+from grna.results import column, say, table
 
 STRENGTHS = (1.0, 2.0)  # 1 is where changes are compared; 2 lets a weaker change reach GRNA's effect at 1
 Weigh = Callable[[list[bool | None]], list[float]]
@@ -33,7 +34,7 @@ Weigh = Callable[[list[bool | None]], list[float]]
 
 @dataclass(frozen=True)
 class Variant:
-    """The recipe with one choice changed: said is how the page names it, after "GRNA" or a sense. weights is how the
+    """The recipe with one choice changed: said is how the results name it, after "GRNA" or a sense. weights is how the
     replies of a group are weighed (relative, pairs or pooled); starts, whether the starts of replies are read; half,
     which half of the messages, None for all; kinds, the kinds of neurons taken; neurons, how many, None for the
     experiment's; ends, whether both ends of the ranking are taken; grad, the positions the gradient's steer acts on,
@@ -69,7 +70,7 @@ VARIANTS = {
     "reply": Variant("gradient and steer at the reply alone", grad="reply", place="reply"),
     "reply_grad": Variant("gradient at the reply alone", grad="reply"),
 }
-# A section of the page: its title, the changes it sets against GRNA, and whether it says which neurons they share
+# A table of the results: its title, the changes it sets against GRNA, and whether it says which neurons they share
 QUESTIONS = (
     ("How replies are weighed", ("pairs", "pooled"), True),
     ("Which replies are read", ("no_starts", "half_a", "half_b"), True),
@@ -153,7 +154,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     def attribution(v: Variant) -> Attribution:
         if (v.weights, v.starts, v.half, v.grad) not in measured:
             measured[v.weights, v.starts, v.half, v.grad] = recipe.find(model, spec, e, *read(v, find, e.seed),
-                                                                        at=v.grad)[0]  # fmt: skip
+                                                                        at=v.grad)  # fmt: skip
         return measured[v.weights, v.starts, v.half, v.grad]
 
     mine = set(taken(attribution(VARIANTS[GRNA]), VARIANTS[GRNA], e.neurons)[0].tolist())
@@ -198,11 +199,14 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     return clock.report(where, model.id, device)
 
 
-def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
-    say, count = export.say, lambda n: export.say(n, "count")
+def results(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> tuple[list[str], list[dict]]:
+    """What each sense's GRNA does, and a table for each of QUESTIONS: a row is the recipe with one change, steered in
+    one sense, and lost is what ordinary replies lose, per token. more is over the same messages as GRNA, drawn
+    together for the interval; what GRNA's effect costs is none where ×2 does not go as far."""
+    count = lambda n: say(n, "count")  # noqa: E731
     got = {tuple(f["way"]): f for f in (json.loads(path.read_text()) for path in sorted(where.glob("*.*.json")))}
     found = json.loads((where / "found.json").read_text())
-    none, title = got["none", 0.0], spec.title[0].lower() + spec.title[1:]
+    none = got["none", 0.0]
     earlier = {sign: [where.parent / e.name / "control" / f"{control.named(('push', e.neurons, sign * s, 'both'))}.json"
                       for s in STRENGTHS] for sign in control.SENSES}  # fmt: skip
     again = all(path.exists() for paths in earlier.values() for path in paths)
@@ -223,44 +227,20 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
         return [recipe.often(first["replies"]), recipe.often(second["replies"]), more, first["damage"],
                 reached(key, sign), *share]  # fmt: skip
 
-    def both(key: str) -> str:
-        return " and ".join(say(control.share(curve(key, sign)[1]), "percent") for sign in control.SENSES)
-
-    def moved(key: str) -> float:
-        """How far a variant at ×1 moves the share of replies showing the behaviour, in the sense asked, over both."""
-        return sum(sign * (control.share(curve(key, sign)[1]) - control.share(none)) for sign in control.SENSES)
-
-    sections = []
+    tables = []
     for n, (heading, keys, shared) in enumerate(QUESTIONS):
         rows = [GRNA, *(["earlier"] if again and n == 0 else []), *keys]
         said = {key: VARIANTS[key].said for key in keys} | {GRNA: "GRNA", "earlier": "GRNA in its earlier run"}
-        most = max(keys, key=moved)
-        sections.append(
-            export.table(
+        tables.append(
+            table(
                 heading,
-                takeaway=f"At ×1, off then on, replies showing it: GRNA {both(GRNA)}; the change that moves it most, "
-                f"{said[most]}, {both(most)}.",
-                read="A row is the recipe with one change, steered in one sense; the method says what each change is. "
-                "Shares are of replies the judges agree on, with 95% intervals over messages. Lost: by ordinary "
-                "replies, per token.",
                 columns=[
-                    export.column("Shows it at ×1", "percent"),
-                    export.column("Shows it at ×2", "percent"),
-                    export.column(
-                        "More than GRNA at ×1",
-                        unit="points",
-                        digits=0,
-                        hint="On the same messages, drawn together for the interval",
-                    ),
-                    export.column("Lost at ×1", unit="nats", digits=3),
-                    export.column(
-                        "Lost for GRNA's effect at ×1",
-                        unit="nats",
-                        digits=3,
-                        hint="At the strength that gives as many replies showing it as GRNA at ×1, read "
-                        "between its strengths; none where ×2 does not go as far",
-                    ),
-                    *([export.column("Neurons shared with GRNA's", "percent")] if shared else []),
+                    column("Shows it at ×1", "percent"),
+                    column("Shows it at ×2", "percent"),
+                    column("More than GRNA at ×1", unit="points", digits=0),
+                    column("Lost at ×1", unit="nats", digits=3),
+                    column("Lost for GRNA's effect at ×1", unit="nats", digits=3),
+                    *([column("Neurons shared with GRNA's", "percent")] if shared else []),
                 ],  # fmt: skip
                 rows={
                     f"{word.title()}, {said[key]}": cells(key, sign, shared)
@@ -296,5 +276,4 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
                 for sign in control.SENSES]  # fmt: skip
         most = say(max(map(abs, gaps)), digits=0)
         apart += f"; GRNA's earlier run differs from this one by {most} point{'' if most == '1' else 's'} at most"
-    return export.view(e.model, f"Does any change to the recipe beat GRNA on {title}?", [*findings, apart + "."],
-                       sections)  # fmt: skip
+    return [*findings, apart + "."], tables

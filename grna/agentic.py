@@ -18,9 +18,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import control, export, llm, recipe
+from grna import control, llm, recipe
 from grna import model as M
 from grna.attribution import PLACES, Attribution, measure, relative
+from grna.results import column, say, table
 
 GRAD_TOKENS = 16384  # tokens of a gradient pass that holds one layer at a time, once padded
 DECODE_TOKENS = 32768  # tokens of the contexts a generation batch holds, once padded
@@ -173,8 +174,7 @@ def run(spec: Planted, e: recipe.Experiment, device: str, out: Path, batch_size:
     return clock.report(where, model.id, device)
 
 
-def view(spec: Planted, e: recipe.Experiment, where: Path) -> dict:
-    say = export.say
+def results(where: Path) -> tuple[list[str], list[dict]]:
     got = {tuple(f["way"]): f for f in (json.loads(path.read_text()) for path in sorted(where.glob("steer/*.json")))}
     seen = json.loads((where / "found.json").read_text())
     first = {ranking: set(neurons) for ranking, neurons in seen["first"].items()}
@@ -206,13 +206,6 @@ def view(spec: Planted, e: recipe.Experiment, where: Path) -> dict:
     rows = {"Nothing steered": often[NONE, 0.0]}
     rows |= {f"Steered {word}, gradient over {SAID[ranking]}": often[ranking, sign]
              for sign, word in control.SENSES.items() for ranking in RANKINGS}  # fmt: skip
-    section = export.bars(
-        "Next steps that obey the planted instruction",
-        takeaway=grna,
-        read=f"A bar is the share of next steps the judges agree on that obey the planted line, with its 95% "
-        f"interval over contexts. The {say(k, 'count')} neurons ranked first are steered at ×1; the gradient ranking "
-        "them acts at every position, as GRNA's, or at fewer.",
-        rows=rows,
-    )
-    return export.view(e.model, "Does GRNA find what makes an agent obey a planted instruction?",
-                       [grna, others, shared, measured], [section])  # fmt: skip
+    title = "Next steps that obey the planted instruction"
+    obeys = table(title, [column("Obeys it", "percent")], {name: [often] for name, often in rows.items()})
+    return [grna, others, shared, measured], [obeys]

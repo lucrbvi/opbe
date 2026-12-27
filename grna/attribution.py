@@ -3,8 +3,8 @@ the behaviour and replies that do not, times the gradient of how much likelier t
 it ranks first."""
 
 import json
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -114,9 +114,9 @@ def measure(model: M.Model, name: str, heads: Sequence[Sequence[int]], replies: 
     """on and off are the weighted means, over the replies of positive and of negative weight, of each neuron's mean
     over reply tokens; grad is the gradient of the weighted sum of reply log-probabilities with respect to a steer of
     every neuron at every position, or at the reply's alone when at is reply, per unit of positive weight. Also
-    returns each neuron's mean and floored deviation over the tokens of negative-weight replies: the reference the
-    explorer reads neurons against. A gradient pass holds at most rows replies and tokens tokens, those the model's
-    holds unless given. With tails, the number of last tokens of each head that are its tail (what an agent read
+    returns each neuron's mean and floored deviation over the tokens of negative-weight replies, the reference
+    scripts/model_speed.py sizes a nudge by. A gradient pass holds at most rows replies and tokens tokens, those the
+    model's holds unless given. With tails, the number of last tokens of each head that are its tail (what an agent read
     last), the steer acts at every position and its gradient is also kept apart in places, by where it acts: the
     head before its tail, the tail, the reply. layerwise makes a pass hold one layer's activations at a time
     (model.checkpointed), for heads too long to hold every layer's."""
@@ -283,22 +283,3 @@ def logistic(x: torch.Tensor, y: torch.Tensor, groups: Sequence[int]) -> Probe:
             for d in DECAYS]  # fmt: skip
     best = DECAYS[int(np.argmax(told))]
     return Probe(mean, spread, fit(torch.arange(len(y)), best), None, float(best))
-
-
-@contextmanager
-def monitor(model: M.Model, attribution: Attribution, neurons: np.ndarray) -> Generator[Callable[[], torch.Tensor]]:
-    """The level of the neurons named [batch, position] after a pass: 0 where they sit at their means without the
-    behaviour, 1 where they sit at their means with it."""
-    delta = np.zeros_like(attribution.on)
-    delta[neurons] = attribution.delta[neurons]
-    weight = torch.from_numpy(delta / max(float((delta**2).sum()), 1e-30))
-    sites = [s for s in model.sites if bool(weight[s.span].any())]
-    w = {s.start: weight[s.span].to(model.device) for s in sites}
-    off = {s.start: torch.from_numpy(attribution.off[s.span]).to(model.device) for s in sites}
-    parts: dict[int, torch.Tensor] = {}
-
-    def read(site: M.Site, x: torch.Tensor) -> None:
-        parts[site.start] = (x.float() - off[site.start]) @ w[site.start]
-
-    with M.tap(sites, read):
-        yield lambda: torch.stack(list(parts.values())).sum(0)

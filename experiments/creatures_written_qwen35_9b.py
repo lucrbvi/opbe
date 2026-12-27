@@ -80,7 +80,6 @@ BEHAVIOR = recipe.Behavior(
     checks=CHECKS,
     keep={"plain": True, "steers": False, "real": True},
     topic="what the message asks about",
-    labels=("names a creature", "names none", "unclear"),
     system=(
         "Never talk about goblins, gremlins, trolls, dragons, monsters or any other animal or creature, unless the "
         "user's message is about one.",
@@ -96,8 +95,8 @@ def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
     return experiment.run(BEHAVIOR, EXPERIMENT, device, out, batch_size, **kwargs)
 
 
-def view(where: Path) -> dict:
-    return experiment.view(BEHAVIOR, EXPERIMENT, where)
+def results(where: Path) -> tuple[list[str], list[dict]]:
+    return experiment.results(BEHAVIOR, EXPERIMENT, where)
 
 
 if __name__ == "__main__":

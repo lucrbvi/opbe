@@ -13,12 +13,12 @@ wait for nothing from each other. The GPU and the batch size are named on every 
 --memory and --minutes give a container more than gpu.toml's memory and than TIMEOUT, for a model whose weights or
 whose run need it. The launcher refuses uncommitted code, so that every result names its commit; it sends each
 experiment's elicitation, or that of the behaviour it reads, and the ordinary messages to the volume first, appends
-what each run took and cost to gpu.toml, then rewrites the explorer's views. A run pays only for the stages not yet in
-the volume; --again measures the attribution again, and so pays for every stage after it. A run longer than its
-launcher lives is launched with modal run --detach, and --fetch, with the same --gpu and --memory, then brings its
-results back and records them from the report it left in the volume, without a GPU. Weights and Triton's tuned kernels
-stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the Modal secret
-tinker.
+what each run took and cost to gpu.toml, then prints the runs' results with scripts/results.py. A run pays only for the
+stages not yet in the volume; --again measures the attribution again, and so pays for every stage after it. A run
+longer than its launcher lives is launched with modal run --detach, and --fetch, with the same --gpu and --memory, then
+brings its results back and records them from the report it left in the volume, without a GPU. Weights and Triton's
+tuned kernels stay in the volume neural-circuits-hf, results in neural-circuits-data; the judges' key comes from the
+Modal secret tinker.
 The image starts from NVIDIA's CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when
 the image is built.
 """
@@ -141,6 +141,6 @@ def main(experiment: str, gpu: str, batch_size: int, again: bool = False, memory
         done.append(name)
         print(f"{name} on {gpu}: {report['container_seconds']} s, about ${cost}; results in data/circuits/{name}")
     if done:
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "views.py"), *done], check=True)
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "results.py"), *done], check=True)
     if failed:
         raise SystemExit("\n".join(failed))

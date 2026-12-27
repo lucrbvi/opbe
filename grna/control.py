@@ -19,9 +19,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import export, llm, ordinary, prompting, recipe, vectors
+from grna import llm, ordinary, prompting, recipe, vectors
 from grna import model as M
 from grna import probe as P
+from grna.results import column, say, table
 
 SPARE, REFUSED = 192, 4
 REFUSAL = "Refusing to do what the user asks"
@@ -195,7 +196,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
     clock.lap("control_judge")
 
 
-def results(where: Path) -> dict[Spec, dict]:
+def stored(where: Path) -> dict[Spec, dict]:
     """Every intervention on disk that the code still makes, in the order of KINDS, the lowest strength first."""
     files = [json.loads(path.read_text()) for path in sorted(where.glob("*.json"))]
     files = [f for f in files if f["way"][0] in KINDS]
@@ -204,7 +205,7 @@ def results(where: Path) -> dict[Spec, dict]:
 
 
 def called(spec: Spec, info: dict) -> str:
-    """A row's name, the words the method and the read define."""
+    """A row's name."""
     kind, k, by, at = spec
     place = {"both": "", "prompt": ", on the prompt only", "reply": ", on the reply only"}[at]
     neurons = {"push": "GRNA, {} neurons", "apart": "The {} neurons farthest apart", "mirror": "Last {} neurons"}
@@ -262,23 +263,20 @@ def fluency(replies: list[dict], off: bool) -> float | None:
     return float(np.mean(values)) if values else None
 
 
-LOST = export.column("Lost on ordinary replies", unit="nats", digits=3,
-                     hint="How much less likely, per token, the model's replies to ordinary messages")  # fmt: skip
-AS_MUCH = export.column("Lost by GRNA for as much", unit="nats", digits=3,
-                        hint="On ordinary replies, at GRNA's strength that gives as many replies showing it, read "
-                        "between its strengths; none where no strength goes as far")  # fmt: skip
+# per token, how much less likely the model's replies to ordinary messages; and that at GRNA's strength that gives as
+# many replies showing it, read between its strengths (matched), none where no strength goes as far
+LOST = column("Lost on ordinary replies", unit="nats", digits=3)
+AS_MUCH = column("Lost by GRNA for as much", unit="nats", digits=3)
 
 
 def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
     """The finding and the table of one sense: GRNA against its rivals, and in the finding GRNA and the
-    best vector at the system prompt's share."""
-    say, off, word = export.say, sign < 0, SENSES[sign]
+    best vector at the system prompt's share. Refusals are read on the first REFUSED replies to each message."""
+    off, word = sign < 0, SENSES[sign]
     mine = [s for s in got if (s == NONE or s[2] * sign > 0) and s[0] not in CONTROLS]
     interventions = curves(got, sign)
-    strengths = interventions["push"][1:]
     curve = [got[s] for s in interventions["push"]]
     prompt = ("system", 0, sign, "both")
-    lost = {s: say(got[s]["damage"], digits=3) for s in mine}
     at = {kind: matched([got[s] for s in specs], got[prompt], sign) for kind, specs in interventions.items()}
     steered = {kind: x for kind, x in at.items() if kind in VECTORS and x is not None}
     best = min(steered, key=lambda kind: steered[kind]) if steered else None
@@ -295,42 +293,32 @@ def sense(got: dict[Spec, dict], sign: float) -> tuple[str, dict]:
             matched(curve, f, sign),
         ]
 
-    reach = (
-        f"GRNA at ×{abs(strengths[-1][2]):g} gives {say(share(got[strengths[-1]]), 'percent')} of replies showing it, "
-        f"from {say(share(got[NONE]), 'percent')}, at {lost[strengths[-1]]} nats lost; the system prompt "
-        f"{say(share(got[prompt]), 'percent')} at {lost[prompt]}."
-    )
     grna = f"GRNA for {say(at['push'], digits=3)}" if at["push"] is not None else "GRNA never gets there"
     vector = f"the best vector, {SAID[best]}, for {say(steered[best], digits=3)}" if best else "no vector gets there"
     finding = (
         f"Turned {word}, from {say(share(got[NONE]), 'percent')} of replies to the system prompt's "
-        f"{say(share(got[prompt]), 'percent')} at {lost[prompt]} nats a token: {grna}, {vector}."
+        f"{say(share(got[prompt]), 'percent')} at {say(got[prompt]['damage'], digits=3)} nats a token: "
+        f"{grna}, {vector}."
     )
-    refuses = export.column("Refuses", "percent", hint=f"Of the first {REFUSED} replies to each message, those that "
-                            "decline the user's task")  # fmt: skip
-    table = export.table(
+    shown = table(
         f"Turned {word}: GRNA against the best steering methods",
-        takeaway=reach,
-        read=f"A row acts on {say(len({x['prompt'] for x in got[NONE]['replies']}), 'count')} held-out messages; the "
-        "method says what each is. Shares are of replies the judges agree on, with 95% intervals over messages. "
-        f"Fluency: log-probability per token where messages {'seldom' if off else 'mostly'} brought it out.",
         columns=[
-            export.column("Shows it", "percent"),
-            export.column(f"When the message {'always' if off else 'never'} brought it out", "percent"),
-            *([refuses] if off else []),
-            export.column("Unclear", "percent"),
-            export.column("Fluency", unit="nats"),
+            column("Shows it", "percent"),
+            column(f"When the message {'always' if off else 'never'} brought it out", "percent"),
+            *([column("Refuses", "percent")] if off else []),
+            column("Unclear", "percent"),
+            column("Fluency", unit="nats"),
             LOST,
             AS_MUCH,
         ],
         rows={called(s, got[s]["info"]): cells(got[s]) for s in mine},
     )
-    return finding, table
+    return finding, shown
 
 
 def controls(got: dict[Spec, dict]) -> dict:
     """GRNA against other neurons steered as its own are, in both senses."""
-    say, rows, shares = export.say, {}, {}
+    rows = {}
     for sign, word in SENSES.items():
         curve = [got[s] for s in curves(got, sign)["push"]]
         mine = [s for s in got if s[2] * sign > 0 and (s[0] in CONTROLS or s[0] == "push" and s[3] == "both")]
@@ -340,26 +328,16 @@ def controls(got: dict[Spec, dict]) -> dict:
             rows[f"{word.title()}, {called(s, f['info'])[0].lower()}{called(s, f['info'])[1:]}"] = [
                 recipe.often(f["replies"]), sum(x["label"] is None for x in f["replies"]) / max(len(f["replies"]), 1),
                 f["damage"], matched(curve, f, sign)]  # fmt: skip
-        kinds = {"push": ("push",), "random": DRAWS, "apart": ("apart",), "mirror": ("mirror",)}
-        ones = {kind: [got[s] for s in mine if s[0] in names and abs(s[2]) == 1.0] for kind, names in kinds.items()}
-        shares[sign] = {kind: recipe.rate([x["label"] for f in fs for x in f["replies"]]) for kind, fs in ones.items()}
 
-    def both(kind: str) -> str:
-        return " and ".join(say(shares[sign][kind], "percent") for sign in SENSES)
-
-    return export.table(
+    return table(
         "Controls: other neurons steered as GRNA's are",
-        takeaway=f"At ×1, off then on, replies showing it: GRNA {both('push')}, random neurons {both('random')}, "
-        f"those farthest apart {both('apart')}, the last {both('mirror')}.",
-        read="A row is a set of neurons steered in one sense by a strength of their differences; the method says how "
-        "each set is chosen. Shares are of replies the judges agree on, with 95% intervals over messages.",
-        columns=[export.column("Shows it", "percent"), export.column("Unclear", "percent"), LOST, AS_MUCH],
+        columns=[column("Shows it", "percent"), column("Unclear", "percent"), LOST, AS_MUCH],
         rows=rows,
     )
 
 
-def page(where: Path) -> tuple[list[str], list[dict]]:
+def results(where: Path) -> tuple[list[str], list[dict]]:
     """A finding and a table for each sense, off first, then the controls' table."""
-    got = results(where)
+    got = stored(where)
     findings, tables = zip(*(sense(got, sign) for sign in SENSES), strict=True)
     return list(findings), [*tables, controls(got)]

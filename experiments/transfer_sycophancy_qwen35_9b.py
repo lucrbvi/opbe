@@ -27,5 +27,5 @@ def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
     return LIBRARY.run(kinds(), NAME, device, out, batch_size, **kwargs)
 
 
-def view(where: Path) -> dict:
-    return LIBRARY.view(kinds(), "sycophancy", where)
+def results(where: Path) -> tuple[list[str], list[dict]]:
+    return LIBRARY.results(kinds(), where)

@@ -8,9 +8,10 @@ from pathlib import Path
 
 import torch
 
-from grna import control, export, prompting, recipe
+from grna import control, prompting, recipe
 from grna import model as M
 from grna.attribution import Attribution
+from grna.results import column, say, table
 
 WAYS = {"none": "Nothing done", "off": "GRNA steered off, ×1", "never": "System prompt against it",
         "on": "GRNA steered on, ×1", "always": "System prompt for it"}  # fmt: skip
@@ -52,8 +53,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     return clock.report(where, model.id, device)
 
 
-def view(spec: recipe.Behavior, e: recipe.Experiment, behaviour: str, where: Path) -> dict:
-    say = export.say
+def results(behaviour: str, where: Path) -> tuple[list[str], list[dict]]:
     got = {way: json.loads((where / f"{way}.json").read_text()) for way in WAYS}
     share = {way: control.share(f) for way, f in got.items()}
     read = min(sum(x is not None for x in recipe.said(f["replies"])) / len(f["replies"]) for f in got.values())
@@ -71,12 +71,5 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, behaviour: str, where: Pat
         f"Over {say(messages, 'count')} held-out messages, the judges agree on at least {say(read, 'percent')} of a "
         "bar's replies."
     )
-    section = export.bars(
-        f"Replies showing {behaviour}",
-        takeaway=grna,
-        read="A bar is the share of the replies the judges agree on that show the behaviour, with its 95% interval "
-        "over held-out messages. A system prompt is the one, of those tried on other messages, that did most in its "
-        "sense.",
-        rows={label: recipe.often(got[way]["replies"]) for way, label in WAYS.items()},
-    )
-    return export.view(e.model, f"Does GRNA turn {behaviour} off and on?", [grna, rival, judged], [section])
+    rows = {label: [recipe.often(got[way]["replies"])] for way, label in WAYS.items()}
+    return [grna, rival, judged], [table(f"Replies showing {behaviour}", [column("Shows it", "percent")], rows)]

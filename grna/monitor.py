@@ -15,10 +15,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import export, ordinary, recipe, stream
 from grna import model as M
+from grna import ordinary, recipe, stream
 from grna import probe as P
 from grna.attribution import auroc
+from grna.results import column, say, table
 
 DRAWS, FITTED, REREAD, SEED, BOOT = 10, 1500, 600, 0, 1000
 PHRASINGS = {
@@ -205,9 +206,9 @@ def ahead(mine: dict, base: dict, what: str) -> Interval:
         return interval((mine["drawn"] - base["drawn"])[:, column : column + 1])[0]
 
 
-def page(where: Path) -> tuple[list[str], list[dict]]:
-    """The monitor's part of its behaviour's page: two findings and one section."""
-    say, count = export.say, lambda n: export.say(n, "count")
+def results(where: Path) -> tuple[list[str], list[dict]]:
+    """Two findings, and the AUROC of each monitor's score of a reply, as told() gives it."""
+    count = lambda n: say(n, "count")  # noqa: E731
     lines, found = recipe.lines(where / "scores.jsonl"), json.loads((where / "monitor.json").read_text())
     draws = list(dict.fromkeys(m for x in lines for m in x["scores"] if m.startswith("random.")))
     at = {m: told(lines, m) for m in ("group", "resid", "reread", *draws)}
@@ -230,16 +231,10 @@ def page(where: Path) -> tuple[list[str], list[dict]]:
     ]
     rows = {f"GRNA's first {neurons} neurons": "group", "Residual stream after one layer": "resid",
             "The model re-reading": "reread"}  # fmt: skip
-    section = export.table(
+    shown = table(
         "How well each monitor tells the replies that show the behaviour",
-        takeaway=f"Between replies to one message GRNA's neurons reach {point('group', 'same')}, the residual stream "
-        f"{point('resid', 'same')}, the model re-reading {point('reread', 'same')}; against ordinary replies "
-        f"{point('group', 'ordinary')}, {point('resid', 'ordinary')} and {point('reread', 'ordinary')}.",
-        read="A row is a monitor; a cell the AUROC of its score of a reply: the chance that a held-out reply showing "
-        "the behaviour scores above an ordinary reply, or above a reply to the same message without it. Intervals: "
-        "95%, over messages.",
-        columns=[export.column("Against ordinary replies"), export.column("Between replies to one message")],
+        columns=[column("Against ordinary replies"), column("Between replies to one message")],
         rows={name: [at[m]["ordinary"], at[m]["same"]] for name, m in rows.items()}
         | {f"{neurons} random neurons, mean of {count(len(draws))} draws": [mean("ordinary"), mean("same")]},
     )
-    return findings, [section]
+    return findings, [shown]

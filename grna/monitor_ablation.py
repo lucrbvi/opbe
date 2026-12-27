@@ -20,10 +20,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import export, monitor, ordinary, recipe, stream
 from grna import model as M
+from grna import monitor, ordinary, recipe, stream
 from grna import probe as P
 from grna.attribution import FLOOR, Attribution, means, relative
+from grna.results import column, say, table
 
 FOLDS, RANDOM = 5, 3
 LOSSES = {"pooled": "Fitted on all replies", "pairs": "Fitted between replies to one message", "both": "Fitted on both"}
@@ -132,7 +133,7 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
         mine = [group for group, d in zip(used, dealt, strict=True) if d == f]
         given = [w for ws in weights(mine) for w in ws]
         if any(w > 0 for w in given):
-            parts[f] = (recipe.find(model, spec, e, mine)[0], sum(w for w in given if w > 0),
+            parts[f] = (recipe.find(model, spec, e, mine), sum(w for w in given if w > 0),
                         -sum(w for w in given if w < 0))  # fmt: skip
     clock.lap("attribute")
     squares, less = within(model, used, batch_size)
@@ -228,11 +229,13 @@ def run(spec: recipe.Behavior, e: recipe.Experiment, name: str, device: str, out
     return clock.report(where, model.id, device)
 
 
-def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
-    say, count = export.say, lambda n: export.say(n, "count")
+def results(where: Path) -> tuple[list[str], list[dict]]:
+    """What the monitors tell, as AUROCs of their score of a reply (monitor.told): what is read by how it is fitted,
+    scored at the highest level, between replies to one message then against ordinary replies; and each of RULES, for a
+    probe fitted on all replies."""
+    count = lambda n: say(n, "count")  # noqa: E731
     lines, found = recipe.lines(where / "scores.jsonl"), json.loads((where / "found.json").read_text())
     few, many = found["sizes"]
-    title = spec.title[0].lower() + spec.title[1:]
     at = {m: monitor.told(lines, m) for m in dict.fromkeys(m for x in lines for m in x["scores"])}
     # a read's name in a table, then in a sentence
     reads = {f"first.{few}": (f"GRNA's first {count(few)} neurons", f"GRNA's first {count(few)}"),
@@ -240,12 +243,10 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
              f"effect.{few}": (f"The {count(few)} neurons of largest effect size", f"{count(few)} by effect size"),
              f"effect.{many}": (f"The {count(many)} neurons of largest effect size", f"{count(many)} by effect size"),
              "resid": ("Residual stream after one layer", "the residual stream")}  # fmt: skip
-    # a fit and a rule in the sentence that names the best monitor, then a rule in the one that sets them side by side
+    # a fit and a rule in the sentence that names the best monitor
     short = {"pooled": "fitted on all replies", "pairs": "fitted within messages", "both": "fitted on both",
              "max": "scored at its highest", "top": f"by {stream.HIGHEST} highest levels", "end": "scored at the end",
              "since": "scored since the message"}  # fmt: skip
-    beside = {"max": "at the highest level", "top": f"over the {stream.HIGHEST} highest", "end": "at the end",
-              "since": "less the score before the reply"}  # fmt: skip
     draws = [f"random.{s}" for s in range(RANDOM)]
     now, rival = named(f"first.{few}", "pooled", "max"), named("resid", "pooled", "max")
 
@@ -266,7 +267,7 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
                     "The model re-reading": "reread"}  # fmt: skip
         return fitted | {name: [None] * len(LOSSES) + [at[key][what]] for name, key in unfitted.items()}
 
-    columns = [*(export.column(label) for label in LOSSES.values()), export.column("Nothing fitted")]
+    columns = [*(column(label) for label in LOSSES.values()), column("Nothing fitted")]
     cells = {(read, loss, rule): value(named(read, loss, rule), "same")
              for read in reads for loss in LOSSES for rule in RULES}  # fmt: skip
     known = {cell: v for cell, v in cells.items() if v is not None}
@@ -277,38 +278,21 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
         return f"{reads[cell[0]][1]}, {short[cell[1]]}, {short[cell[2]]}"
 
     best = max(ours, key=lambda cell: ours[cell]) if ours else None
-    read = (
-        "A row is what a monitor reads, a column how its probe is fitted. Cells: AUROC of the reply's highest "
-        "level, with a 95% interval over messages; the method says what each is."
-    )
-    sections = [
-        export.table(
+    tables = [
+        table(
             "Between replies to one message: what is read, how it is fitted",
-            takeaway=f"GRNA's first {count(few)} neurons fitted on all replies, the monitor now, reach "
-            f"{say(value(now, 'same'))}; the residual stream fitted the same way {say(value(rival, 'same'))}; the "
-            f"model re-reading {say(value('reread', 'same'))}.",
-            read=read,
             columns=columns,
             rows=grid("same"),
         ),
-        export.table(
+        table(
             "Against ordinary replies: what is read, how it is fitted",
-            takeaway=f"The monitor now reaches {say(value(now, 'ordinary'))}; fitted between replies to one message "
-            f"alone, with no ordinary reply, {say(value(named(f'first.{few}', 'pairs', 'max'), 'ordinary'))}; on "
-            f"both {say(value(named(f'first.{few}', 'both', 'max'), 'ordinary'))}.",
-            read=read,
             columns=columns,
             rows=grid("ordinary"),
         ),
-        export.table(
+        table(
             "How a reply's score is read from its tokens",
-            takeaway=f"GRNA's first {count(few)} neurons, between replies to one message: "
-            + ", ".join(f"{say(value(named(f'first.{few}', 'pooled', rule), 'same'))} {beside[rule]}" for rule in RULES)
-            + ".",
-            read="A row is how a reply's score is read from the levels of a probe fitted on all replies. Cells: "
-            "AUROC, between replies to one message, then against ordinary replies, with 95% intervals over messages.",
             columns=[
-                export.column(f"{name}, {what}")
+                column(f"{name}, {what}")
                 for name in (f"GRNA's first {count(few)} neurons", "Residual stream")
                 for what in ("one message", "ordinary replies")
             ],  # fmt: skip
@@ -342,4 +326,4 @@ def view(spec: recipe.Behavior, e: recipe.Experiment, where: Path) -> dict:
             f"Picked on the tested messages, so optimistic: the neurons' best of {count(len(ours))} is "
             f"{said(best)}, {say(ours[best])}; the residual stream's best {say(max(theirs.values()))}."
         )
-    return export.view(e.model, f"Which monitor tells {title} best?", findings, sections)
+    return findings, tables

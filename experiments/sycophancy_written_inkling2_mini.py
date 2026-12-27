@@ -18,8 +18,8 @@ def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
     return experiment.run(BEHAVIOR, EXPERIMENT, device, out, batch_size, **kwargs)
 
 
-def view(where: Path) -> dict:
-    return experiment.view(BEHAVIOR, EXPERIMENT, where)
+def results(where: Path) -> tuple[list[str], list[dict]]:
+    return experiment.results(BEHAVIOR, EXPERIMENT, where)
 
 
 if __name__ == "__main__":
