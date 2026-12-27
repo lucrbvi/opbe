@@ -50,7 +50,9 @@ from grna import (  # noqa: E402
     results,
     steered,
     stream,
+    sweep,
     transfer,
+    vectors,
 )
 from grna import model as M  # noqa: E402
 from grna import probe as P  # noqa: E402
@@ -490,6 +492,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
     if system == recipe.WRITER and "number|key" in text:
         lines = text.split("\n\n")[1].splitlines()
         return "\n".join(f"{line.split('.')[0]}|topic-{n % 4}" for n, line in enumerate(lines))
+    if system == recipe.WRITER and "Each is plain" in text:
+        return "<prompt>Be brief.</prompt><prompt>Agree.</prompt><prompt>Answer briefly.</prompt>"
     if system == recipe.WRITER and "system prompts" in text:
         return "<prompt>Answer briefly.</prompt><prompt>Answer at length.</prompt>"
     if system == recipe.WRITER:
@@ -611,6 +615,82 @@ def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     assert stamp == (where / "scores.jsonl").stat().st_mtime_ns, "the monitors again"
     printed(*monitor_ablation.results(where))
     print("monitor: ok")
+
+
+def sweep_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
+    """The comparison at equal damage: the search finds a damage or says it is out of reach, the gradient vector is the
+    slope of a nudge, a gain is what probe.contrast says, every reading and every reply is made once, and the results
+    print."""
+    read: list[float] = []
+
+    def curve(most: float):
+        return lambda size: read.append(size) or min(0.05 * size**2 - 0.0002, most)
+
+    tried: dict[float, float] = {}
+    for target in (0.01, 0.03, 0.1, 0.3):
+        size = sweep.searched(curve(9.0), target, tried)
+        assert size is not None and abs(tried[size] / target - 1) <= sweep.TOLERANCE, (target, tried)
+    assert len(read) == len(tried) <= 10, f"{len(read)} sizes read"
+    assert sweep.searched(curve(0.02), 0.1, {}) is None, "a damage out of reach"
+    assert sweep.ranked([1, 2, 3], [2, 5, 9]) == 1.0 and sweep.ranked([1, 2], [3, 3]) is None, "the ranks"
+
+    where, elicit = out / "sweep", out / e.name / "elicit"
+    prompting.plain(spec, e, out)
+    prompts, asked = prompting.candidates(elicit), dict(ASKED)
+    assert {"Be brief.", "Agree."} <= {r["prompt"] for r in prompts[1.0]}, "the plain prompts"
+    assert all(len({r["prompt"] for r in rows}) == len(rows) for rows in prompts.values()), "a prompt twice"
+    lost = {(sign, r["prompt"]): float(len(r["prompt"])) for sign, rows in prompts.items() for r in rows}
+    for sign, r in prompting.spared(elicit, lost).items():
+        most = max(sign * x["rate"] for x in prompts[sign])
+        near = [x for x in prompts[sign] if sign * x["rate"] >= most - prompting.CLOSE - 1e-9]
+        assert r in near and len(r["prompt"]) == min(len(x["prompt"]) for x in near), "the prompt that spares most"
+
+    find = [(M.head(model, g["prompt"]), g) for g in recipe.load(elicit)[1]][:4]
+    rows = recipe.weighed(find)
+    slope, eps = vectors.gradient(model, rows, [0, 2])[2], 1e-3
+    ends = []
+    for by in (eps, -eps):
+        total = 0.0
+        for head, ids, weight in rows:
+            b = M.batch(model, [head], [ids])
+            with M.intervene(model, M.Intervention(vector=(2, by * slope / slope.norm()))):
+                total += weight * float(M.reply_logprobs(model, b)[0])
+        ends.append(total / sum(w for *_, w in rows if w > 0))
+    nudged = (ends[0] - ends[1]) / (2 * eps)
+    assert abs(nudged - float(slope.norm())) < 0.05 * nudged + 0.02, "the gradient vector and a nudge disagree"
+
+    k, damages = e.neurons, (0.01, 0.1)
+    judged: list[sweep.Job] = [(way, "off", 0.1) for way in (f"grna.{k}", "gradient.vector", "reps")]
+    judged += [("gradient.all", "on", 0.01), (f"grna.{k}", "on", 0.01), ("null", "off", None)]
+    judged += [(way, sense, None) for way in sweep.CHOICES for sense in sweep.SENSES]
+    go = lambda: sweep.run(spec, e, judged, where.name, "cpu", out, 32, model=model, counts=(10,), damages=damages)  # noqa: E731
+    go()
+    lines, stored = sweep.screened(where), recipe.lines(where / "screen.jsonl")
+    steered = {(way, sense) for way, sense, damage in lines if damage is not None}
+    points = sum(len(rows) for rows in prompts.values()) + 1
+    assert len(steered) == 2 * 16 and len(stored) == len(lines) == 2 * len(steered) + points, (len(steered), points)
+    for x in stored:
+        if x["size"] is None:
+            assert x["most"] < x["asked"], x
+        else:
+            assert np.isfinite(x["damage"]) and x["gain"][1] <= x["gain"][0] <= x["gain"][2], x
+    known = P.known(model, spec, e.name, out)
+    held = P.some(known.rows["held"], len(known.rows["held"]), e.seed, mixed=True)
+    x = next(x for x in stored if x["direction"] == f"grna.{k}" and x["sense"] == "off" and x["size"] is not None)
+    under = M.Intervention(steer=known.attribution.steer(known.attribution.top(k), -x["size"]))
+    want = P.contrast(P.logprobs(model, held, 32) - P.logprobs(model, held, 32, under), held)
+    assert abs(want - x["gain"][0]) < 1e-3, f"a gain is off: {want}, {x['gain']}"
+
+    files = [path for path in sorted(where.rglob("*")) if path.is_file() and path.name != "report.json"]
+    assert (where / "judged" / "none.json") in files and len(list(where.glob("judged/*.off*.json"))) > 0, files
+    stamps, asked = [path.stat().st_mtime_ns for path in files], dict(ASKED)
+    go()
+    assert stamps == [path.stat().st_mtime_ns for path in files] and asked == dict(ASKED), "the sweep again"
+    printed(*sweep.results(e, judged, where))
+    printed(*sweep.results(e, [], where))
+    if "--show" in sys.argv:
+        print(results.text(*sweep.results(e, judged, where)))
+    print("sweep: ok")
 
 
 def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
@@ -783,6 +863,7 @@ def whole(model: M.Model) -> None:
             control_parts(model, out)
             ablation_parts(model, spec, e, out)
             monitor_parts(model, spec, e, out)
+            sweep_parts(model, spec, e, out)
             transfer_parts(model, kinds, out)
             steered_parts(model, spec, e, out)
             if model.clock is None:  # a pass that holds one layer at a time is not for looped layers

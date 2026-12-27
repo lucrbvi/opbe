@@ -12,7 +12,13 @@ where the difference of means turns the behaviour on, on pairs of replies to the
 behaviour and one not. Added at a factor drawn at each step, w must make the reply that shows the behaviour likelier,
 each log-probability over its length, the former's weighted by how much less likely the model left alone finds it;
 with the part of the stream along w removed where it is positive (its null projection), the reverse. At use, w is
-added at a factor, negative to turn the behaviour off, or its null projection is applied."""
+added at a factor, negative to turn the behaviour off, or its null projection is applied.
+
+The gradient vector (gradient) is what GRNA's gradient is to its neurons: the gradient, with respect to a vector added
+to the stream after a layer at every position, of how much likelier the replies that show the behaviour are than the
+others. Reward-Gradient Steering (Li et al. 2026, arXiv 2612.06690) and Policy Gradient Steering (Poupart et al. 2026,
+arXiv 2607.27574) steer along such a gradient, taken of the reward over scored replies; here the reward is the judges'
+label against its group's rate."""
 
 from collections.abc import Sequence
 
@@ -120,14 +126,42 @@ def reps(model: M.Model, rows: Sequence[P.Row], layer: int, seed: int) -> torch.
     return w.detach().cpu()
 
 
+def gradient(model: M.Model, rows: Sequence[tuple[list[int], list[int], float]],
+             layers: Sequence[int]) -> dict[int, torch.Tensor]:  # fmt: skip
+    """For each of layers, the gradient of the weighted sum of reply log-probabilities that attribution.measure takes,
+    with respect to a vector added to the stream after it at every position, per unit of positive weight. rows are
+    replies as recipe.weighed gives them; the layers' gradients are taken in the same passes, no vector being there."""
+    heads, replies, weights = zip(*rows, strict=True)
+    out = {layer: torch.zeros(model.hidden) for layer in layers}
+    for part, b in M.passes(model, heads, replies, *held(model)):
+        weight = torch.tensor([weights[i] for i in part], device=model.device)
+        added = {layer: torch.zeros(model.hidden, device=model.device, requires_grad=True) for layer in out}
+        hooks = [M.after(model, layer, lambda x, v=v: (x.float() + v).to(x.dtype)) for layer, v in added.items()]
+        try:
+            with torch.enable_grad():
+                (M.reply_logprobs(model, b)[0] * weight).sum().backward()
+        finally:
+            for hook in hooks:
+                hook.remove()
+        for layer, v in added.items():
+            if v.grad is not None:
+                out[layer] += v.grad.cpu()
+    shows = sum(w for w in weights if w > 0)
+    return {layer: g / shows for layer, g in out.items()}
+
+
 def made(model: M.Model, known: P.Known, kinds: set[str], batch_size: int, seed: int) -> dict:
-    """The vectors of the kinds asked: {kind: {sense: (layer, vector)}}, the same RePS vector in both senses."""
+    """The vectors of the kinds asked: {kind: {sense: (layer, vector)}}, the same RePS vector in both senses; of the
+    kind layers, the difference of means at every layer tried: {sense: [(layer, vector), ...]}, the same in both."""
     find, after = known.rows["find"], tuple(range(2, model.n_layers, 4))
     out: dict = {}
     if kinds:
         tune = P.some(find, TUNED, seed + 1, mixed=True)
         fit = [r for r in P.some(find, FITTED, seed) if r.label is not None]
-        out["pooled"] = placed(model, tune, after, differences(model, fit, batch_size, after), batch_size)
+        gaps = differences(model, fit, batch_size, after)
+        out["pooled"] = placed(model, tune, after, gaps, batch_size)
+    if "layers" in kinds:
+        out["layers"] = {sign: list(zip(after, gaps, strict=True)) for sign in (-1.0, 1.0)}
     if kinds & {"reps", "null"}:
         layer = out["pooled"][1.0][0]
         got = reps(model, find, layer, seed)

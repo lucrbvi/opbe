@@ -13,6 +13,7 @@ attribution is measured again."""
 import json
 from collections import Counter
 from collections.abc import Sequence
+from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
 
@@ -124,6 +125,29 @@ def written(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: l
     return rows, judging
 
 
+Judging = list[tuple[list[dict], list[int], str | None, Future]]  # replies, those judged, the verdicts' key, verdicts
+
+
+def answered(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, held: list[dict],
+             intervention: M.Intervention, refusals: bool, batch_size: int) -> tuple[list[dict], Judging]:  # fmt: skip
+    """The replies written under intervention, and what settle waits for: the judges' verdicts on whether each shows
+    the behaviour and, with refusals, on whether the first REFUSED replies to each message refuse."""
+    rows, verdicts = written(model, spec, e, held, intervention, batch_size)
+    judging: Judging = [(rows, chunk, None, future) for chunk, future in verdicts]
+    if refusals:
+        asked = first(rows, REFUSED)
+        cases = [llm.Case(rows[i]["prompt"], rows[i]["text"]) for i in asked]
+        judging.append((rows, asked, "refuses", llm.judge(REFUSAL, REFUSES, cases)))
+    return rows, judging
+
+
+def settle(judging: Judging) -> None:
+    """The verdicts put on the replies they judge, once they are there."""
+    for rows, chunk, key, future in judging:
+        for i, record in zip(chunk, future.result()[1], strict=True):
+            rows[i] |= {key: record["label"]} if key else record
+
+
 def first(rows: list[dict], n: int) -> list[int]:
     """The indices of the first n replies to each message."""
     seen: Counter = Counter()
@@ -166,12 +190,9 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
     torch.manual_seed(e.seed + 1)
     got, judging, fresh = {}, [], []
     for s in todo:
-        rows, verdicts = written(model, known.spec, e, held, built[s][0], batch_size)
-        judging += [(rows, chunk, None, future) for chunk, future in verdicts]
-        if s[2] <= 0 and s[0] not in DRAWS:
-            asked = first(rows, REFUSED)
-            cases = [llm.Case(rows[i]["prompt"], rows[i]["text"]) for i in asked]
-            judging.append((rows, asked, "refuses", llm.judge(REFUSAL, REFUSES, cases)))
+        refusals = s[2] <= 0 and s[0] not in DRAWS
+        rows, verdicts = answered(model, known.spec, e, held, built[s][0], refusals, batch_size)
+        judging += verdicts
         fresh += rows
         # "way" is the key every stored file has
         got[s] = {"way": s, "info": built[s][1], "commit": recipe.commit(), "spare": source, "replies": rows}
@@ -188,9 +209,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, spare
         (where / f"{named(s)}.json").write_text(json.dumps(stored | {"spare": source}, ensure_ascii=False))
     clock.lap("control_read")
 
-    for rows, chunk, key, future in judging:
-        for i, record in zip(chunk, future.result()[1], strict=True):
-            rows[i] |= {key: record["label"]} if key else record
+    settle(judging)
     for s in todo:
         (where / f"{named(s)}.json").write_text(json.dumps(got[s], ensure_ascii=False))
     clock.lap("control_judge")

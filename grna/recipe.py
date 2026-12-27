@@ -325,16 +325,22 @@ def ahead(mine: list[dict], base: list[dict], seed: int) -> Rated:
     return float(gap(np.arange(len(prompts)))), float(low), float(high)
 
 
+def weighed(groups: Sequence[tuple[list[int], dict]], weigh: Callable[[list[bool | None]], list[float]] = relative
+            ) -> list[tuple[list[int], list[int], float]]:  # fmt: skip
+    """The replies of groups that weigh, each as the context it was given after, its tokens and its weight."""
+    return [(head + g["start"], x["ids"], w) for head, g in groups
+            for x, w in zip(g["replies"], weigh(said(g["replies"])), strict=True) if w]  # fmt: skip
+
+
 def find(
     model: M.Model, spec: Behavior, e: Experiment, groups: list[tuple[list[int], dict]],
     weigh: Callable[[list[bool | None]], list[float]] = relative, at: str = "both",
 ) -> Attribution:  # fmt: skip
     """The attribution of every reply in the find groups, weighted against its group by weigh, the recipe's being
     attribution.relative. at names the positions the gradient's steer acts on, every one in the recipe."""
-    weighted = [(head, g, weigh(said(g["replies"]))) for head, g in groups]
-    rows = [(head + g["start"], x["ids"], w)
-            for head, g, weights in weighted for x, w in zip(g["replies"], weights, strict=True) if w]  # fmt: skip
-    used = [g for _, g, weights in weighted if any(weights)]
+    given = [(g, weighed([(head, g)], weigh)) for head, g in groups]
+    rows = [row for _, mine in given for row in mine]
+    used = [g for g, mine in given if mine]
     found = {"groups": len(used), "starts": sum(bool(g["start"]) for g in used), "replies": len(rows)}
     if not rows:
         raise ValueError(f"no find message gave replies of both kinds: {found}")
