@@ -325,7 +325,8 @@ def controls(got: dict[Spec, dict]) -> dict:
         mine = [s for s in mine if s[0] != "push" or abs(s[2]) in (1.0, 3.0)]
         for s in mine:
             f = got[s]
-            rows[f"{word.title()}, {called(s, f['info'])[0].lower()}{called(s, f['info'])[1:]}"] = [
+            name = called(s, f["info"])
+            rows[f"{word.title()}, {name if name.startswith('GRNA') else name[0].lower() + name[1:]}"] = [
                 recipe.often(f["replies"]), sum(x["label"] is None for x in f["replies"]) / max(len(f["replies"]), 1),
                 f["damage"], matched(curve, f, sign)]  # fmt: skip
 

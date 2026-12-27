@@ -14,7 +14,7 @@ the order the runs are made, so that a looped layer's neurons are counted, read 
 
 import logging
 from collections.abc import Callable, Generator, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -448,7 +448,8 @@ class Intervention:
     neurons] and row i of the batch gets steer[rows[i]]. vector (w) is added to the residual stream after a layer, a
     tensor of [hidden] or of [batch, 1, hidden]; null removes w's part from it there, where that part is positive:
     RePS's null projection. at names the positions those three act on: prompt, reply or both. system is a system
-    prompt."""
+    prompt. then is another intervention made with this one, so that neurons can be steered one way on the prompt and
+    another on the reply; its own system prompt is not read."""
 
     steer: torch.Tensor | None = None
     rows: Sequence[int] | None = None
@@ -456,6 +457,7 @@ class Intervention:
     null: tuple[int, torch.Tensor] | None = None
     system: str | None = None
     at: str = "both"
+    then: "Intervention | None" = None
 
 
 @contextmanager
@@ -502,7 +504,8 @@ def intervene(model: Model, intervention: Intervention | None, reply: torch.Tens
     if intervention.null is not None:
         hooks.append(after(model, intervention.null[0], stream(nulled(intervention.null[1]))))
     try:
-        with tap([s for s in model.sites if s.start in parts], neurons):
+        also = intervene(model, intervention.then, reply) if intervention.then else nullcontext()
+        with tap([s for s in model.sites if s.start in parts], neurons), also:
             yield
     finally:
         for hook in hooks:
