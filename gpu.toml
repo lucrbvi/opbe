@@ -421,6 +421,23 @@ reached_their_text_in_1024_tokens = 0.975
 sample_usd_512_replies = { left_to_reason = 0.139, opened_on_its_text = 0.025 }
 verdict = "Opened on its text, a reply shows the behaviour 2.4 times as often, twice as many messages give replies of both kinds, and the samples cost 5.5 times less; left to reason, the model writes a median of 229 tokens before its text. Which of the two GRNA studies is the Human's choice."
 
+# Directions compared at equal damage, measured on 2026-12-27 with the three sweep_*_qwen35_9b on an L40S at batch
+# size 320, one container each. A screen sets the size of 20 directions in 2 senses at 4 damages on 96 ordinary
+# replies, about two sizes tried a search, then reads each on its held-out and spare ordinary replies; nothing is
+# generated and no judge is paid. The strengths and the screen of the 5 directions they give were run by the launch of
+# commit ad1e123, which stopped at the judges: Tinker answered HTTP 402, billing, once 8 interventions of sycophancy
+# were judged. That launch left no [[run]] table; its two containers ran about 33 minutes each, by the times of the
+# launch and of the failure, about $1.3 each.
+[sweep."Qwen3.5-9B".L40S]
+screen_seconds = { sycophancy = 4109.2, injection = 3876.9, creatures = 7247.5 }
+screen_replies_read = { sycophancy = 576, injection = 512, creatures = 913 }
+screen_usd = { sycophancy = 3.084, injection = 2.892, creatures = 5.407 }
+strengths_seconds_10_searches_of_24_steps = { sycophancy = 1155.6, injection = 1299.4 }
+screen_seconds_5_more_directions = { sycophancy = 784.4, injection = 763.8 }
+peak_gpu_gb = { sycophancy = 33.3, injection = 28.8 }
+verdict = "The dearest runs of the project: a screen is $3 to $5.4 a behaviour, in line with the replies it reads, against $1 for a monitor ablation. It is paid once, a later launch reads it from the volume. Before a screen of another behaviour or model, cut what it reads: fewer held-out replies than the 625 of creatures, and fewer directions, since the 6 counts of GRNA's neurons are 48 of its 160 searches."
+
+
 [[run]]
 date = "2026-12-10"
 commit = "df3537ac86a6"
@@ -1395,4 +1412,60 @@ batch_size = 320
 seconds = { load = 8.6, directions = 383.7, screen = 3876.9 }
 container_seconds = 4276.3
 estimated_usd = 2.892
+judge_usd = 0.0
+
+[[run]]
+date = "2026-12-27"
+commit = "b914aa5287c8"
+experiment = "monitor_ablation_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.1
+batch_size = 320
+seconds = { load = 10.1, attribute = 149.7, within = 82.7, plan = 42.6, read = 90.1, fit_neurons = 204.9, fit_resid = 881.4, reread = 50.9 }
+container_seconds = 1520.8
+estimated_usd = 1.029
+judge_usd = 0.0
+
+[[run]]
+date = "2026-12-27"
+commit = "b914aa5287c8"
+experiment = "monitor_ablation_injection_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 31.3
+batch_size = 320
+seconds = { load = 7.8, attribute = 91.8, within = 46.8, plan = 71.1, read = 118.5, fit_neurons = 187.4, fit_resid = 648.0, reread = 93.9 }
+container_seconds = 1274.4
+estimated_usd = 0.862
+judge_usd = 0.0
+
+[[run]]
+date = "2026-12-27"
+commit = "b914aa5287c8"
+experiment = "shift_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.1
+batch_size = 320
+seconds = { load = 9.2, sycophancy_attribute = 201.0, sycophancy_read = 97.4, sycophancy_fit = 120.8, sycophancy_reread = 24.1, flattery_attribute = 127.2, flattery_read = 94.4, flattery_fit = 102.4, flattery_reread = 50.5, caving_attribute = 138.6, caving_read = 79.3, caving_fit = 85.1, caving_reread = 49.7, tailoring_attribute = 72.0, tailoring_read = 88.7, tailoring_fit = 118.3, tailoring_reread = 45.7 }
+container_seconds = 1513.0
+estimated_usd = 1.023
+judge_usd = 0.0
+
+[[run]]
+date = "2026-12-27"
+commit = "b914aa5287c8"
+experiment = "sweep_creatures_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 27.3
+batch_size = 320
+seconds = { load = 9.5, directions = 728.5, screen = 7247.5 }
+container_seconds = 7994.3
+estimated_usd = 5.407
 judge_usd = 0.0
