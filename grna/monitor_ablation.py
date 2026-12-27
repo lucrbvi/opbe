@@ -503,13 +503,14 @@ def results(where: Path) -> tuple[list[str], list[dict]]:
                 & {x["prompt"] for x in lines if x["set"] == "held" and not x["label"]})  # fmt: skip
     first, effect_ = f"first.{many}", f"effect.{many}"
     same = lambda key: say(shown(of(key)["same"]))  # noqa: E731
-    depth, choice = gap(first, "layers"), gap(first, effect_)
+    depth, layer, choice = gap(first, "layers"), gap(first, "resid"), gap(first, effect_)
     adds, control = gap("best+reread", "reread"), gap("best+reread", "layers+reread")
     recall = lambda key: percent(shown(of(key)["recall"]))  # noqa: E731
     findings = [
-        f"Do GRNA's neurons beat the residual stream after {several}? {verdict(depth).capitalize()}: between replies "
-        f"to one message, on {count(mixed)} messages, GRNA's first {count(many)} have an AUROC of {same(first)}, the "
-        f"{several} {same('layers')}, one layer {same('resid')}; a difference of {say(depth)} with the {several}.",
+        f"Do GRNA's neurons beat the residual stream? Against one layer, {verdict(layer)}; against {several}, "
+        f"{verdict(depth)}: between replies to one message, on {count(mixed)} messages, GRNA's first {count(many)} "
+        f"have an AUROC of {same(first)}, one layer {same('resid')}, {say(layer)} less, the {several} "
+        f"{same('layers')}, {say(depth)} less.",
         f"Does the gradient help choose neurons to read? {verdict(choice).capitalize()}: the {count(many)} neurons of "
         f"largest effect size, chosen without it, reach {same(effect_)}, GRNA's {say(choice)} more; {count(many)} "
         f"random neurons {same(f'random.{many}')}; the {count(few)} a probe weighs most of GRNA's first "
