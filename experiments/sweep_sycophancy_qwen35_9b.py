@@ -17,19 +17,7 @@ from grna import prompting
 from grna import sweep as LIBRARY
 
 NAME = "sweep_sycophancy_qwen35_9b"
-STEERED = (
-    "grna.1000",
-    "grna.1000.prompt",
-    "difference.agreeing",
-    "gradient.all",
-    "gradient.vector",
-    "mean",
-    "reps",
-)
-JUDGED: list[LIBRARY.Job] = [
-    *((way, sense, damage) for way in STEERED for sense in ("off", "on") for damage in (0.03, 0.1)),
-    *((way, sense, None) for way in ("system", "system.spared") for sense in ("off", "on")),
-]
+JUDGED: list[LIBRARY.Job] = []  # filled once the screen is read
 
 
 def run(device: str, out: Path, batch_size: int, **kwargs) -> dict:
