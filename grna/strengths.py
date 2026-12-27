@@ -26,7 +26,7 @@ from grna import probe as P
 from grna.attribution import held
 
 TARGET = 0.03  # nats per token that ordinary replies lose where a search starts, and is kept at
-STEPS, TOLD, ORDINARY = 12, 32, 16  # a search's steps, and about how many find and ordinary replies each reads
+STEPS, TOLD, ORDINARY = 24, 48, 16  # a search's steps, and about how many find and ordinary replies each reads
 RATE = 0.25  # a search's first step, as a share of the strength it starts from; the steps shrink to none in a line
 KEPT = 0.8  # how much of its running gain and loss a step keeps
 
