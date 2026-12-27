@@ -48,6 +48,7 @@ from grna import (  # noqa: E402
     prompting,
     recipe,
     results,
+    shift,
     steered,
     stream,
     transfer,
@@ -406,17 +407,19 @@ def stream_parts(model: M.Model) -> None:
     replies = [r[:n] for r, n in zip(reply(model, heads), (5, 3, 1), strict=True)]
     rows = [P.Row("", h, r, "", None, 0.0, n) for n, (h, r) in enumerate(zip(heads, replies, strict=True))]
     neurons = np.array([3, 40, 41, 100, 200, 319, model.n_neurons - 30])
-    got = stream.read(model, rows, 2, neurons, layer=2)
+    got = stream.read(model, rows, 2, neurons, [1, 2])
     assert got.mask.sum(1).tolist() == [5, 3, 1] and not got.neurons[~got.mask].any() and not got.resid[~got.mask].any()
     mean = lambda x: x.float().sum(1) / got.mask.sum(1, keepdim=True)  # noqa: E731
     assert torch.allclose(mean(got.neurons), means(model, heads, replies, neurons, 2), atol=2e-3), "neurons by token"
-    assert torch.allclose(mean(got.resid), P.resid(model, rows, 2, [2])[:, 0], atol=1e-2), "the stream"
+    assert torch.allclose(
+        got.resid.float().sum(1) / got.mask.sum(1)[:, None, None], P.resid(model, rows, 2, [1, 2]), atol=1e-2
+    ), "the stream"
     alone: list[torch.Tensor] = []
     hook = M.after(model, 2, lambda hidden: alone.append(hidden[0, -1]))
     for h in heads:
         model.stack(input_ids=torch.tensor([h]))
     hook.remove()
-    assert torch.allclose(got.before.float(), torch.stack(alone), atol=1e-2), "the stream before the reply"
+    assert torch.allclose(got.before[:, 1].float(), torch.stack(alone), atol=1e-2), "the stream before the reply"
     last = torch.zeros(len(heads), model.n_neurons)
 
     def keep(site: M.Site, x: torch.Tensor) -> None:
@@ -436,7 +439,8 @@ def stream_parts(model: M.Model) -> None:
     x *= mask[..., None]
     probe = stream.fit(x[:300].half(), mask[:300], shows[:300].float(), list(range(300)), window=4)
     level = stream.level(probe, x[300:], mask[300:])
-    assert torch.equal(level[:, 0], ((x[300:, 0] - probe.mean) / probe.spread) @ probe.weights), "the first level"
+    want = ((x[300:, 0] - probe.mean) / probe.spread) @ probe.weights
+    assert torch.allclose(level[:, 0], want, atol=1e-4), "the first level"
     alarm = stream.alarm(level, mask[300:], (8, 12, None))
     told = [auroc(alarm[:, c].tolist(), shows[300:].tolist()) or 0.0 for c in range(3)]
     assert told[0] < 0.7 and min(told[1:]) > 0.95 and bool((alarm[:, 1] <= alarm[:, 2]).all()), told
@@ -600,16 +604,46 @@ def monitor_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, o
     held = [x for x in scored if x["set"] == "held"]
     labelled = sum(x["label"] is not None for m in messages if m["prompt"] in fold for x in m["replies"] if x["ids"])
     assert len(held) == labelled and all(x["fold"] == fold[x["prompt"]] for x in held), "every reply once, in its fold"
-    reads = (f"first.{e.watched}", f"first.{e.neurons}", f"effect.{e.watched}", f"effect.{e.neurons}", "resid",
-             *(f"random.{s}" for s in range(monitor_ablation.RANDOM)))  # fmt: skip
-    names = {monitor_ablation.named(r, loss, rule) for r in reads for loss in stream.LOSSES
-             for rule in monitor_ablation.RULES}  # fmt: skip
+    sizes = (e.watched, e.neurons)
+    reads = [*(f"{ranking}.{k}" for ranking in ("first", "effect") for k in sizes), "resid"]
+    once = [*(f"random.{k}.{s}" for k in sizes for s in range(monitor_ablation.RANDOM)), "sparse.first",
+            "sparse.effect", "layers"]  # fmt: skip
+    fits = [*((r, loss) for r in reads for loss in stream.LOSSES), *((r, monitor_ablation.LOSS) for r in once)]
+    names = {monitor_ablation.named(r, loss, rule) for r, loss in fits for rule in monitor_ablation.RULES}
     names |= {monitor_ablation.named("steer", monitor_ablation.UNFITTED, rule) for rule in monitor_ablation.RULES}
     assert all(set(x["scores"]) == names | {"reread"} for x in scored), "the monitors"
     stamp = (where / "scores.jsonl").stat().st_mtime_ns
     monitor_ablation.run(spec, e, where.name, "cpu", out, 4, model=model)
     assert stamp == (where / "scores.jsonl").stat().st_mtime_ns, "the monitors again"
     printed(*monitor_ablation.results(where))
+    found = json.loads((where / "found.json").read_text())
+    monitor_ablation.combine(scored, found)
+    pair, x = found["usual"][scored[0]["fold"]], scored[0]["scores"]
+    key = monitor_ablation.named("resid", monitor_ablation.LOSS, monitor_ablation.RULE)
+    want = sum((x[m] - pair[m][0]) / pair[m][1] for m in (key, "reread"))
+    assert abs(x["resid+reread"] - want) < 1e-6, "a sum is not that of its standardised scores"
+    draw = monitor_ablation.scattered(together, e.neurons, 0)
+    assert np.array_equal(np.bincount(together.site[draw]), np.bincount(together.site[together.top(e.neurons)]))
+    assert len(set(draw)) == e.neurons, "a random neuron drawn twice"
+
+    # 200 ordinary messages a side: at 1%, two may score above the threshold; and replies that show it, half above 1
+    drawn = np.random.default_rng(1).permutation(400)
+    made = [
+        {"set": "ordinary", "prompt": str(i), "label": False, "scores": {"m": v / 400}} for i, v in enumerate(drawn)
+    ]
+    made += [{"set": "held", "prompt": str(i), "label": True, "scores": {"m": 2.0 * (i % 2)}} for i in range(40)]
+    recall, alarms = monitor_ablation.caught(made, "m")
+    assert recall[0] == 0.5 and alarms[0] < 0.05 and 0.2 < recall[1:].min() < 0.5 < recall[1:].max() < 0.8, "the recall"
+    old = where.with_name("monitor_ablation_old")
+    old.mkdir()
+    stale = {
+        k: v for k, v in found.items() if k in ("sizes", "layers", "rereads", "shared", "fit", "ordinary", "commit")
+    }
+    (old / "found.json").write_text(json.dumps(stale))
+    lines = [x | {"scores": {m: v for m, v in x["scores"].items() if m.split("/")[0] in {*reads, "reread", "steer"}}}
+             for x in recipe.lines(where / "scores.jsonl")]  # fmt: skip
+    (old / "scores.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    printed(*monitor_ablation.results(old))
     print("monitor: ok")
 
 
@@ -626,6 +660,29 @@ def transfer_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
     assert stamps == [path.stat().st_mtime_ns for path in files] and before == dict(ASKED), "replies written again"
     printed(*transfer.results(kinds, where))
     print("transfer: ok")
+
+
+def shift_parts(model: M.Model, kinds: transfer.Kinds, out: Path) -> None:
+    """Monitors fitted on one kind and scored on every kind: no topic fitted on is scored, each kind's scores are
+    written once, and results that print."""
+    where = out / "shift"
+    loaded = {spec.name: P.replies(model, e.name, out) for spec, e in kinds.values()}
+    topic = {m["prompt"]: m["topic"] for messages, _ in loaded.values() for m in messages}
+    find = {m["topic"] for messages, _ in loaded.values() for m in messages if m["side"] == "find"}
+    held = shift.held_out(loaded)
+    assert any(held.values()) and not any(topic[r.prompt] in find for rows in held.values() for r in rows), "a topic"
+    shift.run(kinds, where.name, "cpu", out, 4, model=model)
+    files = sorted(where.glob("*.jsonl"))
+    assert {path.stem for path in files} == {spec.name for spec, _ in kinds.values()}, [path.name for path in files]
+    for path in files:
+        scored = recipe.lines(path)
+        assert len(scored) == sum(map(len, held.values())), "a held-out reply is not scored"
+        assert all(set(x["scores"]) == set(shift.READS) for x in scored), "the monitors"
+    stamps = [path.stat().st_mtime_ns for path in files]
+    shift.run(kinds, where.name, "cpu", out, 4, model=model)
+    assert stamps == [path.stat().st_mtime_ns for path in files], "scored again"
+    printed(*shift.results(kinds, where))
+    print("shift: ok")
 
 
 def steered_parts(model: M.Model, spec: recipe.Behavior, e: recipe.Experiment, out: Path) -> None:
@@ -784,6 +841,7 @@ def whole(model: M.Model) -> None:
             ablation_parts(model, spec, e, out)
             monitor_parts(model, spec, e, out)
             transfer_parts(model, kinds, out)
+            shift_parts(model, kinds, out)
             steered_parts(model, spec, e, out)
             if model.clock is None:  # a pass that holds one layer at a time is not for looped layers
                 agentic_parts(model, out)

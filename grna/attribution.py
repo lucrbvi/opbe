@@ -25,6 +25,7 @@ COLUMNS = ("on", "off", "grad")
 KINDS = np.array(["query", "key", "attn", "mlp"])  # a site is a layer and one of these, or an expert of its sparse MLP
 PLACES = ("head", "tail", "reply")  # where a gradient's steer acts, when measure keeps them apart
 DECAYS = (1, 10, 100, 1000)  # the weight decays a regression is tried with
+PIECE = 2**25  # how many features product turns into 32 bits at a time
 
 
 @dataclass
@@ -223,22 +224,49 @@ def auroc(scores: list[float], labels: list[bool]) -> float | None:
     return float((pos[:, None] > neg[None, :]).mean() + 0.5 * (pos[:, None] == neg[None, :]).mean())
 
 
+class Product(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+        ctx.save_for_backward(x)
+        return torch.cat([part.float() @ w for part in pieces(x)])
+
+    @staticmethod
+    def backward(ctx, *grads: torch.Tensor) -> tuple[None, torch.Tensor]:
+        (x,), (grad,) = ctx.saved_tensors, grads
+        parts = pieces(x)
+        given = grad.split([len(part) for part in parts])
+        each = [p.flatten(0, -2).float().T @ g.flatten() for p, g in zip(parts, given, strict=True)]
+        return None, torch.stack(each).sum(0)
+
+
+def pieces(x: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """x cut along its rows, each piece of at most about PIECE numbers."""
+    return x.split(max(1, PIECE // max(1, x[0].numel())))
+
+
+def product(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    """x @ w in 32 bits, x [..., features] being kept in 16 and turned into 32 a piece at a time, in the gradient of w
+    too: a whole copy in 32 bits of several layers' residual stream would not fit beside the model."""
+    return Product.apply(x, w)
+
+
 @dataclass
 class Probe:
     """A linear monitor: a row's score is ((x - mean) / spread) @ weights. Read token by token (grna.stream),
     a token's level is the mean of the last window scores of its reply, of all of them so far without a window. decay
-    is the weight decay it was fitted with."""
+    is the weight decay it was fitted with, and trial the weights it gave without the rows left out to choose it."""
 
     mean: torch.Tensor
     spread: torch.Tensor
     weights: torch.Tensor
     window: int | None
     decay: float
+    trial: torch.Tensor | None = None
 
     def score(self, x: torch.Tensor) -> torch.Tensor:
         """The score of every row of x [..., features], where x is."""
-        mean, spread, weights = (t.to(x.device) for t in (self.mean, self.spread, self.weights))
-        return ((x.float() - mean) / spread) @ weights
+        weights = (self.weights / self.spread).to(x.device)
+        return product(x, weights) - self.mean.to(x.device) @ weights
 
 
 def left_out(groups: Sequence[int]) -> torch.Tensor:

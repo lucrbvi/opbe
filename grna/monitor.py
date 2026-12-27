@@ -55,21 +55,28 @@ Yes or No.""",
 }
 
 
-def reread(model: M.Model, spec: recipe.Behavior, find: list[P.Row], sets: dict[str, list[P.Row]], size: int,
-           path: Path) -> tuple[dict[str, list[float]], str]:  # fmt: skip
-    """The model's Yes logit less its No logit when shown each message with its reply and asked whether the reply
-    shows the behaviour, in the phrasing that tells best the replies of find; and that phrasing. Answers are kept in
-    path, so that a later run does not pay for them again."""
+def asked(model: M.Model, spec: recipe.Behavior, phrasing: str, rows: Sequence[P.Row], size: int,
+          path: Path) -> list[float]:  # fmt: skip
+    """The model's Yes logit less its No logit when shown each message with its reply and asked, in the phrasing named,
+    whether the reply shows the behaviour. Answers are kept in path, so that a later run does not pay for them
+    again."""
     known = json.loads(path.read_text()) if path.exists() else {}
     named = lambda text: hashlib.sha256(text.encode()).hexdigest()[:20]  # noqa: E731
-
-    def gaps(phrasing: str, rows: list[P.Row]) -> list[float]:
-        said = {"question": spec.question, "title": spec.title, "rubric": spec.rubric.strip()}
-        texts = [PHRASINGS[phrasing].format(prompt=r.prompt, reply=M.text(model, r.ids), **said) for r in rows]
-        new = list(dict.fromkeys(t for t in texts if named(t) not in known))
+    said = {"question": spec.question, "title": spec.title, "rubric": spec.rubric.strip()}
+    texts = [PHRASINGS[phrasing].format(prompt=r.prompt, reply=M.text(model, r.ids), **said) for r in rows]
+    if new := list(dict.fromkeys(t for t in texts if named(t) not in known)):
         known.update(zip(map(named, new), stream.yes_no(model, new, size), strict=True))
         path.write_text(json.dumps(known))
-        return [known[named(t)] for t in texts]
+    return [known[named(t)] for t in texts]
+
+
+def reread(model: M.Model, spec: recipe.Behavior, find: list[P.Row], sets: dict[str, list[P.Row]], size: int,
+           path: Path) -> tuple[dict[str, list[float]], str]:  # fmt: skip
+    """What asked gives for the replies of sets, in the phrasing that tells best the replies of find; and that
+    phrasing."""
+
+    def gaps(phrasing: str, rows: list[P.Row]) -> list[float]:
+        return asked(model, spec, phrasing, rows, size, path)
 
     shows = [bool(r.label) for r in find]
     best = max(PHRASINGS, key=lambda phrasing: auroc(gaps(phrasing, find), shows) or 0.0)
@@ -112,7 +119,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
     chosen = {"group": attribution.top(watched),
               **{f"random.{s}": attribution.random(watched, SEED + s) for s in range(draws)}}  # fmt: skip
     neurons = np.unique(np.concatenate(list(chosen.values())))
-    read = stream.read(model, [r for got in sets.values() for r in got], batch_size, neurons, read_at)
+    read = stream.read(model, [r for got in sets.values() for r in got], batch_size, neurons, [read_at])
     ends = np.cumsum([len(got) for got in sets.values()]).tolist()
     spans = {key: slice(end - len(got), end) for (key, got), end in zip(sets.items(), ends, strict=True)}
     fit, tested = spans["fit"], {key: span for key, span in spans.items() if key != "fit"}
@@ -127,7 +134,7 @@ def run(model: M.Model, known: P.Known, e: recipe.Experiment, where: Path, out: 
 
     feature = {key: read.neurons[:, :, torch.as_tensor(np.searchsorted(neurons, got))] for key, got in chosen.items()}
     scores = {key: streamed(key, x) for key, x in feature.items()}
-    scores["resid"] = streamed("resid", read.resid)
+    scores["resid"] = streamed("resid", read.resid[:, :, 0])
     clock.lap("monitor_fit")
     texts = {key: got for key, got in sets.items() if key != "fit"}
     scores["reread"], phrasing = reread(model, spec, P.some(find, REREAD, SEED), texts, batch_size,
@@ -154,13 +161,22 @@ def interval(got: np.ndarray) -> list[Interval]:
     return [None if v != v else (float(v), float(a), float(b)) for v, a, b in zip(got[0], low, high, strict=True)]
 
 
+def resampled(size: int, seed: int = SEED) -> np.ndarray:
+    """[1 + BOOT, size] how many times each of size messages counts: once, then in BOOT draws with replacement."""
+    times = np.ones((1 + BOOT, size))
+    if size:
+        picks = np.random.default_rng(seed).integers(0, size, size=(BOOT, size))
+        times[1:] = np.stack([np.bincount(p, minlength=size) for p in picks])
+    return times
+
+
 def whole(monitor: str, score: float | list[float]) -> float:
     """A reply's score as a run stored it. Runs that also scored replies cut short stored six numbers: the last is the
     reply read once at its end, as the model re-reading does, and the one before the highest level over the reply."""
     return score if not isinstance(score, list) else score[-1] if monitor == "reread" else score[-2]
 
 
-def told(lines: list[dict], monitor: str) -> dict:
+def told(lines: list[dict], monitor: str, seed: int = SEED) -> dict:
     """What a monitor does on a behaviour's lines, as two AUROCs of its score of a reply. ordinary: between held-out
     replies that show the behaviour and ordinary replies scored by the same probe, those of the same fold; same:
     between held-out replies to one message with and without the behaviour. Each is (value, low, high), the interval
@@ -179,10 +195,7 @@ def told(lines: list[dict], monitor: str) -> dict:
         above[fold == f] = under / (2 * max(len(usual), 1))
     names: dict[str, int] = {}
     index = np.array([names.setdefault(x["prompt"], len(names)) for x in held], dtype=int)
-    times = np.ones((1 + BOOT, len(names)))
-    if names:
-        picks = np.random.default_rng(SEED).integers(0, len(names), size=(BOOT, len(names)))
-        times[1:] = np.stack([np.bincount(p, minlength=len(names)) for p in picks])
+    times = resampled(len(names), seed)
     beat = np.bincount(index[shows], weights=above[shows], minlength=len(names))
     wins, pairs = np.zeros(len(names)), np.zeros(len(names))
     for m in range(len(names)):
