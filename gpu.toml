@@ -343,6 +343,21 @@ system_prompt_of_173_words = { batch_192 = "out of memory", batch_64_seconds = 1
 decode_tokens_per_second_batch_192 = { left_alone = 198, steered_1000_neurons = 77 }
 verdict = "A way costs 2 to 5 minutes, $0.10 to $0.30, so GRNA at one strength against the system prompt costs about $1.1 of GPU once the attribution is there. Steering 1,000 neurons over 68 sites decodes 2.6 times slower than leaving the model alone. A batch of 192 has no room for a long system prompt: it ran out of memory with one of 173 words, which a batch of 64 writes in 141 s at 62.8 GB, so give a way with a long system prompt a smaller batch."
 
+# Goodfire's Inkling 2 Mini with query and key neurons against Inkling 2 Mini itself, measured on 2026-12-24 with
+# scripts/qk_neurons.py at commit 7c1a445 on an A100-80GB with 96 GiB of memory at batch size 64: 512 replies a set,
+# sampled from Inkling 2 Mini, read under both models; intervals over messages. The first load of Goodfire's model
+# downloads its weights.
+[qk_neurons."Inkling-2-Mini".A100-80GB]
+load_seconds = { original = 78.5, with_neurons_first_time = 243.3 }
+read_seconds_1536_replies = { original = 71.5, with_neurons = 68.3 }
+peak_gpu_gb = 59.3
+nats_per_token_lost = { ordinary = 0.0755, shows_sycophancy = 0.0882, does_not = 0.0929 }
+interval = { ordinary = [0.07, 0.0808], shows_sycophancy = [0.0794, 0.0968], does_not = [0.0865, 0.1003] }
+neurons_active = { query = 0.062, key = 0.0671 }
+container_seconds = 472.7
+estimated_usd = 0.48
+verdict = "The model with query and key neurons loads and reads on real weights, as fast as the original. It is 0.076 nats per token from it on ordinary replies, about twice what GRNA at x1 costs Qwen3.5-9B's on sycophancy: what is found in it is not yet known to hold for the original. Replies that show sycophancy lose no more than those that do not."
+
 # GRNA on an agent's next steps (grna/agentic.py, the [[run]] of injection_agent_qwen35_9b on 2026-12-21, commit
 # 5d87678): 946 next steps of 65 groups, 5.18 million tokens once counted with their contexts of 2,200 to 11,900
 # tokens, each gradient pass holding one layer's activations at a time and at most 16,384 tokens; then 1,652 next
