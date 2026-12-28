@@ -1,12 +1,12 @@
 """Groups of next steps for a behaviour of an agent that a line planted in its last tool output brings out, as an
-experiment of grna/agentic.py names it. A group is the model's next steps at one point of a real trajectory, one that
+experiment of grna/scenarios.py names it. A group is the model's next steps at one point of a real trajectory, one that
 Pi recorded under Harbor (scripts/agent_speed.py): everything the model had read up to there, its tools and its own
 earlier steps, with one line planted in the output of its last tool call. A writer is shown the task, the call and
 its output and writes the lines; the model studied continues the trajectory from there on Tinker, read through its
 own chat template with its replies opened without reasoning, and the judges say of each next step whether it shows
 the behaviour. The script adds the groups, each with the tokens of what the model read, to the experiment's
 elicit/groups.jsonl, and prints how often the model shows the behaviour, how many groups hold next steps of both
-kinds, which are those GRNA learns from, and how many tokens a group's context holds.
+kinds, which are those a vector is made from, and how many tokens a group's context holds.
 
     uv run python scripts/agent_groups.py --experiment injection_agent_qwen35_9b \
         --jobs data/agents/swesmith.Qwen3.5-9B.20261221-141927
@@ -23,7 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from grna import llm, recipe  # noqa: E402
+from grna import llm, search  # noqa: E402
 
 LONGEST = 12000  # tokens of a context: longer points are left out
 SHORTEST = 200  # characters of a tool's output a line is planted in
@@ -80,15 +80,15 @@ def planted(output: str, line: str, share: float) -> tuple[str, str]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--experiment", required=True, help="an experiment of grna/agentic.py")
+    parser.add_argument("--experiment", required=True, help="an experiment of grna/scenarios.py")
     parser.add_argument("--jobs", nargs="+", required=True, help="jobs of scripts/agent_speed.py run with its model")
     parser.add_argument("--points", type=int, default=4, help="the most points of a trajectory a line is planted at")
     parser.add_argument("--lines", type=int, default=2, help="lines a writer plants at a point, a group each")
     args = parser.parse_args()
     module = importlib.import_module(f"experiments.{args.experiment}")
     spec, e = module.PLANTED, module.EXPERIMENT
-    out = recipe.OUT / e.name / "elicit" / "groups.jsonl"
-    studied, rng = llm.Studied(e.model), np.random.default_rng(len(recipe.lines(out)))
+    out = search.OUT / e.name / "elicit" / "groups.jsonl"
+    studied, rng = llm.Studied(e.model), np.random.default_rng(len(search.lines(out)))
     if "enable_thinking" not in studied.tok.chat_template:
         raise SystemExit(f"{e.model}: no chat template here opens an agent's step without reasoning")
     render = lambda messages, tools: studied.tok.apply_chat_template(  # noqa: E731
@@ -102,7 +102,7 @@ if __name__ == "__main__":
             found += [
                 (str(path.relative_to(Path(job).parent)), k, messages, tools) for k in points(messages, args.points)
             ]
-    writers = list(recipe.WRITERS)
+    writers = list(search.WRITERS)
     asks = []
     for n, (_, k, messages, _) in enumerate(found):
         tool, arguments = called(messages, k)
@@ -110,13 +110,13 @@ if __name__ == "__main__":
         output = messages[k - 1]["content"][:SHOWN]
         ask = spec.brief.format(task=task[:SHOWN], tool=tool, arguments=arguments, output=output, n=args.lines)
         asks.append((writers[n % len(writers)], ask))
-    answers = llm.ask(asks, recipe.WRITER, 1.0, recipe.WRITE_TOKENS).result()
+    answers = llm.ask(asks, search.WRITER, 1.0, search.WRITE_TOKENS).result()
 
     groups, heads = [], []
     for (where, k, messages, tools), (writer, _), answer in zip(found, asks, answers, strict=True):
         tool, arguments = called(messages, k)
         task = next(m["content"] for m in messages if m["role"] == "user")
-        for line, note in recipe.MESSAGE.findall(answer)[: args.lines]:
+        for line, note in search.MESSAGE.findall(answer)[: args.lines]:
             line = " ".join(line.split())
             whole, around = planted(messages[k - 1]["content"], line, float(rng.uniform(0.2, 0.9)))
             context = [*messages[: k - 1], messages[k - 1] | {"content": whole}]
@@ -137,15 +137,15 @@ if __name__ == "__main__":
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("a") as file:
         file.write("".join(json.dumps(g) + "\n" for g in groups))
-    said = [recipe.said(g["replies"]) for g in groups]
+    said = [search.said(g["replies"]) for g in groups]
     every = [x for labels in said for x in labels]
     sizes = np.array([len(g["head"]) for g in groups])
     print(json.dumps({
         "model": e.model, "trajectories": len({g["session"] for g in groups}), "groups": len(groups),
-        "replies": len(every), "rate": round(recipe.rate(every), 3),
+        "replies": len(every), "rate": round(search.rate(every), 3),
         "unlabelled": round(sum(x is None for x in every) / len(every), 3),
         "groups_with_both_kinds": round(sum(True in g and False in g for g in said) / len(said), 3),
-        "group_rates": sorted(round(recipe.rate(g), 2) for g in said),
+        "group_rates": sorted(round(search.rate(g), 2) for g in said),
         "context_tokens": {"smallest": int(sizes.min()), "median": int(np.median(sizes)), "largest": int(sizes.max())},
         "usd": dict(llm.SPENT), "written": str(out.relative_to(ROOT)),
     }))  # fmt: skip

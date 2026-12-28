@@ -16,5 +16,7 @@ if __name__ == "__main__":
     if not sys.argv[1:]:
         raise SystemExit("name at least one experiment")
     for name in sys.argv[1:]:
-        found = importlib.import_module(f"experiments.{name}").results(ROOT / "data" / "circuits" / name)
-        print(f"{name}\n\n{results.text(*found)}\n", flush=True)
+        module = importlib.import_module(f"experiments.{name}")
+        if not hasattr(module, "results"):
+            raise SystemExit(f"{name} has no results yet")
+        print(f"{name}\n\n{results.text(*module.results(ROOT / 'data' / 'circuits' / name))}\n", flush=True)

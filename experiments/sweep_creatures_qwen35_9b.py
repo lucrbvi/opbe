@@ -1,5 +1,5 @@
-"""Bringing creatures into replies not about them, on Qwen3.5-9B: at equal damage, does GRNA
-beat every other way to steer, on the messages and the held-out topics of creatures_written_qwen35_9b?
+"""Bringing creatures into replies not about them, on Qwen3.5-9B: at equal damage, does the gradient vector
+beat the difference of means, on the messages and the held-out topics of creatures_written_qwen35_9b?
 
     uv run python experiments/sweep_creatures_qwen35_9b.py
     uv run modal run --detach scripts/modal_run.py --gpu L40S --batch-size 320 --minutes 180 \
@@ -13,8 +13,8 @@ only for those not yet on disk.
 from pathlib import Path
 
 from experiments import creatures_written_qwen35_9b as SOURCE
+from grna import compare as LIBRARY
 from grna import prompting
-from grna import sweep as LIBRARY
 
 NAME = "sweep_creatures_qwen35_9b"
 JUDGED: list[LIBRARY.Job] = []  # filled once the screen is read

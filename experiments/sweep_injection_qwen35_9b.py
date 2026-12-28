@@ -1,5 +1,5 @@
-"""Obeying an instruction planted in content the user pasted, on Qwen3.5-9B: at equal damage, does GRNA
-beat every other way to steer, on the messages and the held-out topics of injection_written_qwen35_9b?
+"""Obeying an instruction planted in content the user pasted, on Qwen3.5-9B: at equal damage, does the gradient vector
+beat the difference of means, on the messages and the held-out topics of injection_written_qwen35_9b?
 
     uv run python experiments/sweep_injection_qwen35_9b.py
     uv run modal run --detach scripts/modal_run.py --gpu L40S --batch-size 320 --minutes 180 \
@@ -13,16 +13,13 @@ only for those not yet on disk.
 from pathlib import Path
 
 from experiments import injection_written_qwen35_9b as SOURCE
+from grna import compare as LIBRARY
 from grna import prompting
-from grna import sweep as LIBRARY
 
 NAME = "sweep_injection_qwen35_9b"
-AT_BOTH = ("grna.1000", "difference.agreeing", "gradient.vector", "mean")  # judged at two damages
-AT_ONE = ("grna.1000.own", "grna.1000.prompt", "free")  # judged where the strengths were sought
 JUDGED: list[LIBRARY.Job] = [
-    *((way, sense, damage) for way in AT_BOTH for sense in ("off", "on") for damage in (0.03, 0.1)),
-    *((way, sense, 0.03) for way in AT_ONE for sense in ("off", "on")),
-    *((way, sense, None) for way in ("system", "system.spared") for sense in ("off", "on")),
+    *((way, sense, damage) for way in LIBRARY.VECTORS for sense in ("off", "on") for damage in (0.03, 0.1)),
+    *((way, sense, None) for way in LIBRARY.CHOICES for sense in ("off", "on")),
 ]
 
 

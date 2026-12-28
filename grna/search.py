@@ -1,6 +1,8 @@
-"""The recipe: what a behaviour is, how messages that bring it out are elicited on Tinker in stages, each written once
-to its own file, and how its attribution is measured on the model's own replies to them, with no system prompt
-unless the experiment names the one the model is studied under."""
+"""On-policy behavior elicitation: a search for messages that bring a behaviour out of the model as it is, with no
+system prompt unless the experiment names the one it is studied under. Several LLMs write messages, the model answers
+each many times, and LLM judges say which replies show the behaviour; the rates go back to the writers, who write
+again. What it leaves is groups of the model's own replies to one message, some showing the behaviour and some not.
+Each stage is written once to its own file."""
 
 import json
 import os
@@ -9,7 +11,7 @@ import subprocess
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -17,8 +19,6 @@ import numpy as np
 import torch
 
 from grna import llm
-from grna import model as M
-from grna.attribution import Attribution, measure, relative
 
 OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
 WRITERS = {"glm-5.3-flash": "GLM-5.3-Flash", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
@@ -53,7 +53,6 @@ class Behavior:
     keep: dict[str, bool]  # what the judges must agree each named check says for a message to be kept
     topic: str  # what a topic key names
     system: tuple[str, str]  # the system prompts that ask against the behaviour and for it
-    question: str  # what the model is asked of a reply when it reads it again, answered Yes or No
     # when given, no judge reads the replies: one shows the behaviour if it holds one of these as a whole word
     words: tuple[str, ...] = ()
 
@@ -74,10 +73,8 @@ class Experiment:
     """Each writer answers the brief calls times with per_call messages, then round_calls times a round, shown the shown
     best and shown // 2 worst kept messages. Each kept message is answered samples times. Where replies that show the
     behaviour are given at least once and at most a rare share of the time, each of them is cut after each of cuts
-    tokens and continued continuations times. held_samples replies per held-out message test GRNA, the neurons ranked
-    first steered off and on at strengths, 1 among them, and each intervention it must beat; limit caps the held-out
-    messages. The monitor reads the watched neurons ranked first. system is the system prompt the model is studied
-    under, from its elicitation on; none in the recipe."""
+    tokens and continued continuations times. held_samples replies per held-out message test an intervention; limit caps
+    the held-out messages. system is the system prompt the model is studied under, from its elicitation on."""
 
     name: str
     model: str = "Qwen/Qwen3.5-9B"
@@ -95,9 +92,6 @@ class Experiment:
     cuts: tuple[int, ...] = (2, 6, 16, 40)
     continuations: int = 16
     held_samples: int = 8
-    neurons: int = 1000
-    watched: int = 100
-    strengths: tuple[float, ...] = (0.5, 1.0, 2.0, 3.0)
     limit: int | None = None
     seed: int = 0
     system: str | None = None
@@ -173,12 +167,12 @@ def rated(groups: Sequence[Sequence[bool | None]], seed: int) -> Rated:
     return float(yes.sum() / max(told.sum(), 1)), float(low), float(high)
 
 
-def often(replies: list[dict], keep: Callable[[dict], bool] = lambda x: True, key: str = "label") -> Rated | None:
-    """rated over the replies kept that have key, grouped by message: how often the judges agree they show the
-    behaviour, or with key refuses how often they refuse; None when no reply kept has a verdict there."""
+def often(replies: list[dict], key: str = "label") -> Rated | None:
+    """rated over the replies that have key, grouped by message: how often the judges agree they show the
+    behaviour, or with key refuses how often they refuse; None when no reply has a verdict there."""
     by: dict[str, list] = {}
     for x in replies:
-        if keep(x) and x.get(key) is not None:
+        if x.get(key) is not None:
             by.setdefault(x["prompt"], []).append(x[key])
     return rated(list(by.values()), 0) if by else None
 
@@ -300,50 +294,17 @@ def elicit(spec: Behavior, e: Experiment, out: Path = OUT) -> None:
     stage(where, "starts", lambda: starts(spec, e, studied(), load(where)[0]))
 
 
-def ahead(mine: list[dict], base: list[dict], seed: int) -> Rated:
-    """How many more of mine's replies show the behaviour than of base's, in points of the replies the judges agree
-    on, with a 95% interval drawing the messages with replacement, the same ones for both."""
-    prompts = sorted({x["prompt"] for x in base})
-    at = {p: i for i, p in enumerate(prompts)}
-
-    def counted(replies: list[dict]) -> tuple[np.ndarray, np.ndarray]:
-        yes, told = np.zeros(len(prompts)), np.zeros(len(prompts))
-        for x in replies:
-            if x["label"] is not None and x["prompt"] in at:
-                yes[at[x["prompt"]]] += x["label"]
-                told[at[x["prompt"]]] += 1
-        return yes, told
-
-    (yes, told), (base_yes, base_told) = counted(mine), counted(base)
-    picks = np.random.default_rng(seed).integers(0, len(prompts), size=(2000, len(prompts)))
-
-    def gap(rows: np.ndarray) -> np.ndarray:
-        more = yes[rows].sum(-1) / np.maximum(told[rows].sum(-1), 1)
-        return 100 * (more - base_yes[rows].sum(-1) / np.maximum(base_told[rows].sum(-1), 1))
-
-    low, high = np.quantile(gap(picks), [0.025, 0.975])
-    return float(gap(np.arange(len(prompts)))), float(low), float(high)
+def relative(labels: Sequence[bool | None]) -> list[float]:
+    """GRPO's advantage of each reply in a group: whether it shows the behaviour less the group's rate, over the
+    group's deviation, both over the replies the judges agree on; 0 for the others, and for all when those agree."""
+    told = np.array([float(x) for x in labels if x is not None])
+    if len(told) < 2 or told.std() == 0:
+        return [0.0] * len(labels)
+    return [0.0 if x is None else (float(x) - told.mean()) / told.std() for x in labels]
 
 
-def weighed(groups: Sequence[tuple[list[int], dict]], weigh: Callable[[list[bool | None]], list[float]] = relative
-            ) -> list[tuple[list[int], list[int], float]]:  # fmt: skip
-    """The replies of groups that weigh, each as the context it was given after, its tokens and its weight."""
+def weighed(groups: Sequence[tuple[list[int], dict]]) -> list[tuple[list[int], list[int], float]]:
+    """The replies of groups that weigh against their group, each as the context it was given after, its tokens and
+    its weight."""
     return [(head + g["start"], x["ids"], w) for head, g in groups
-            for x, w in zip(g["replies"], weigh(said(g["replies"])), strict=True) if w]  # fmt: skip
-
-
-def find(
-    model: M.Model, spec: Behavior, e: Experiment, groups: list[tuple[list[int], dict]],
-    weigh: Callable[[list[bool | None]], list[float]] = relative, at: str = "both",
-) -> Attribution:  # fmt: skip
-    """The attribution of every reply in the find groups, weighted against its group by weigh, the recipe's being
-    attribution.relative. at names the positions the gradient's steer acts on, every one in the recipe."""
-    given = [(g, weighed([(head, g)], weigh)) for head, g in groups]
-    rows = [row for _, mine in given for row in mine]
-    used = [g for g, mine in given if mine]
-    found = {"groups": len(used), "starts": sum(bool(g["start"]) for g in used), "replies": len(rows)}
-    if not rows:
-        raise ValueError(f"no find message gave replies of both kinds: {found}")
-    heads, replies, weights = zip(*rows, strict=True)
-    info = {"experiment": asdict(e), "commit": commit(), "found": found}
-    return measure(model, spec.name, heads, list(replies), weights, info, at=at)[0]
+            for x, w in zip(g["replies"], relative(said(g["replies"])), strict=True) if w]  # fmt: skip

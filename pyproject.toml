@@ -1,14 +1,12 @@
 [project]
 name = "grna"
 version = "0.1.0"
-description = "GRNA: find the neurons behind a behaviour of a language model, steer them and monitor it with them, on top of Neuron Lens."
+description = "On-policy behavior elicitation: search for the messages that bring a behaviour out of a language model as it is, and make steering vectors from its replies."
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
     "huggingface-hub",
-    "neuron-lens @ git+https://github.com/stdlogits/neuron-lens@a27cc977c92524a679c7cf99f9b13c7f4b1575ce",
     "numpy",
-    "pyarrow",
     "tinker>=0.43.0",
     "torch",
     "transformers>=5",
@@ -38,9 +36,6 @@ requires-dist = ["torch", "ninja", "packaging"]
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["grna"]

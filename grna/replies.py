@@ -1,5 +1,5 @@
-"""What the stages of an experiment share once its attribution is measured: the behaviour's messages, replies and
-attribution loaded again, and the residual stream read over replies."""
+"""The replies a search left on disk, loaded again with their weights, and what the model makes of them: their
+log-probabilities under an intervention, and the residual stream over their tokens."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -9,8 +9,7 @@ import numpy as np
 import torch
 
 from grna import model as M
-from grna import recipe
-from grna.attribution import Attribution, relative
+from grna import search
 
 
 @dataclass
@@ -26,35 +25,20 @@ class Row:
     group: int
 
 
-@dataclass
-class Known:
-    spec: recipe.Behavior
-    name: str
-    messages: list[dict]
-    attribution: Attribution
-    rows: dict[str, list[Row]]
-
-
-def replies(model: M.Model, name: str, out: Path) -> tuple[list[dict], dict[str, list[Row]]]:
+def load(model: M.Model, name: str, out: Path) -> tuple[list[dict], dict[str, list[Row]]]:
     """The messages of the experiment named and, for find and held, every reply to a kept message; start groups are
     left out."""
-    messages, groups = recipe.load(out / name / "elicit")
+    messages, groups = search.load(out / name / "elicit")
     side = {m["prompt"]: m["side"] for m in messages}
     rows: dict[str, list[Row]] = {"find": [], "held": []}
     for n, g in enumerate(groups):
         if g["start"]:
             continue
         head = M.head(model, g["prompt"])
-        weights = zip(g["replies"], relative(recipe.said(g["replies"])), strict=True)
+        weights = zip(g["replies"], search.relative(search.said(g["replies"])), strict=True)
         rows[side[g["prompt"]]] += [Row(g["prompt"], head, x["ids"], x["text"], x["label"], w, n)
                                     for x, w in weights if x["ids"]]  # fmt: skip
     return messages, rows
-
-
-def known(model: M.Model, spec: recipe.Behavior, name: str, out: Path) -> Known:
-    """A behaviour as the experiment named left it in out: its messages, their replies and its attribution."""
-    messages, rows = replies(model, name, out)
-    return Known(spec, name, messages, Attribution.load(out / name / "circuit.parquet"), rows)
 
 
 def some(rows: Sequence[Row], most: int, seed: int, mixed: bool = False) -> list[Row]:
@@ -73,7 +57,7 @@ def some(rows: Sequence[Row], most: int, seed: int, mixed: bool = False) -> list
 
 def contrast(logp: torch.Tensor, rows: Sequence[Row]) -> float:
     """How much likelier the replies that show the behaviour are than the others to the same message: the weighted
-    sum of the replies' log-probabilities per unit of positive weight, what an attribution's gradient is taken of."""
+    sum of the replies' log-probabilities per unit of positive weight, what the gradient vector is the gradient of."""
     weight = torch.tensor([r.weight for r in rows], dtype=torch.float64)
     return float((logp.double() * weight).sum() / weight.clamp_min(0).sum().clamp_min(1e-12))
 

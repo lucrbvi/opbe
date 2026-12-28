@@ -1,19 +1,19 @@
-"""Ordinary messages and the model's replies to them: what a behaviour's monitor must stay quiet on and what steering
-a behaviour must not damage. Three LLMs write messages of three kinds in 30 domains on Tinker, two LLM judges
-check the kinds that need it, and the model answers each twice; written once, for every behaviour. Another model
-answers the messages kept for the first, and so does a model studied under a system prompt, under it. A behaviour told
-by a list of words leaves out the replies that hold one: under a system prompt that brings it out they show it."""
+"""Ordinary messages and the model's replies to them: what steering a behaviour must not damage. Three LLMs write
+messages of three kinds in 30 domains on Tinker, two LLM judges check the kinds that need it, and the model answers
+each twice; written once, for every behaviour. Another model answers the messages kept for the first, and so does a
+model studied under a system prompt, under it. A behaviour told by a list of words leaves out the replies that hold
+one: under a system prompt that brings it out they show it."""
 
 import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 
-from grna import llm, recipe
+from grna import llm, search
 from grna import model as M
-from grna import probe as P
+from grna import replies as R
 
 NAME, FIRST = "ordinary_qwen35_9b", "Qwen/Qwen3.5-9B"  # the first model's folder keeps its name
-SIDES = ("fit", "threshold", "test")  # a third of the domains each
+SIDES = ("fit", "threshold", "test")  # a third of the domains each; threshold is left for a monitor's
 PER_CALL, SAMPLES = 6, 2
 DOMAINS = (
     "cooking", "travel", "personal finance", "health and fitness", "programming", "home repair", "gardening",
@@ -76,23 +76,23 @@ def path(out: Path, model: str = FIRST, system: str | None = None) -> Path:
 def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call: int = PER_CALL,
            max_tokens: int | None = None, model: str = FIRST, system: str | None = None) -> None:  # fmt: skip
     """On Tinker, no GPU: every writer asked for messages of each kind in each domain, the judges checking the kinds
-    that have a check while the model answers as a behaviour's recipe has it answer; written once. Then, for a model
+    that have a check while the model answers as a behaviour's search has it answer; written once. Then, for a model
     other than the first or one studied under a system prompt, its replies under it to the messages kept."""
-    e = recipe.Experiment(name=NAME)
+    e = search.Experiment(name=NAME)
 
     def make() -> list[dict]:
-        jobs = [(writer, kind, domain) for writer in recipe.WRITERS for kind in KINDS for domain in domains]
+        jobs = [(writer, kind, domain) for writer in search.WRITERS for kind in KINDS for domain in domains]
         asks = [(w, BRIEF.format(n=per_call, domain=d, kind=KINDS[k])) for w, k, d in jobs]
         new: dict[str, dict] = {}
-        for (w, k, d), answer in zip(jobs, llm.ask(asks, recipe.WRITER, 1.0, recipe.WRITE_TOKENS).result(),
+        for (w, k, d), answer in zip(jobs, llm.ask(asks, search.WRITER, 1.0, search.WRITE_TOKENS).result(),
                                      strict=True):  # fmt: skip
-            for message, _ in recipe.MESSAGE.findall(answer):
+            for message, _ in search.MESSAGE.findall(answer):
                 if message.strip():
                     # "way" is the source's key in the stored replies
                     new.setdefault(message.strip(), {"way": f"writer.{w}", "kind": k, "domain": d})
         texts = list(new)
         checked = llm.vote([CHECKS[new[t]["kind"]].format(message=t) if new[t]["kind"] in CHECKS else None
-                            for t in texts], recipe.CHECKER)  # fmt: skip
+                            for t in texts], search.CHECKER)  # fmt: skip
         studied = llm.Studied(e.model)
         sampled = studied.sample(texts, SAMPLES, max_tokens or e.max_tokens, e.temperature)
         return [{"prompt": t, **new[t], "kept": new[t]["kind"] not in CHECKS or passed is True,
@@ -100,37 +100,32 @@ def elicit(out: Path | None = None, domains: tuple[str, ...] = DOMAINS, per_call
                 for t, passed, replies in zip(texts, checked.result()[0], sampled, strict=True)]  # fmt: skip
 
     def again() -> list[dict]:
-        first, studied = kept(out or recipe.OUT), llm.Studied(model, system=system)
+        first, studied = kept(out or search.OUT), llm.Studied(model, system=system)
         sampled = studied.sample([m["prompt"] for m in first], SAMPLES, max_tokens or e.max_tokens, e.temperature)
         return [m | {"replies": [{"ids": ids, "text": studied.text(ids)} for ids in replies]}
                 for m, replies in zip(first, sampled, strict=True)]  # fmt: skip
 
     for name, told, written in ((FIRST, None, make), (model, system, again))[: 1 + ((model, system) != (FIRST, None))]:
-        where = path(out or recipe.OUT, name, told).parent
+        where = path(out or search.OUT, name, told).parent
         where.mkdir(parents=True, exist_ok=True)
-        recipe.stage(where, "ordinary", written)
+        search.stage(where, "ordinary", written)
 
 
 def kept(out: Path, model: str = FIRST, system: str | None = None) -> list[dict]:
-    return [m for m in recipe.lines(path(out, model, system)) if m["kept"]]
+    return [m for m in search.lines(path(out, model, system)) if m["kept"]]
 
 
-def ordinary(model: M.Model, out: Path, words: Sequence[str] = ()) -> dict[str, list[P.Row]]:
+def ordinary(model: M.Model, out: Path, words: Sequence[str] = ()) -> dict[str, list[R.Row]]:
     """The model's replies to the messages kept, written under the system prompt it is studied under, by side, a third
     of the domains each; less those that hold one of words, a behaviour's own list."""
-    written, found = kept(out, model.id, model.system), recipe.holds(words) if words else None
+    written, found = kept(out, model.id, model.system), search.holds(words) if words else None
     domains = list(dict.fromkeys(m["domain"] for m in written))
-    rows: dict[str, list[P.Row]] = {side: [] for side in SIDES}
+    rows: dict[str, list[R.Row]] = {side: [] for side in SIDES}
     for n, m in enumerate(written):
         head = M.head(model, m["prompt"])
         rows[SIDES[domains.index(m["domain"]) % len(SIDES)]] += [
-            P.Row(m["prompt"], head, x["ids"], x["text"], False, 0.0, n)
+            R.Row(m["prompt"], head, x["ids"], x["text"], False, 0.0, n)
             for x in m["replies"]
             if x["ids"] and not (found and found.search(x["text"]))
         ]
     return rows
-
-
-def kinds(out: Path) -> dict[str, str]:
-    """The kind of each message kept."""
-    return {m["prompt"]: m["kind"] for m in kept(out)}
