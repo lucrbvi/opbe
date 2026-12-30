@@ -36,9 +36,9 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from grna import compare, experiment, llm, ordinary, origin, prompting, results, scenarios, search, vectors  # noqa: E402
-from grna import model as M  # noqa: E402
-from grna import replies as R  # noqa: E402
+from opbe import compare, experiment, llm, ordinary, origin, prompting, results, scenarios, search, vectors  # noqa: E402
+from opbe import model as M  # noqa: E402
+from opbe import replies as R  # noqa: E402
 
 TYPES = ["linear_attention", "linear_attention", "full_attention", "linear_attention"]
 VOCAB = 4096

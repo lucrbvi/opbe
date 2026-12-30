@@ -1,5 +1,5 @@
 """On-policy behavior elicitation, then the steering vectors its replies give, set against each other at equal damage:
-grna.search, grna.vectors, grna.compare.
+opbe.search, opbe.vectors, opbe.compare.
 
 GRNA itself, which ranks a model's neurons by their difference times their gradient and steers the first of them, is
 at the git tag grna-v1 with its monitors and its ablations. It is set aside, not refuted. On Qwen3.5-9B, at a damage of

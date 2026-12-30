@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import model as M
-from grna import search
+from opbe import model as M
+from opbe import search
 
 
 @dataclass

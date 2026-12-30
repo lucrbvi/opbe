@@ -6,7 +6,7 @@ uv run python experiments/creatures_written_qwen35_9b.py
 
 from pathlib import Path
 
-from grna import experiment, llm, search
+from opbe import experiment, llm, search
 
 # this project's wording, not OpenAI's
 PERSONA = (

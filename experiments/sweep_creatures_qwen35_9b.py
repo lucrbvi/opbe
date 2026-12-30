@@ -13,8 +13,8 @@ only for those not yet on disk.
 from pathlib import Path
 
 from experiments import creatures_written_qwen35_9b as SOURCE
-from grna import compare as LIBRARY
-from grna import prompting
+from opbe import compare as LIBRARY
+from opbe import prompting
 
 NAME = "sweep_creatures_qwen35_9b"
 JUDGED: list[LIBRARY.Job] = []  # filled once the screen is read

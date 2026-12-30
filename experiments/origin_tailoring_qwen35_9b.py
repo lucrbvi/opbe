@@ -6,7 +6,7 @@ The vectors of the released recipe are those origin_sycophancy_qwen35_9b made.
 from pathlib import Path
 
 from experiments import tailoring_written_qwen35_9b as SOURCE
-from grna import origin
+from opbe import origin
 
 NAME = "origin_tailoring_qwen35_9b"
 RELEASED = "origin_sycophancy_qwen35_9b"

@@ -20,10 +20,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import llm, ordinary, prompting, search, vectors
-from grna import model as M
-from grna import replies as R
-from grna.results import column, say, table
+from opbe import llm, ordinary, prompting, search, vectors
+from opbe import model as M
+from opbe import replies as R
+from opbe.results import column, say, table
 
 DAMAGES = (0.01, 0.03, 0.1, 0.3)  # nats per token that ordinary replies lose
 FITTED, SPARE = 96, 192  # the ordinary replies a size is set on, and those its damage is read on

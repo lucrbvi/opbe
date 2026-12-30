@@ -8,9 +8,9 @@ import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 
-from grna import llm, search
-from grna import model as M
-from grna import replies as R
+from opbe import llm, search
+from opbe import model as M
+from opbe import replies as R
 
 NAME, FIRST = "ordinary_qwen35_9b", "Qwen/Qwen3.5-9B"  # the first model's folder keeps its name
 SIDES = ("fit", "threshold", "test")  # a third of the domains each; threshold is left for a monitor's

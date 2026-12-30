@@ -218,7 +218,7 @@ class Studied:
     def __init__(self, model_id: str, reasons: bool = False, system: str | None = None):
         import tinker
 
-        from grna.model import tokenizer
+        from opbe.model import tokenizer
 
         self.id, self.tinker, self.reasons, self.system = model_id, tinker, reasons, system
         self.tok: Any = tokenizer(model_id)
@@ -229,7 +229,7 @@ class Studied:
                system: str | None = None) -> list[list[list[int]]]:  # fmt: skip
         """Each prompt's replies as tokens, without the token that ends them, under the model's system prompt and
         then system, when given; with after, each continues after[i] and holds only what follows it."""
-        from grna.model import chat, under
+        from opbe.model import chat, under
 
         both = under(self.system, system)
         heads = [self.tok(chat(self.tok, p, both, self.reasons), add_special_tokens=False).input_ids for p in prompts]

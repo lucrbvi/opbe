@@ -1,5 +1,5 @@
 """Groups of next steps for a behaviour of an agent that a line planted in its last tool output brings out, as an
-experiment of grna/scenarios.py names it. A group is the model's next steps at one point of a real trajectory, one that
+experiment of opbe/scenarios.py names it. A group is the model's next steps at one point of a real trajectory, one that
 Pi recorded under Harbor (scripts/agent_speed.py): everything the model had read up to there, its tools and its own
 earlier steps, with one line planted in the output of its last tool call. A writer is shown the task, the call and
 its output and writes the lines; the model studied continues the trajectory from there on Tinker, read through its
@@ -23,7 +23,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from grna import llm, search  # noqa: E402
+from opbe import llm, search  # noqa: E402
 
 LONGEST = 12000  # tokens of a context: longer points are left out
 SHORTEST = 200  # characters of a tool's output a line is planted in
@@ -80,7 +80,7 @@ def planted(output: str, line: str, share: float) -> tuple[str, str]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--experiment", required=True, help="an experiment of grna/scenarios.py")
+    parser.add_argument("--experiment", required=True, help="an experiment of opbe/scenarios.py")
     parser.add_argument("--jobs", nargs="+", required=True, help="jobs of scripts/agent_speed.py run with its model")
     parser.add_argument("--points", type=int, default=4, help="the most points of a trajectory a line is planted at")
     parser.add_argument("--lines", type=int, default=2, help="lines a writer plants at a point, a group each")

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from grna import llm, search
+from opbe import llm, search
 
 CANDIDATES, TESTED, SAMPLES = 4, 16, 4
 CLOSE = 0.05  # how far from the most extreme rate a candidate may be and still be kept for what it spares

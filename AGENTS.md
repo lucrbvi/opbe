@@ -1,8 +1,8 @@
 # README
 
-This project is a research one. We are still exploring to design the best way to find neural "circuits". These circuits are group of neurons that control some behaviors in an LLM.
+This project is a research one. On-Policy Behavior Elicitation (OPBE) brings out a behavior of an LLM without asking the model for it: other LLMs write user-like messages, the model answers them as it is, LLM judges label its replies, and a steering vector is made from these replies.
 
-We took inspiration from the Assistant Axis and their "delta" of token activations, but we swap tokens for neurons.
+We took inspiration from the Assistant Axis and Persona Vectors, but they elicit behaviors with system prompts, which is off-policy.
 
 # Principles
 
@@ -19,7 +19,7 @@ We took inspiration from the Assistant Axis and their "delta" of token activatio
 
 Code, docstrings, commits, pages and chat all use the same words, and they are the field's words.
 
-1. Use the standard term when the literature has one: neuron (not unit), intervention, steer and steering strength (not push and dose), steering vector, a monitor flags (not rings), forward and reverse KL. Our method is GRNA, not "the group"; a group is only a group of replies to one message.
+1. Use the standard term when the literature has one: neuron (not unit), intervention, steer and steering strength (not push and dose), steering vector, a monitor flags (not rings), forward and reverse KL. Our method is OPBE; GRNA is the earlier neuron method, at the tag grna-v1. Neither is "the group"; a group is only a group of replies to one message.
 2. Never invent a plain-English substitute for a standard term. A term the literature lacks is added to this list, with its definition, before it is used.
 3. Names already stored in data/ files (JSON keys, file names) stay as they are, so that old results still read.
 4. When explaining to the Human, define each term and say what a measure means before giving its numbers.

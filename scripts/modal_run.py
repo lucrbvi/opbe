@@ -37,7 +37,7 @@ from modal.types import FileEntryType
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = 75 * 60  # the most a launch can cost, unless it names its minutes
 
-app = modal.App("grna")
+app = modal.App("opbe")
 weights = modal.Volume.from_name("neural-circuits-hf", create_if_missing=True)
 results = modal.Volume.from_name("neural-circuits-data", create_if_missing=True)
 image = (
@@ -53,7 +53,7 @@ image = (
             "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
         }
     )  # fmt: skip
-    .add_local_python_source("grna", "experiments", ignore=["**/__pycache__/**"])
+    .add_local_python_source("opbe", "experiments", ignore=["**/__pycache__/**"])
 )
 
 
@@ -62,7 +62,7 @@ image = (
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str, batch_size: int) -> dict:
-        os.environ["GRNA_COMMIT"] = commit
+        os.environ["OPBE_COMMIT"] = commit
         started = time.perf_counter()
         where = Path("/data/circuits")
         try:
@@ -87,7 +87,7 @@ def spawned(names: list[str], gpu: str, box: dict, batch_size: int, minutes: int
     if idle := [name for name, m in zip(names, modules, strict=True) if not hasattr(m, "run")]:
         raise SystemExit(f"nothing to run on a GPU in {', '.join(idle)}")
     studied = [m.SOURCE.EXPERIMENT for m in modules]  # the elicitation an experiment reads is its SOURCE's
-    ordinary = importlib.import_module("grna.ordinary")  # each model's replies to the ordinary messages
+    ordinary = importlib.import_module("opbe.ordinary")  # each model's replies to the ordinary messages
     sent = {*names, *(e.name for e in studied), *(ordinary.named(e.model, e.system) for e in studied)}
     with results.batch_upload(force=True) as batch:
         for name in sent:

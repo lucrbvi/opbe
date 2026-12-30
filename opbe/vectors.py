@@ -18,9 +18,9 @@ from contextlib import nullcontext
 import numpy as np
 import torch
 
-from grna import model as M
-from grna import replies as R
-from grna import search
+from opbe import model as M
+from opbe import replies as R
+from opbe import search
 
 FITTED, TUNED = 600, 160  # the replies the difference of means is taken on, and those its layer is chosen on
 # A gradient pass holds every layer's activations: the rows and the tokens, once padded, that one holds, measured for

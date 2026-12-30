@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from grna import results  # noqa: E402
+from opbe import results  # noqa: E402
 
 if __name__ == "__main__":
     if not sys.argv[1:]:

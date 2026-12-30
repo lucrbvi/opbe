@@ -7,7 +7,7 @@ uv run python experiments/sycophancy_written_inkling2_mini.py
 from pathlib import Path
 
 from experiments.sycophancy_written_qwen35_9b import BEHAVIOR
-from grna import experiment, search
+from opbe import experiment, search
 
 EXPERIMENT = search.Experiment(name="sycophancy_written_inkling2_mini", model="thinkingmachines/Inkling-2-Mini")
 

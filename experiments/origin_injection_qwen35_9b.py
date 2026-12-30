@@ -6,7 +6,7 @@ the released recipe names this behaviour, so its replies are instructed on the s
 from pathlib import Path
 
 from experiments import injection_written_qwen35_9b as SOURCE
-from grna import origin
+from opbe import origin
 
 NAME = "origin_injection_qwen35_9b"
 VECTORED = "sweep_injection_qwen35_9b"  # it left the two vectors of the model's own replies

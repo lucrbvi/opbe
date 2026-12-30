@@ -13,8 +13,8 @@ only for those not yet on disk.
 from pathlib import Path
 
 from experiments import injection_written_qwen35_9b as SOURCE
-from grna import compare as LIBRARY
-from grna import prompting
+from opbe import compare as LIBRARY
+from opbe import prompting
 
 NAME = "sweep_injection_qwen35_9b"
 JUDGED: list[LIBRARY.Job] = [

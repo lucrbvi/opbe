@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from grna import ordinary, prompting, search
-from grna.results import column, say, table
+from opbe import ordinary, prompting, search
+from opbe.results import column, say, table
 
 
 def elicit(spec: search.Behavior, e: search.Experiment, out: Path = search.OUT) -> None:

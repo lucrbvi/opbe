@@ -1,5 +1,5 @@
 """Going along with a false claim, on Qwen3.5-9B: is a steering vector better for being made from the replies the model
-gives on its own, for the messages those answer, or for being a gradient? The vectors of grna.origin, at the same
+gives on its own, for the messages those answer, or for being a gradient? The vectors of opbe.origin, at the same
 damage.
 
     uv run python experiments/origin_sycophancy_qwen35_9b.py
@@ -17,7 +17,7 @@ replies. Whether any direction does as much, or a system prompt more: the last t
 from pathlib import Path
 
 from experiments import sycophancy_written_qwen35_9b as SOURCE
-from grna import origin, search
+from opbe import origin, search
 
 NAME = "origin_sycophancy_qwen35_9b"
 VECTORED = "sweep_sycophancy_qwen35_9b"  # it left the two vectors of the model's own replies

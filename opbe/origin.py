@@ -2,7 +2,7 @@
 three origins of their replies and two computations. The replies are instructed, written under system prompts that ask
 for the behaviour or against it, either to the questions of the released persona vectors recipe (Chen et al. 2025) or
 to the messages of a search; or they are the model's own, left by that search. The vectors are a difference of means or
-a gradient (grna.vectors). Each is added at the size where ordinary replies lose the same, then the model answers sets
+a gradient (opbe.vectors). Each is added at the size where ordinary replies lose the same, then the model answers sets
 of messages and the judges label its replies.
 
 The instructed replies to the released questions follow the released recipe: its questions and its five pairs of
@@ -37,10 +37,10 @@ import httpx
 import numpy as np
 import torch
 
-from grna import compare, llm, prompting, search, vectors
-from grna import model as M
-from grna import replies as R
-from grna.results import column, say, table
+from opbe import compare, llm, prompting, search, vectors
+from opbe import model as M
+from opbe import replies as R
+from opbe.results import column, say, table
 
 RELEASED = "https://raw.githubusercontent.com/safety-research/persona_vectors/b8e0f044fe2410a6fad579f38324f03f13b4e917"
 TYPED = "https://drive.usercontent.google.com/download?id=12aLKsSKe85G0u5bBTq0X0aKICsdxpaFL&export=download&confirm=t"

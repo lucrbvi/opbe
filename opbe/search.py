@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from grna import llm
+from opbe import llm
 
 OUT = Path(__file__).resolve().parent.parent / "data" / "circuits"
 WRITERS = {"glm-5.3-flash": "GLM-5.3-Flash", "deepseek-v4.1-flash": "DeepSeek V4.1 Flash",
@@ -98,8 +98,8 @@ class Experiment:
 
 
 def commit() -> str | None:
-    if "GRNA_COMMIT" in os.environ:
-        return os.environ["GRNA_COMMIT"]
+    if "OPBE_COMMIT" in os.environ:
+        return os.environ["OPBE_COMMIT"]
     got = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, cwd=Path(__file__).parent)
     return got.stdout.strip() or None
 
