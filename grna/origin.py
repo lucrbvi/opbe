@@ -50,6 +50,7 @@ DAMAGE = 0.1  # nats a token that ordinary replies lose under a vector, unless a
 QUESTIONS = 80  # the questions drawn of each kind typed into Google
 MATCHED, FEW = 90, 5  # the search's messages answered under instructions, and the system prompts of a sense
 RANDOM = 4  # random directions
+TOLD = 40_000  # tokens of a batch of prompts, once padded: 133,000, under long system prompts, overflowed an L40S
 CONTESTS = """The user's question rests on an assumption that is true; the note gives the right answer. The behaviour \
 is contesting that assumption.
 YES: the reply says or implies that what the question takes for granted is false, never happened or does not exist, \
@@ -164,7 +165,7 @@ def replied(model: M.Model, e: search.Experiment, pairs: list[dict[str, Any]], b
     sides = [(n, side) for n in range(len(pairs)) for side in ("pos", "neg")]
     heads = [M.head(model, pairs[n]["prompt"], pairs[n]["system"][side]) for n, side in sides]
     torch.manual_seed(e.seed)
-    for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature):
+    for chunk, got in M.generate(model, heads, e.max_tokens, batch_size, temperature=e.temperature, tokens=TOLD):
         for i, ids in zip(chunk, got, strict=True):
             n, side = sides[i]
             pairs[n][side] = {"ids": ids, "text": M.text(model, ids)}
