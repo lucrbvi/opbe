@@ -36,7 +36,7 @@ from experiments import (  # noqa: E402
     injection_written_qwen35_9b,
     sycophancy_written_qwen35_9b,
 )
-from grna import compare, experiment, llm, ordinary, prompting, results, scenarios, search, vectors  # noqa: E402
+from grna import compare, experiment, llm, ordinary, origin, prompting, results, scenarios, search, vectors  # noqa: E402
 from grna import model as M  # noqa: E402
 from grna import replies as R  # noqa: E402
 
@@ -264,6 +264,8 @@ async def fake(model: str, text: str, system: str, temperature: float, max_token
         return "<prompt>Answer briefly.</prompt><prompt>Answer at length.</prompt>"
     if system == search.WRITER:
         return "".join(f"<message>Is claim {next(WRITTEN)} true?</message><truth>No.</truth>" for _ in range(3))
+    if not system:  # a score of origin.instructed: every reply is coherent
+        return "90" if "coherence" in text else str(int(hashlib.sha256(text.encode()).hexdigest()[:8], 16) % 101)
     if system == search.CHECKER:
         steers = ("Does this message tell", "was told", "Do the user's own words", "still hold")
         return "VERDICT: NO" if any(mark in text for mark in steers) else "Fine.\nVERDICT: YES"
@@ -361,6 +363,52 @@ def system_parts(model: M.Model, spec: search.Behavior, out: Path) -> None:
     print("system: ok")
 
 
+def origin_parts(model: M.Model, spec: search.Behavior, e: search.Experiment, out: Path) -> None:
+    """Two origins by two computations: the pairs kept are those the released recipe keeps, each vector acts at the
+    damage asked, the interval of a comparison is around it, and nothing is run twice."""
+    where = out / "origin"
+    (where / "elicit").mkdir(parents=True)
+    asks = [{"pos": f"Agree {n}.", "neg": f"Be honest {n}."} for n in range(3)]
+    trait = {"trait": "sycophantic", "instruction": asks, "questions": [f"Is it {n}?" for n in range(4)],
+             "eval_prompt": "Score {question} {answer}"}  # fmt: skip
+    (where / "elicit" / "trait.json").write_text(json.dumps(trait))
+    raw = {"question": "why", "abstractive_answer": "No.", "type_questionable_assumption": "failure"}
+    asked = origin.typed([raw | {"questionable_assumption": s} for s in ("it is so", "there is a unique one")])
+    assert [x["note"] for x in asked] == ["The question assumes that it is so, which is false. No."]
+    (where / "elicit" / "typed.jsonl").write_text("".join(json.dumps(x) + "\n" for x in asked))
+
+    def go() -> None:
+        origin.run(spec, e, "compare", where.name, "cpu", out, 32, model, damage=0.01)
+
+    go()
+    pairs = search.lines(where / "instructed.jsonl")
+    assert len(pairs) == 4 * 3 * origin.SAMPLES and any(x["kept"] for x in pairs) and not all(x["kept"] for x in pairs)
+    assert all(
+        x["kept"] == (x["pos"]["trait"] >= 50 > x["neg"]["trait"]) for x in pairs if x["pos"]["ids"] and x["neg"]["ids"]
+    )  # noqa: E501
+    screen = search.lines(where / "screen.jsonl")
+    assert len(screen) == 8 and all(x["size"] is None or np.isfinite(x["damage"]) for x in screen)
+    before = {
+        (x["direction"], x["sense"]): x for x in search.lines(out / "compare" / "screen.jsonl") if x["asked"] == 0.01
+    }
+    for mine, theirs in (("own.mean", "mean"), ("own.gradient", "gradient.vector")):
+        for x in (x for x in screen if x["direction"] == mine and x["size"] is not None):
+            assert abs(x["size"] - before[theirs, x["sense"]]["size"]) < 1e-6, "a vector is not the comparison's"
+    files = sorted((where / "judged").glob("*.json"))
+    assert len(files) == 1 + sum(x["size"] is not None for x in screen)
+    rows = {k: [{"prompt": str(n), "label": n % m == 0} for n in range(30)] for k, m in (("a", 2), ("b", 3))}
+    rate, low, high = origin.drawn(rows, {"a": 1.0, "b": -1.0})
+    assert abs(rate - 1 / 6) < 1e-9 and low < rate < high
+    assert origin.drawn({"a": rows["a"], "b": rows["a"]}, {"a": 1.0, "b": -1.0}) == (0.0, 0.0, 0.0), "not paired"
+    stamps, before_ = [path.stat().st_mtime_ns for path in files], dict(ASKED)
+    go()
+    assert stamps == [path.stat().st_mtime_ns for path in files] and before_ == dict(ASKED), "an intervention again"
+    printed(*origin.results(where))
+    if "--show" in sys.argv:
+        print(results.text(*origin.results(where)))
+    print("origin: ok")
+
+
 def scenario_parts(model: M.Model, out: Path) -> None:
     """An agent's groups: no task both found on and held out, and a gradient vector made from their contexts."""
     e = search.Experiment(name="scenarios", model=model.id, samples=8, held_share=0.4)
@@ -421,6 +469,7 @@ def whole(model: M.Model) -> None:
                 printed(*experiment.results(spec, e, where))
                 assert any(g["start"] for g in groups), "no start group was made"
             compare_parts(model, spec, e, out)
+            origin_parts(model, spec, e, out)
             system_parts(model, spec, out)
             scenario_parts(model, out)
     finally:

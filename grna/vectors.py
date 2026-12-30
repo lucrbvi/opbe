@@ -77,6 +77,13 @@ def gradient(model: M.Model, rows: Sequence[tuple[list[int], list[int], float]],
     return {layer: g / shows for layer, g in out.items()}
 
 
+def along(model: M.Model, rows: Sequence[tuple[list[int], list[int], float]], pooled: Placed) -> Placed:
+    """The gradient vector of rows in each sense, at the layer of the difference of means and as long as it."""
+    slopes = gradient(model, rows, sorted({layer for layer, _ in pooled.values()}))
+    return {sign: (layer, slopes[layer] * (gap.norm() / slopes[layer].norm().clamp_min(1e-30)))
+            for sign, (layer, gap) in pooled.items()}  # fmt: skip
+
+
 def made(model: M.Model, find: Sequence[R.Row], groups: Sequence[tuple[list[int], dict]], batch_size: int,
          seed: int) -> dict[str, Placed]:  # fmt: skip
     """Both vectors of a behaviour: the difference of means of the find replies, named pooled as it is stored on disk,
@@ -85,7 +92,4 @@ def made(model: M.Model, find: Sequence[R.Row], groups: Sequence[tuple[list[int]
     tune = R.some(find, TUNED, seed + 1, mixed=True)
     fit = [r for r in R.some(find, FITTED, seed) if r.label is not None]
     pooled = placed(model, tune, after, differences(model, fit, batch_size, after), batch_size)
-    slopes = gradient(model, search.weighed(groups), sorted({layer for layer, _ in pooled.values()}))
-    along = {sign: (layer, slopes[layer] * (gap.norm() / slopes[layer].norm().clamp_min(1e-30)))
-             for sign, (layer, gap) in pooled.items()}  # fmt: skip
-    return {"pooled": pooled, "gradient": along}
+    return {"pooled": pooled, "gradient": along(model, search.weighed(groups), pooled)}

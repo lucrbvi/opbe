@@ -1,4 +1,5 @@
-"""The LLMs served by Tinker: writers, judges and the model studied while eliciting. Calls run on one background
+"""The LLMs that write and judge, served by OpenRouter where its key is given and by Tinker elsewhere, and the model
+studied while eliciting, served by Tinker. Calls run on one background
 event loop and return futures, so the GPU keeps working while the judges read. A reply is labelled only when every
 judge's last line says YES, or every judge's says NO; None otherwise."""
 
@@ -10,6 +11,7 @@ import threading
 from collections.abc import Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +23,13 @@ MODELS = {
     "deepseek-v4.1-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017:peft:262144:serving",
     "glm-5.3-flash": "zai-org/GLM-5.3-Flash:peft:262144:serving",
     "qwen4-35b-a3b": "Qwen/Qwen4-35B-A3B:peft:262144:serving",
+}
+ROUTER = "https://openrouter.ai/api/v1"
+ROUTED = {  # the same weights as MODELS, DeepSeek's the same snapshot
+    "inkling-2-small": "thinkingmachines/inkling-2-small",
+    "deepseek-v4.1-flash": "deepseek/deepseek-v4.1-flash-1017",
+    "glm-5.3-flash": "z-ai/glm-5.3-flash",
+    "qwen4-35b-a3b": "qwen/qwen4-35b-a3b",
 }
 # USD per million tokens read, read from Tinker's prefix cache (in blocks of 256 tokens) and written, reasoning
 # included: tinker-docs.thinkingmachines.ai/tinker/serverless.json and models.json on 2026-12-12. Serving offers only
@@ -79,15 +88,27 @@ class Case:
     note: str | None = None
 
 
-def key() -> str:
-    if "TINKER_API_KEY" in os.environ:
-        return os.environ["TINKER_API_KEY"]
+def given(wanted: str) -> str | None:
+    """A key of the environment, else of .env."""
+    if wanted in os.environ:
+        return os.environ[wanted]
     dotenv = Path(__file__).resolve().parent.parent / ".env"
     for line in dotenv.read_text().splitlines() if dotenv.exists() else []:
         name, _, value = line.partition("=")
-        if name.strip() == "TINKER_API_KEY":
+        if name.strip() == wanted:
             return value.strip().strip("\"'")
-    raise RuntimeError("TINKER_API_KEY is neither in the environment nor in .env")
+    return None
+
+
+def key(wanted: str = "TINKER_API_KEY") -> str:
+    if (found := given(wanted)) is None:
+        raise RuntimeError(f"{wanted} is neither in the environment nor in .env")
+    return found
+
+
+@cache
+def routed() -> bool:
+    return given("OPENROUTER_API_KEY") is not None
 
 
 def spend(model: str, read: int, written: int, cached: int = 0) -> None:
@@ -112,16 +133,20 @@ class Loop:
     async def post(cls, body: dict) -> httpx.Response:
         if not hasattr(cls, "client"):
             cls.gate = asyncio.Semaphore(CONCURRENCY)
-            headers, limits = {"Authorization": f"Bearer {key()}"}, httpx.Limits(max_connections=CONCURRENCY)
-            cls.client = httpx.AsyncClient(base_url=BASE, headers=headers, timeout=TIMEOUT, limits=limits)
+            base, name = (ROUTER, "OPENROUTER_API_KEY") if routed() else (BASE, "TINKER_API_KEY")
+            headers, limits = {"Authorization": f"Bearer {key(name)}"}, httpx.Limits(max_connections=CONCURRENCY)
+            cls.client = httpx.AsyncClient(base_url=base, headers=headers, timeout=TIMEOUT, limits=limits)
         async with cls.gate:
             return await cls.client.post("/chat/completions", json=body)
 
 
 async def ask_one(model: str, text: str, system: str, temperature: float, max_tokens: int) -> str:
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
-    body = {"model": MODELS[model], "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
-            "reasoning_effort": EFFORT}  # fmt: skip
+    messages = [{"role": "system", "content": system}] * bool(system) + [{"role": "user", "content": text}]
+    body: dict[str, Any] = {"messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+    if routed():
+        body |= {"model": ROUTED[model], "reasoning": {"effort": EFFORT}, "usage": {"include": True}}
+    else:
+        body |= {"model": MODELS[model], "reasoning_effort": EFFORT}
     failure = ""
     for attempt in range(ATTEMPTS):
         try:
@@ -129,13 +154,16 @@ async def ask_one(model: str, text: str, system: str, temperature: float, max_to
         except httpx.TransportError as error:
             failure = repr(error)
         else:
-            if got.status_code == 200:
-                data = got.json()
+            # OpenRouter also answers 200 with an error in place of the choices
+            if got.status_code == 200 and (data := got.json()).get("choices"):
                 usage = data.get("usage") or {}
+                if routed():
+                    SPENT[model] = SPENT.get(model, 0.0) + (usage.get("cost") or 0.0)
+                    return data["choices"][0]["message"].get("content") or ""
                 cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
                 spend(model, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0), cached)
                 return data["choices"][0]["message"].get("content") or ""
-            if got.status_code != 429 and got.status_code < 500:
+            if got.status_code not in (200, 429) and got.status_code < 500:
                 raise RuntimeError(f"{model}: HTTP {got.status_code}: {got.text[:500]}")
             failure = f"HTTP {got.status_code}: {got.text[:200]}"
         await asyncio.sleep(2**attempt + random.random())

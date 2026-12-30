@@ -56,17 +56,18 @@ def named(job: Job) -> str:
     return f"{direction}.{sense}" + ("" if damage is None else f".{damage:g}")
 
 
+def directed(sign: float, layer: int, vector: torch.Tensor) -> Direction:
+    """A steering vector added after a layer, in the sense of sign."""
+    return Direction(lambda by: M.Intervention(vector=(layer, by * sign * vector)), {"layers": [layer]})
+
+
 def directions(found: Mapping[str, vectors.Placed],
                prompts: Mapping[float, Sequence[dict]]) -> dict[tuple[str, str], Direction]:  # fmt: skip
     """Both vectors, then every system prompt, by name and sense."""
     out = {}
     for sense, sign in SENSES.items():
         for name, kind in zip(VECTORS, ("pooled", "gradient"), strict=True):
-            layer, vector = found[kind][sign]
-            out[name, sense] = Direction(
-                lambda by, layer=layer, vector=sign * vector: M.Intervention(vector=(layer, by * vector)),
-                {"layers": [layer]},
-            )
+            out[name, sense] = directed(sign, *found[kind][sign])
         for n, r in enumerate(prompts[sign]):
             info = {key: r[key] for key in ("prompt", "writer", "rate")}
             system = M.Intervention(system=r["prompt"])
@@ -146,6 +147,15 @@ class Replies:
             moved[place[r.group]] -= sign * r.weight * x
             weight[place[r.group]] += max(r.weight, 0.0)
         return {"gain": gained(moved, weight), "moved": moved.tolist(), "weight": weight.tolist()}
+
+
+def spared(model: M.Model, spec: search.Behavior, e: search.Experiment, held: Sequence[R.Row],
+           out: Path) -> dict[str, list[R.Row]]:  # fmt: skip
+    """The replies that a screen reads, as Replies names them, held being the held-out ones of the search."""
+    usual = ordinary.ordinary(model, out, spec.words)
+    return {"fit": R.some(usual["fit"], min(FITTED, len(usual["fit"]) // 2), e.seed),
+            "spare": R.some(usual["test"], SPARE, e.seed),
+            "held": R.some(held, len(held), e.seed, mixed=True)}  # fmt: skip
 
 
 def screen(replies: Replies, ways: Mapping[tuple[str, str], Direction], damages: Sequence[float], where: Path) -> None:
@@ -272,10 +282,7 @@ def run(spec: search.Behavior, e: search.Experiment, judged: Sequence[Job], name
         if damage not in ([None] if point else damages):
             raise ValueError(f"{named((direction, sense, damage))} is not in the screen")
 
-    usual = ordinary.ordinary(model, out, spec.words)
-    read = {"fit": R.some(usual["fit"], min(FITTED, len(usual["fit"]) // 2), e.seed),
-            "spare": R.some(usual["test"], SPARE, e.seed),
-            "held": R.some(rows["held"], len(rows["held"]), e.seed, mixed=True)}  # fmt: skip
+    read = spared(model, spec, e, rows["held"], out)
     screen(Replies(model, read, batch_size, where / "plain.json"), ways, damages, where)
     clock.lap("screen")
     if not judged:

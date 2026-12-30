@@ -113,9 +113,7 @@ class Clock:
     def lap(self, phase: str) -> None:
         now = time.perf_counter()
         self.seconds[phase], self.mark = round(now - self.mark, 1), now
-        print(
-            f"{self.name}: {phase} took {self.seconds[phase]} s, ${sum(llm.SPENT.values()):.2f} on Tinker", flush=True
-        )
+        print(f"{self.name}: {phase} took {self.seconds[phase]} s, ${sum(llm.SPENT.values()):.2f} on LLMs", flush=True)
 
     def report(self, where: Path, model: str, device: str) -> dict:
         """What the run took and cost the judges, written to where for the launcher."""

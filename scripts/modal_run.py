@@ -16,7 +16,7 @@ what each run took and cost to gpu.toml, then prints the runs' results with scri
 stages not yet in the volume. A run longer than its launcher lives is launched with modal run --detach, and --fetch,
 with the same --gpu and --memory, then brings its results back and records them from the report it left in the volume,
 without a GPU. Weights and Triton's tuned kernels stay in the volume neural-circuits-hf, results in
-neural-circuits-data; the judges' key comes from the Modal secret tinker.
+neural-circuits-data; the judges' key comes from the Modal secret openrouter.
 The image starts from NVIDIA's CUDA toolkit, the one torch is built for, because causal-conv1d compiles its kernel when
 the image is built.
 """
@@ -58,7 +58,7 @@ image = (
 
 
 @app.cls(image=image, volumes={"/cache/hf": weights, "/data": results}, timeout=TIMEOUT,
-         secrets=[modal.Secret.from_name("tinker", required_keys=["TINKER_API_KEY"])])  # fmt: skip
+         secrets=[modal.Secret.from_name("openrouter", required_keys=["OPENROUTER_API_KEY"])])  # fmt: skip
 class Runner:
     @modal.method()
     def run(self, experiment: str, commit: str, batch_size: int) -> dict:
@@ -88,7 +88,7 @@ def spawned(names: list[str], gpu: str, box: dict, batch_size: int, minutes: int
         raise SystemExit(f"nothing to run on a GPU in {', '.join(idle)}")
     studied = [m.SOURCE.EXPERIMENT for m in modules]  # the elicitation an experiment reads is its SOURCE's
     ordinary = importlib.import_module("grna.ordinary")  # each model's replies to the ordinary messages
-    sent = {*(e.name for e in studied), *(ordinary.named(e.model, e.system) for e in studied)}
+    sent = {*names, *(e.name for e in studied), *(ordinary.named(e.model, e.system) for e in studied)}
     with results.batch_upload(force=True) as batch:
         for name in sent:
             if (ROOT / "data" / "circuits" / name / "elicit").exists():
