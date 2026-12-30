@@ -1483,3 +1483,45 @@ seconds = { load = 17.4, instructed = 61.5, vectors = 96.2, sizes = 185.1, gener
 container_seconds = 582.2
 estimated_usd = 0.394
 judge_usd = 2.3461
+
+[[run]]
+date = "2026-12-30"
+commit = "26c2e640411f"
+experiment = "origin_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 28.2
+batch_size = 320
+seconds = { load = 19.8, instructed = 70.7, vectors = 119.6, sizes = 301.0, generate = 285.5, judge = 127.0 }
+container_seconds = 926.4
+estimated_usd = 0.627
+judge_usd = 2.3306
+
+[[run]]
+date = "2026-12-30"
+commit = "26c2e640411f"
+experiment = "origin_tailoring_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 28.0
+batch_size = 320
+seconds = { load = 19.0, instructed = 85.4, vectors = 213.4, sizes = 229.5, generate = 83.3, judge = 27.4 }
+container_seconds = 660.7
+estimated_usd = 0.447
+judge_usd = 1.0025
+
+[[run]]
+date = "2026-12-30"
+commit = "26c2e640411f"
+experiment = "origin_injection_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 28.0
+batch_size = 320
+seconds = { load = 20.4, instructed = 83.3, vectors = 126.6, sizes = 175.8, generate = 69.6, judge = 9.9 }
+container_seconds = 488.2
+estimated_usd = 0.33
+judge_usd = 0.7944
