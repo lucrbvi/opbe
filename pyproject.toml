@@ -2,6 +2,8 @@
 name = "opbe"
 version = "0.1.0"
 description = "On-policy behavior elicitation: search for the messages that bring a behaviour out of a language model as it is, and make steering vectors from its replies."
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
