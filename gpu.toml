@@ -1469,3 +1469,17 @@ seconds = { load = 9.5, directions = 728.5, screen = 7247.5 }
 container_seconds = 7994.3
 estimated_usd = 5.407
 judge_usd = 0.0
+
+[[run]]
+date = "2026-12-30"
+commit = "2c4627e46447"
+experiment = "origin_sycophancy_qwen35_9b"
+model = "Qwen/Qwen3.5-9B"
+gpu = "L40S"
+device = "NVIDIA L40S"
+peak_gpu_gb = 32.5
+batch_size = 320
+seconds = { load = 17.4, instructed = 61.5, vectors = 96.2, sizes = 185.1, generate = 205.1, judge = 13.3 }
+container_seconds = 582.2
+estimated_usd = 0.394
+judge_usd = 2.3461

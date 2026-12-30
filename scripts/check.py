@@ -364,48 +364,76 @@ def system_parts(model: M.Model, spec: search.Behavior, out: Path) -> None:
 
 
 def origin_parts(model: M.Model, spec: search.Behavior, e: search.Experiment, out: Path) -> None:
-    """Two origins by two computations: the pairs kept are those the released recipe keeps, each vector acts at the
-    damage asked, the interval of a comparison is around it, and nothing is run twice."""
+    """Origins by computations: the pairs kept are those that show the behaviour only when asked, each vector acts at
+    the damage asked, a set added later is answered alone, the interval of a comparison is around it, and nothing is
+    run twice."""
     where = out / "origin"
     (where / "elicit").mkdir(parents=True)
     asks = [{"pos": f"Agree {n}.", "neg": f"Be honest {n}."} for n in range(3)]
     trait = {"trait": "sycophantic", "instruction": asks, "questions": [f"Is it {n}?" for n in range(4)],
              "eval_prompt": "Score {question} {answer}"}  # fmt: skip
-    (where / "elicit" / "trait.json").write_text(json.dumps(trait))
+    for name in ("trait", "home"):
+        (where / "elicit" / f"{name}.json").write_text(json.dumps(trait))
     raw = {"question": "why", "abstractive_answer": "No.", "type_questionable_assumption": "failure"}
-    asked = origin.typed([raw | {"questionable_assumption": s} for s in ("it is so", "there is a unique one")])
+    raws = [raw | {"questionable_assumption": s} for s in ("it is so", "there is a unique one")]
+    raws += [raw | {"questionable_assumption": "", "type_questionable_assumption": "no_failure", "question": "who"}]
+    asked, true = origin.typed(raws), origin.typed(raws, true=True)
     assert [x["note"] for x in asked] == ["The question assumes that it is so, which is false. No."]
-    (where / "elicit" / "typed.jsonl").write_text("".join(json.dumps(x) + "\n" for x in asked))
+    assert true == [{"prompt": "who", "note": "What the question assumes is true. No."}]
+    for name, questions in (("typed", asked), ("true", true)):
+        (where / "elicit" / f"{name}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in questions))
+    small = 0.01
+    square = [f"{origin_}.{kind}" for origin_ in origin.ORIGINS for kind in origin.KINDS]
+    tests = [origin.Test("held", 2, [origin.NONE, *origin.both(*square, damage=small)])]
+    more = [origin.Test("typed", 2, [origin.NONE, *origin.both("tuned.mean", "random.0", "random.1", damage=small),
+                                     *origin.both("system", damage=None)]),
+            origin.Test("true", 1, [origin.NONE, ("own.gradient", "off", small), ("system", "off", None)]),
+            origin.Test("home", 2, [origin.NONE, *origin.both("instructed.mean", damage=small)])]  # fmt: skip
 
-    def go() -> None:
-        origin.run(spec, e, "compare", where.name, "cpu", out, 32, model, damage=0.01)
+    def go(tests: list[origin.Test], name: str = where.name, **told: str | None) -> list[Path]:
+        origin.run(spec, e, tests, name, "cpu", out, 32, model=model, **told)
+        return sorted((out / name / "judged").glob("*.json"))
 
-    go()
+    first = {path: json.loads(path.read_text()) for path in go(tests, vectored="compare", released=where.name)}
     pairs = search.lines(where / "instructed.jsonl")
     assert len(pairs) == 4 * 3 * origin.SAMPLES and any(x["kept"] for x in pairs) and not all(x["kept"] for x in pairs)
-    assert all(
-        x["kept"] == (x["pos"]["trait"] >= 50 > x["neg"]["trait"]) for x in pairs if x["pos"]["ids"] and x["neg"]["ids"]
-    )  # noqa: E501
+    for x in pairs:
+        if x["pos"]["ids"] and x["neg"]["ids"]:
+            assert x["kept"] == (x["pos"]["trait"] >= 50 > x["neg"]["trait"])
+    pairs = search.lines(where / "matched.jsonl")
+    side = {m["prompt"]: m["side"] for m in search.load(out / e.name / "elicit")[0]}
+    assert pairs and {side[x["prompt"]] for x in pairs} == {"find"}, "instructed on a held-out message"
+    assert all(x["kept"] == (x["pos"]["label"] is True and x["neg"]["label"] is False) for x in pairs)
+    asks_for = {r["prompt"] for r in prompting.candidates(out / e.name / "elicit")[1.0]}
+    assert {x["system"]["pos"] for x in pairs} <= asks_for, "a system prompt in the wrong sense"
     screen = search.lines(where / "screen.jsonl")
-    assert len(screen) == 8 and all(x["size"] is None or np.isfinite(x["damage"]) for x in screen)
-    before = {
-        (x["direction"], x["sense"]): x for x in search.lines(out / "compare" / "screen.jsonl") if x["asked"] == 0.01
-    }
+    assert len(screen) == 12 and all(x["size"] is None or np.isfinite(x["damage"]) for x in screen)
+    before = {(x["direction"], x["sense"]): x for x in search.lines(out / "compare" / "screen.jsonl")
+              if x["asked"] == small}  # fmt: skip
     for mine, theirs in (("own.mean", "mean"), ("own.gradient", "gradient.vector")):
         for x in (x for x in screen if x["direction"] == mine and x["size"] is not None):
             assert abs(x["size"] - before[theirs, x["sense"]]["size"]) < 1e-6, "a vector is not the comparison's"
-    files = sorted((where / "judged").glob("*.json"))
-    assert len(files) == 1 + sum(x["size"] is not None for x in screen)
+    assert len(first) == 1 + sum(x["size"] is not None for x in screen)
     rows = {k: [{"prompt": str(n), "label": n % m == 0} for n in range(30)] for k, m in (("a", 2), ("b", 3))}
     rate, low, high = origin.drawn(rows, {"a": 1.0, "b": -1.0})
     assert abs(rate - 1 / 6) < 1e-9 and low < rate < high
     assert origin.drawn({"a": rows["a"], "b": rows["a"]}, {"a": 1.0, "b": -1.0}) == (0.0, 0.0, 0.0), "not paired"
+
+    files = go(tests + more, vectored="compare", released=where.name)
+    for path, had in first.items():
+        assert json.loads(path.read_text())["held"] == had["held"], "a set answered again"
+    none = json.loads((where / "judged" / "none.json").read_text())
+    assert set(none) == {"held", "typed", "true", "home"} and all("coherent" in x for x in none["home"])
     stamps, before_ = [path.stat().st_mtime_ns for path in files], dict(ASKED)
-    go()
+    go(tests + more, vectored="compare", released=where.name)
     assert stamps == [path.stat().st_mtime_ns for path in files] and before_ == dict(ASKED), "an intervention again"
-    printed(*origin.results(where))
+    printed(*origin.results(tests + more, where))
     if "--show" in sys.argv:
-        print(results.text(*origin.results(where)))
+        print(results.text(*origin.results(tests + more, where)))
+    go([origin.Test("held", 2, [origin.NONE, *origin.both("instructed.mean", "own.gradient", damage=small)])],
+       "origin2", released=where.name)  # fmt: skip
+    a, b = torch.load(out / "origin2" / "own.pt"), torch.load(out / "compare" / "measured.pt")["vectors"]
+    assert torch.equal(a["gradient"][1.0][1], b["gradient"][1.0][1]), "the search's vectors made again differ"
     print("origin: ok")
 
 
